@@ -1260,7 +1260,11 @@ class NodeFactory {
       child: LayoutBuilder(
         builder: (context, constraints) {
           const spacing = 6.0;
-          final cols = gridColumnCount(node.images.length, node.columns);
+          final cols = gridColumnCount(
+            node.images.length,
+            node.columns,
+            availableWidth: constraints.maxWidth,
+          );
           final colWidth = (constraints.maxWidth - (cols - 1) * spacing) / cols;
           final columns = distributeGridImages(node.images, cols);
           final heights = gridEqualizedTileHeights(columns, colWidth, spacing);
