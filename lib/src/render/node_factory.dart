@@ -1204,7 +1204,19 @@ class NodeFactory {
   /// 主项目 imageContentBuilder 内自管 LazyImage(主项目已实现)。
   Widget buildImageGrid(BuildContext context, ImageGridNode node) {
     if (node.images.isEmpty) return const SizedBox.shrink();
-    final builder = imageContentBuilder ?? defaultImageContentBuilder;
+    final contentBuilder = imageContentBuilder ?? defaultImageContentBuilder;
+    Widget builder(BuildContext context, ImageRun image, int total) {
+      final href = image.linkHref;
+      if (href == null || href.isEmpty) {
+        return contentBuilder(context, image, total);
+      }
+      return ImageLinkScope(
+        onTap: () => (linkHandler ?? defaultLinkHandler)(context, href),
+        child: Builder(
+          builder: (context) => contentBuilder(context, image, total),
+        ),
+      );
+    }
     // carousel 形态:优先用主项目注入的真轮播(legacy buildImageCarousel —
     // 分页 / 计数器 / 预加载 / 画廊左右切);未注入或返回 null 时降级单列大图。
     if (node.mode == ImageGridMode.carousel) {

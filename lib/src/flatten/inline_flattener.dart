@@ -470,8 +470,7 @@ class InlineFlattener {
           : _buildMentionSpan(node, p),
       ImageRun() => _buildImageSpan(
           node,
-          p.imageBuilder,
-          p.totalImagesInPost,
+          p,
           inheritedRecognizer: inheritedRecognizer,
         ),
       SpoilerRun(:final children) => _buildSpoilerSpan(children, p),
@@ -1032,14 +1031,15 @@ class InlineFlattener {
   /// totalCount(配合 [ImageRun.indexInPost] 算 Hero tag + currentIndex)。
   WidgetSpan _buildImageSpan(
     ImageRun image,
-    ImageContentBuilder imageBuilder,
-    int totalImagesInPost, {
+    _FlattenPass p, {
     GestureRecognizer? inheritedRecognizer,
   }) {
     // lightbox 图(典型形态:Discourse cooked 上传图)单独成行,
     // 加上下小 margin 区隔相邻图片 / 文字。普通 inline <img> 不加。
     // builder 用挂载处活 ctx(编辑器路径一直如此),产物可跨挂载复用。
     final isLightbox = image.lightboxUrl != null;
+    final imageBuilder = p.imageBuilder;
+    final totalImagesInPost = p.totalImagesInPost;
     Widget child = MouseRegion(
       cursor: SystemMouseCursors.basic,
       hitTestBehavior: HitTestBehavior.deferToChild,
@@ -1051,9 +1051,19 @@ class InlineFlattener {
     // recognizer,链接点击经 ImageLinkScope 递给图片 widget 自行处理。
     // inheritedRecognizer 只来自 _buildLinkSpan(编辑态 context 为 null
     // 时不创建,自然不挂)。
-    final linkTap = inheritedRecognizer is TapGestureRecognizer
+    var linkTap = inheritedRecognizer is TapGestureRecognizer
         ? inheritedRecognizer.onTap
         : null;
+    final href = image.linkHref;
+    if (linkTap == null && p.context != null && href != null && href.isNotEmpty) {
+      // figure / picture 拆壳后没有 LinkRun，仍经当前挂载点调用链接处理器。
+      final mount = p.mount;
+      final handler = p.handler;
+      linkTap = () {
+        final context = mount.context;
+        if (context != null) handler(context, href);
+      };
+    }
     if (linkTap != null) {
       child = ImageLinkScope(onTap: linkTap, child: child);
     }
