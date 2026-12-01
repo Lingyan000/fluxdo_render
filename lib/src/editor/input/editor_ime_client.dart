@@ -49,6 +49,7 @@ class EditorImeClient with TextInputClient {
   final EditorState state;
 
   int? _viewId;
+  Brightness _keyboardAppearance = Brightness.light;
 
   /// Text input must be attached to the Flutter view that owns the editor.
   /// Windows rejects `TextInput.setClient` when this is null.
@@ -60,6 +61,20 @@ class EditorImeClient with TextInputClient {
       syncFromState(show: false);
     }
   }
+
+  /// 同步平台软键盘明暗主题（主要影响 iOS 深色模式键盘外观）。
+  void updateKeyboardAppearance(Brightness brightness) {
+    if (_keyboardAppearance == brightness) return;
+    _keyboardAppearance = brightness;
+    if (attached) {
+      detach();
+      syncFromState(show: false);
+    }
+  }
+
+  /// IME 回车前置拦截（移动端软键盘回车时触发块完成、浮层确认等）。
+  /// 返回 true 表示宿主已接管本次回车。
+  bool Function()? onBeforeNewline;
 
   /// input rule `--- ` 命中时的分隔线插入请求(岛节点由视图层经 cook
   /// 链路产,状态层不造岛)。参数 = 触发块 id(标记文本已清空)。
@@ -212,7 +227,7 @@ class EditorImeClient with TextInputClient {
           autocorrect: false,
           enableSuggestions: true,
           textCapitalization: TextCapitalization.none,
-          keyboardAppearance: Brightness.light,
+          keyboardAppearance: _keyboardAppearance,
         ),
       );
       _attachedBlockId = targetBlockId;
@@ -400,7 +415,9 @@ class EditorImeClient with TextInputClient {
           : null;
       if (expectedRemainder != null && rawValue.text == expectedRemainder) {
         state.sealHistory();
-        state.mergeWithPrevious(blockId);
+        // 统一走 state.backspace()：与硬件键盘保持一致，块首退格先降级列表/标题/容器、
+        // 前块为岛时先选中岛，最后才合并到上一段。
+        state.backspace();
       } else if (rawValue.text.isEmpty &&
           expectedRemainder != null &&
           expectedRemainder.isNotEmpty &&
@@ -476,9 +493,11 @@ class EditorImeClient with TextInputClient {
     if (rawDiff != null && rawDiff.inserted.contains('\n')) {
       final withoutBreaks = rawDiff.inserted.replaceAll('\n', '');
       if (withoutBreaks.isEmpty && rawDiff.oldEnd == rawDiff.start) {
-        // 纯插入换行 = 回车 → 按宿主策略分段或插软换行
-        state.insertNewline();
-        syncFromState(show: false);
+        // 纯插入换行 = 回车 → 先让宿主尝试块完成/浮层确认，未接管再按策略换行
+        if (onBeforeNewline?.call() != true) {
+          state.insertNewline();
+        }
+        syncFromState(show: false, force: true);
         return;
       }
       // 混合变更:只剥**插入段内**的换行,既有换行不动。
@@ -709,8 +728,10 @@ class EditorImeClient with TextInputClient {
       _applyingPlatformUpdate = true;
       try {
         state.sealHistory();
-        state.insertNewline();
-        syncFromState(show: false);
+        if (onBeforeNewline?.call() != true) {
+          state.insertNewline();
+        }
+        syncFromState(show: false, force: true);
       } finally {
         _applyingPlatformUpdate = false;
       }
