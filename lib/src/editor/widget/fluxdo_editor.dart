@@ -4204,6 +4204,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
         ),
       );
     }
+    final gestureSettings = MediaQuery.maybeGestureSettingsOf(context);
     final content = Focus(
       focusNode: _focusNode,
       autofocus: widget.autofocus,
@@ -4225,7 +4226,9 @@ class _FluxdoEditorState extends State<FluxdoEditor>
             TapGestureRecognizer:
                 GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
                   () => TapGestureRecognizer(debugOwner: this),
-                  (r) => r..onSecondaryTapUp = _onSecondaryTapUp,
+                  (r) => r
+                    ..gestureSettings = gestureSettings
+                    ..onSecondaryTapUp = _onSecondaryTapUp,
                 ),
             RegionTapAndPanGestureRecognizer:
                 GestureRecognizerFactoryWithHandlers<
@@ -4242,6 +4245,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
                         !_hitsIslandRegion(point),
                   ),
                   (r) => r
+                    ..gestureSettings = gestureSettings
                     ..dragStartBehavior = DragStartBehavior.down
                     ..eagerVictoryOnDrag =
                         defaultTargetPlatform != TargetPlatform.iOS
@@ -4273,6 +4277,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
                         !_hitsIslandRegion(point),
                   ),
                   (r) => r
+                    ..gestureSettings = gestureSettings
                     ..dragStartBehavior = DragStartBehavior.down
                     ..eagerVictoryOnDrag =
                         defaultTargetPlatform != TargetPlatform.iOS
@@ -4298,6 +4303,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
                     },
                   ),
                   (r) => r
+                    ..gestureSettings = gestureSettings
                     ..onLongPressStart = _onLongPressStart
                     ..onLongPressMoveUpdate = _onLongPressMoveUpdate
                     ..onLongPressEnd = _onLongPressEnd
