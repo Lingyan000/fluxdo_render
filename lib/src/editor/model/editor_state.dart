@@ -39,6 +39,22 @@ import 'markdown_serializer.dart';
 export 'editor_block.dart';
 export 'editor_document_binding.dart';
 
+/// 将偏移 [offset] 钳制到 `[0, text.length]` 并对齐到合法 UTF-16 边界。
+///
+/// 若落点恰好位于高代理 (`0xD800..0xDBFF`) 与低代理 (`0xDC00..0xDFFF`) 之间，
+/// 向前回退 1 个 code unit 到该代理对起点，防止拆断 Emoji 等非 BMP 字符。
+int snapToValidUtf16Offset(String text, int offset) {
+  final clamped = offset.clamp(0, text.length);
+  if (clamped > 0 && clamped < text.length) {
+    final prev = text.codeUnitAt(clamped - 1);
+    final curr = text.codeUnitAt(clamped);
+    if (prev >= 0xD800 && prev <= 0xDBFF && curr >= 0xDC00 && curr <= 0xDFFF) {
+      return clamped - 1;
+    }
+  }
+  return clamped;
+}
+
 /// 编辑器光标/选区:块 id + 块内**编辑文本偏移**(渲染偏移换算在视图层)。
 /// 孤岛块的合法 offset 仅 0(前)/1(后)。
 @immutable
@@ -147,8 +163,14 @@ class EditorState extends ChangeNotifier {
         ) {
     _documentBindingState = documentBinding?.prepare(null, exportBlocks());
     // id 计数器越过既有 e_N,防碰撞
-    for (final b in _blocks) {
-      final m = RegExp(r'^e_(\d+)$').firstMatch(b.id);
+    _advanceIdCounter(_blocks);
+  }
+
+  static final _blockIdCounterPattern = RegExp(r'^e_(\d+)$');
+
+  void _advanceIdCounter(Iterable<EditorBlock> blocks) {
+    for (final b in blocks) {
+      final m = _blockIdCounterPattern.firstMatch(b.id);
       if (m != null) {
         final n = int.parse(m.group(1)!);
         if (n >= _idCounter) _idCounter = n + 1;
@@ -191,8 +213,15 @@ class EditorState extends ChangeNotifier {
     }
     runAtomicEdit(() {
       _HistoryEntry map(_HistoryEntry entry) {
+        // IR 模式下先将快照与选区同步折算到折叠态坐标系，避免物化态坐标与
+        // 语义重映射后的折叠块错位。
+        final baseEntry =
+            _mode == EditorMode.ir ? _foldHistoryEntry(entry) : entry;
         final mapped = (binding as EditorDocumentHistoryBinding).remapHistory(
-          EditorDocumentHistorySnapshot(entry.blocks, entry.documentBindingState),
+          EditorDocumentHistorySnapshot(
+            baseEntry.blocks,
+            baseEntry.documentBindingState,
+          ),
           operation,
         );
         final blocks = mapped.blocks;
@@ -201,13 +230,37 @@ class EditorState extends ChangeNotifier {
           throw StateError('历史映射必须保留文本落点和唯一块 id');
         }
         EditorPosition position(EditorPosition old) {
-          final surviving = blocks.where((b) => b.id == old.blockId).firstOrNull;
-          final index = entry.blocks.indexWhere((b) => b.id == old.blockId);
-          final block = surviving ?? blocks[index.clamp(0, blocks.length - 1)];
-          return EditorPosition(blockId: block.id,
-            offset: surviving == null ? 0 : old.offset.clamp(0, block.selectionLength));
+          final surviving =
+              blocks.where((b) => b.id == old.blockId).firstOrNull;
+          if (surviving != null) {
+            final offset = surviving is TextBlock
+                ? snapToValidUtf16Offset(surviving.content.text, old.offset)
+                : old.offset.clamp(0, surviving.selectionLength);
+            return EditorPosition(blockId: surviving.id, offset: offset);
+          }
+          final index = baseEntry.blocks.indexWhere((b) => b.id == old.blockId);
+          final anchor = index < 0 ? 0 : index.clamp(0, blocks.length - 1);
+          // 原块被删或替换时优先向后找最近 TextBlock（落段首 0），
+          // 无则向前找最近 TextBlock（落段尾），绝不将光标落到 IslandBlock。
+          for (var i = anchor; i < blocks.length; i++) {
+            final candidate = blocks[i];
+            if (candidate is TextBlock) {
+              return EditorPosition(blockId: candidate.id, offset: 0);
+            }
+          }
+          for (var i = anchor - 1; i >= 0; i--) {
+            final candidate = blocks[i];
+            if (candidate is TextBlock) {
+              return EditorPosition(
+                blockId: candidate.id,
+                offset: candidate.content.length,
+              );
+            }
+          }
+          final fallback = blocks.firstWhere((b) => b is TextBlock);
+          return EditorPosition(blockId: fallback.id, offset: 0);
         }
-        final selection = entry.selection;
+        final selection = baseEntry.selection;
         return _HistoryEntry(blocks: blocks,
           documentBindingState: mapped.documentState,
           selection: selection == null ? null : EditorSelection(
@@ -222,10 +275,18 @@ class EditorState extends ChangeNotifier {
       _blocks = current.blocks;
       _selection = current.selection;
       _documentBindingState = current.documentBindingState;
+      _advanceIdCounter(current.blocks);
+      for (final e in undo) {
+        _advanceIdCounter(e.blocks);
+      }
+      for (final e in redo) {
+        _advanceIdCounter(e.blocks);
+      }
       _composing = TextRange.empty;
       _lastEditPos = null;
-      _pendingMarks = null;
-      _pendingAnchor = null;
+      _clearPending();
+      _irReconcilePending = false;
+      _pendingIrReconcileFrom = null;
       _docRevision++;
       notifyListeners();
     });
@@ -255,6 +316,7 @@ class EditorState extends ChangeNotifier {
     final openGroup = _openGroup;
     final pendingMarks = _pendingMarks;
     final pendingAnchor = _pendingAnchor;
+    final pendingConsumedInComposing = _pendingConsumedInComposing;
     final lastEditPos = _lastEditPos;
     final idCounter = _idCounter;
     final mode = _mode;
@@ -284,6 +346,7 @@ class EditorState extends ChangeNotifier {
       _openGroup = openGroup;
       _pendingMarks = pendingMarks;
       _pendingAnchor = pendingAnchor;
+      _pendingConsumedInComposing = pendingConsumedInComposing;
       _lastEditPos = lastEditPos;
       _idCounter = idCounter;
       _mode = mode;
@@ -379,11 +442,14 @@ class EditorState extends ChangeNotifier {
     if (_mode == value) return;
     final leavingIr = _mode == EditorMode.ir;
     _mode = value;
-    if (leavingIr) _foldAllLiterals();
+    if (leavingIr) {
+      _foldAllLiterals();
+      _foldHistoryStacks();
+    }
     notifyListeners();
   }
 
-  /// 全文档字面收口(守卫关,含光标驻留的):离开 ir 模式时调用。
+  /// 全文档字面收口(守卫关,含光标驻留与非折叠选区):离开 ir 模式时调用。
   /// 语义保持变换,不进 undo。
   void _foldAllLiterals() {
     if (hasComposing) return;
@@ -392,26 +458,86 @@ class EditorState extends ChangeNotifier {
       if (block is! TextBlock) continue;
       if (!hasInlineDelimiterChar(block.content.text)) continue;
       final sel = _selection;
-      final inBlock =
-          sel != null && sel.isCollapsed && sel.extent.blockId == block.id;
-      final spun = spinInlineMarks(
-        block.content,
-        caret: inBlock ? sel.extent.offset : 0,
-        guardAtCaret: false,
-      );
+      final baseHere = sel != null && sel.base.blockId == block.id;
+      final extentHere = sel != null && sel.extent.blockId == block.id;
+      final carets = <int>[
+        if (baseHere) sel.base.offset,
+        if (extentHere) sel.extent.offset,
+      ];
+      final spun = foldInlineMarksForExport(block.content, carets: carets);
       if (identical(spun.content, block.content)) continue;
       final newBlocks = [..._blocks];
       newBlocks[i] = block.copyWith(content: spun.content);
+      EditorSelection? nextSel = sel;
+      if (sel != null && (baseHere || extentHere)) {
+        var idx = 0;
+        final nextBase = baseHere
+            ? sel.base.copyWith(offset: spun.carets[idx++])
+            : sel.base;
+        final nextExtent = extentHere
+            ? sel.extent.copyWith(offset: spun.carets[idx++])
+            : sel.extent;
+        nextSel = EditorSelection(base: nextBase, extent: nextExtent);
+      }
       _commit(
         newBlocks,
-        inBlock
-            ? EditorSelection.collapsed(
-                EditorPosition(blockId: block.id, offset: spun.caret))
-            : _selection,
-      intent: const EditorStructureIntent('_foldAllLiterals'),
+        nextSel,
+        intent: const EditorStructureIntent('_foldAllLiterals'),
         groupWithPrevious: false,
         recordHistory: false,
       );
+    }
+  }
+
+  /// 将单条历史快照中的物化态字面全量折叠，并同步重映射快照选区坐标。
+  _HistoryEntry _foldHistoryEntry(_HistoryEntry entry) {
+    var changed = false;
+    var base = entry.selection?.base;
+    var extent = entry.selection?.extent;
+    final outBlocks = <EditorBlock>[];
+    for (final block in entry.blocks) {
+      if (block is! TextBlock || !hasInlineDelimiterChar(block.content.text)) {
+        outBlocks.add(block);
+        continue;
+      }
+      final baseHere = base != null && base.blockId == block.id;
+      final extentHere = extent != null && extent.blockId == block.id;
+      final carets = <int>[
+        if (baseHere) base.offset,
+        if (extentHere) extent.offset,
+      ];
+      final res = foldInlineMarksForExport(block.content, carets: carets);
+      if (identical(res.content, block.content)) {
+        outBlocks.add(block);
+        continue;
+      }
+      changed = true;
+      outBlocks.add(block.copyWith(content: res.content));
+      var idx = 0;
+      if (baseHere) base = base.copyWith(offset: res.carets[idx++]);
+      if (extentHere) extent = extent.copyWith(offset: res.carets[idx++]);
+    }
+    if (!changed) return entry;
+    final sel = entry.selection;
+    final nextSel = sel == null
+        ? null
+        : (base == sel.base && extent == sel.extent)
+            ? sel
+            : EditorSelection(base: base!, extent: extent!);
+    return _HistoryEntry(
+      blocks: List<EditorBlock>.unmodifiable(outBlocks),
+      selection: nextSel,
+      documentBindingState: entry.documentBindingState,
+    );
+  }
+
+  /// 离开 IR 模式时同步收口撤销/重做历史栈，防止切到 WYSIWYG 后撤销恢复出未折叠字面。
+  void _foldHistoryStacks() {
+    for (var i = 0; i < _undoStack.length; i++) {
+      _undoStack[i] = _foldHistoryEntry(_undoStack[i]);
+    }
+    for (var i = 0; i < _redoStack.length; i++) {
+      _redoStack[i] = _foldHistoryEntry(_redoStack[i]);
     }
   }
 
@@ -423,6 +549,7 @@ class EditorState extends ChangeNotifier {
 
   Set<MarkKind>? _pendingMarks;
   EditorPosition? _pendingAnchor;
+  bool _pendingConsumedInComposing = false;
 
   /// 当前 pending 样式集(工具栏高亮用;null = 无 pending)。
   Set<MarkKind>? get pendingMarks => _pendingMarks;
@@ -430,6 +557,7 @@ class EditorState extends ChangeNotifier {
   void _clearPending() {
     _pendingMarks = null;
     _pendingAnchor = null;
+    _pendingConsumedInComposing = false;
   }
 
   int _idCounter = 0;
@@ -484,12 +612,12 @@ class EditorState extends ChangeNotifier {
     return (sel.extent, sel.base);
   }
 
-  /// 光标处的有效样式集(工具栏高亮):pending 优先,否则取内容。
+  /// 光标处的有效样式集(工具栏高亮):pending 仅在折叠选区命中锚点时生效,否则取内容。
   Set<MarkKind> effectiveMarksAtCaret() {
-    final pending = _pendingMarks;
-    if (pending != null) return pending;
     final sel = _selection;
     if (sel == null || !sel.isCollapsed) return const {};
+    final pending = _pendingMarks;
+    if (pending != null && _pendingAnchor == sel.extent) return pending;
     final block = textBlockById(sel.extent.blockId);
     if (block == null) return const {};
     return block.content.marksAt(sel.extent.offset.clamp(0, block.content.length));
@@ -557,6 +685,9 @@ class EditorState extends ChangeNotifier {
     _selection =
         entry.selection == null ? null : _clampSelection(entry.selection!);
     _composing = TextRange.empty;
+    _lastEditPos = null;
+    _irReconcilePending = false;
+    _pendingIrReconcileFrom = null;
     notifyListeners();
   }
 
@@ -572,6 +703,9 @@ class EditorState extends ChangeNotifier {
     _selection =
         entry.selection == null ? null : _clampSelection(entry.selection!);
     _composing = TextRange.empty;
+    _lastEditPos = null;
+    _irReconcilePending = false;
+    _pendingIrReconcileFrom = null;
     notifyListeners();
   }
 
@@ -806,9 +940,23 @@ class EditorState extends ChangeNotifier {
   }
 
   void updateComposing(TextRange range) {
-    if (_composing == range) return;
-    _composing = range;
+    final clamped = _clampComposing(range, _selection);
+    if (_composing == clamped) return;
+    _composing = clamped;
     notifyListeners();
+  }
+
+  /// 将 IME composing 区间钳制到当前光标所在文本块的有效长度 `[0, len]`。
+  TextRange _clampComposing(TextRange range, EditorSelection? sel) {
+    if (!range.isValid || range.isCollapsed) return TextRange.empty;
+    if (sel == null) return TextRange.empty;
+    final block = textBlockById(sel.extent.blockId);
+    if (block == null) return TextRange.empty;
+    final maxLen = block.content.length;
+    final start = range.start.clamp(0, maxLen);
+    final end = range.end.clamp(start, maxLen);
+    if (start == end) return TextRange.empty;
+    return TextRange(start: start, end: end);
   }
 
   EditorSelection _clampSelection(EditorSelection sel) {
@@ -822,14 +970,19 @@ class EditorState extends ChangeNotifier {
           offset: lastText.content.length,
         );
       }
+      final offset = block is TextBlock
+          ? snapToValidUtf16Offset(block.content.text, p.offset)
+          : p.offset.clamp(0, block.selectionLength);
       return EditorPosition(
         blockId: p.blockId,
-        offset: p.offset.clamp(0, block.selectionLength),
+        offset: offset,
       );
     }
 
     return EditorSelection(
-        base: clampPos(sel.base), extent: clampPos(sel.extent));
+      base: clampPos(sel.base),
+      extent: clampPos(sel.extent),
+    );
   }
 
   /// 全岛文档兜底:确保 [blocks] 至少含一个 TextBlock(尾部补空段)。
@@ -841,12 +994,99 @@ class EditorState extends ChangeNotifier {
     ];
   }
 
+  /// 在删除块区间后（原落点在 [anchorIndex]），从新块表 [blocks] 中计算最近的可编辑落点：
+  /// 优先向后首个 [TextBlock]（落段首 0），否则向前最近 [TextBlock]（落段尾）。
+  EditorSelection _selectionAfterBlockRemoval(
+    List<EditorBlock> blocks,
+    int anchorIndex,
+  ) {
+    final safe = _ensureTextBlock(blocks);
+    final start = anchorIndex.clamp(0, safe.length);
+    for (var k = start; k < safe.length; k++) {
+      final b = safe[k];
+      if (b is TextBlock) {
+        return EditorSelection.collapsed(
+          EditorPosition(blockId: b.id, offset: 0),
+        );
+      }
+    }
+    for (var k = start - 1; k >= 0; k--) {
+      final b = safe[k];
+      if (b is TextBlock) {
+        return EditorSelection.collapsed(
+          EditorPosition(blockId: b.id, offset: b.content.length),
+        );
+      }
+    }
+    final fallback = safe.firstWhere((b) => b is TextBlock) as TextBlock;
+    return EditorSelection.collapsed(
+      EditorPosition(blockId: fallback.id, offset: 0),
+    );
+  }
+
+  /// 按基类 [EditorBlock.containers] 统一扫描全文档（含 [IslandBlock]）：
+  /// 若同一个 `groupId` 被中间不含该帧的块拆成两段不连续 run，自动为后续 run
+  /// 分配新 `groupId`，同时绝不因容器内嵌 [IslandBlock] 而误拆同一容器。
+  static List<EditorBlock> _reIdDisjointContainerRuns(
+    List<EditorBlock> blocks,
+  ) {
+    if (blocks.length < 2) return blocks;
+    final activeIds = <String>{};
+    final closedIds = <String>{};
+    final activeRemap = <String, String>{};
+    List<EditorBlock>? out;
+
+    for (var i = 0; i < blocks.length; i++) {
+      final block = blocks[i];
+      final frames = block.containers;
+      final currentIds = <String>{for (final f in frames) f.groupId};
+
+      // 上一块仍在活跃、本块不再包含的 groupId → 结束该 run，后续再现须重发 id。
+      for (final oldId in activeIds.toList()) {
+        if (!currentIds.contains(oldId)) {
+          activeIds.remove(oldId);
+          activeRemap.remove(oldId);
+          closedIds.add(oldId);
+        }
+      }
+
+      List<ContainerFrame>? replacedFrames;
+      for (var j = 0; j < frames.length; j++) {
+        final frame = frames[j];
+        final origId = frame.groupId;
+        String? remappedId = activeRemap[origId];
+        if (remappedId == null && closedIds.contains(origId)) {
+          remappedId = nextFrameGroupId();
+          activeRemap[origId] = remappedId;
+        }
+        if (remappedId != null) {
+          replacedFrames ??= [...frames];
+          replacedFrames[j] = frame.withGroupId(remappedId);
+        }
+        activeIds.add(origId);
+      }
+
+      if (replacedFrames != null) {
+        out ??= [...blocks];
+        out[i] = switch (block) {
+          final TextBlock tb => tb.copyWith(containers: replacedFrames),
+          final IslandBlock ib => ib.copyWith(containers: replacedFrames),
+        };
+      }
+    }
+    return out ?? blocks;
+  }
+
   // -----------------------------------------------------------------
   // 事务提交
   // -----------------------------------------------------------------
 
   /// 唯一的文档快照替换出口(imeReplace 也走这里,无旁路):
   /// [composing] 透传给状态(IME 预编辑标记;非 IME 事务默认清空)。
+  ///
+  /// 默认每次提交成功后统一清理 `_pendingMarks`（在 [documentBinding] 校验
+  /// 通过之后执行，绑定拒绝时保留原 pending）；仅 IME composing 进行中传入
+  /// `clearPendingOnCommit: false` 延续本次 pending 意图。
   void _commit(
     List<EditorBlock> newBlocks,
     EditorSelection? newSelection, {
@@ -854,27 +1094,36 @@ class EditorState extends ChangeNotifier {
     TextRange composing = TextRange.empty,
     bool recordHistory = true,
     bool sealBeforeCommit = false,
-    bool clearPendingBeforeCommit = false,
+    bool clearPendingOnCommit = true,
     EditorStructureIntent? intent,
   }) {
     // 先在副本上准备语义快照，拒绝必须早于历史、正文和通知。
     final preparedBlocks = List<EditorBlock>.unmodifiable(
-      _ensureTextBlock(newBlocks),
+      _reIdDisjointContainerRuns(_ensureTextBlock(newBlocks)),
     );
     final binding = documentBinding;
-    final range = normalizedSelection();
-    intent = intent?.withRange(range?.$1.blockId, range?.$1.offset,
-        range?.$2.blockId, range?.$2.offset);
+    final rawRange = normalizedSelection();
+    final foldedRange = rawRange == null
+        ? null
+        : toFoldedSelection(
+            EditorSelection(base: rawRange.$1, extent: rawRange.$2),
+          );
+    intent = intent?.withRange(
+      foldedRange?.base.blockId,
+      foldedRange?.base.offset,
+      foldedRange?.extent.blockId,
+      foldedRange?.extent.offset,
+    );
     final normalized = exportBlocks(fragment: preparedBlocks);
     final preparedState = binding is EditorDocumentIntentBinding && intent != null
         ? (binding as EditorDocumentIntentBinding).prepareWithIntent(_documentBindingState, normalized, intent)
         : binding?.prepare(_documentBindingState, normalized);
     // 单次提交仍独立校验；复合命令由 runAtomicEdit 提供回滚边界。
     // 无绑定路径仍由调用方在原位置执行；绑定拒绝不能打断连续输入。
-    if (documentBinding != null) {
-      if (sealBeforeCommit) sealHistory();
-      if (clearPendingBeforeCommit) _clearPending();
+    if (documentBinding != null && sealBeforeCommit) {
+      sealHistory();
     }
+    if (clearPendingOnCommit) _clearPending();
     // recordHistory=false:语义保持变换(光标进入/离开触发的物化/折叠,
     // 文档的**含义**没变只是表示形态变了)不进 undo —— 否则方向键导航
     // 就会污染历史,undo 出一串「格式符时隐时现」的假步骤。
@@ -885,7 +1134,7 @@ class EditorState extends ChangeNotifier {
     _documentBindingState = preparedState;
     _docRevision++;
     _selection = newSelection == null ? null : _clampSelection(newSelection);
-    _composing = composing;
+    _composing = _clampComposing(composing, _selection);
     // 连续编辑追踪(ir 末端延伸豁免):编辑事务(recordHistory)后光标
     // 位 = 编辑流末端;语义保持变换(物化/折叠,false)坐标已平移,清。
     _lastEditPos = recordHistory && (_selection?.isCollapsed ?? false)
@@ -907,17 +1156,55 @@ class EditorState extends ChangeNotifier {
   /// 视觉光标在 `[/spoiler]` 投影之后,打字必须落格式外(Vditor 语义)。
   /// 不可物化 mark(inlineCode / 含原子 link 等)恒延伸 —— 没有物化
   /// 入口,末端 inclusive 打字是唯一的「在格式尾继续写」路径。
+  bool _isContinuousEditAt(String blockId, int offset) {
+    final le = _lastEditPos;
+    return le != null && le.blockId == blockId && le.offset == offset;
+  }
+
+  /// 是否压制在 [offset] 处末端延伸：
+  /// - 仅 IR 模式下对非 `inlineCode` 的可物化 mark 压制含定界符或非连续编辑延伸；
+  /// - WYSIWYG 模式与 `inlineCode` 永不因定界符字符阻断延伸（如 `my_var`/`arr[0]`/`List<T>`）。
+  bool _suppressEndExtension(
+    EditableTextContent c,
+    String blockId,
+    int offset,
+    String inserted,
+  ) {
+    if (_mode != EditorMode.ir) return false;
+    if (hasInlineDelimiterChar(inserted)) {
+      final hasRefoldableAtEnd = c.marks.any((m) =>
+          m.end == offset &&
+          m.kind != MarkKind.inlineCode &&
+          EditableTextContent.isInclusiveMark(m) &&
+          isRefoldableMark(c, m));
+      if (hasRefoldableAtEnd) return true;
+    }
+    return _irSuppressEndExtension(c, blockId, offset);
+  }
+
   bool _irSuppressEndExtension(
       EditableTextContent c, String blockId, int offset) {
     if (_mode != EditorMode.ir) return false;
-    final le = _lastEditPos;
-    if (le != null && le.blockId == blockId && le.offset == offset) {
+    if (_isContinuousEditAt(blockId, offset)) {
       return false; // 连续编辑:仍在格式内
     }
     return c.marks.any((m) =>
         m.end == offset &&
+        m.kind != MarkKind.inlineCode &&
         EditableTextContent.isInclusiveMark(m) &&
         isRefoldableMark(c, m));
+  }
+
+  /// 当前选区是否为单个行内图片原子的整选（直接打字落图旁而不覆写删图）。
+  bool _isSingleImageAtomSelection(EditorSelection? sel) {
+    if (sel == null || sel.isCollapsed || !sel.isSingleBlock) return false;
+    final norm = normalizedSelection();
+    if (norm == null) return false;
+    final (from, to) = norm;
+    if (to.offset != from.offset + 1) return false;
+    final block = textBlockById(from.blockId);
+    if (block == null) return false;
+    return block.content.atoms[from.offset] is ImageRun;
   }
 
   /// 最近一次文本编辑事务后的光标位(连续编辑豁免判据)。任何**光标
@@ -929,63 +1216,76 @@ class EditorState extends ChangeNotifier {
   /// 否则按延迟归属画在定界符之后(格式外)。
   EditorPosition? get lastEditPos => _lastEditPos;
 
-  /// 折叠光标处插入文本(打字主路径;选区非折叠时先删)。
+  /// 折叠光标处插入文本(打字主路径;选区非折叠时原子替换并延续样式)。
   void insertText(String inserted) {
-    if (documentBinding != null && !_atomicEditActive) {
+    if (!_atomicEditActive) {
       return runAtomicEdit(() => insertText(inserted));
     }
     final sanitized = EditableTextContent.sanitizeText(inserted);
     if (sanitized.isEmpty) return;
-    if (normalizedSelection() == null) return;
+    final norm = normalizedSelection();
+    if (norm == null) return;
     // Direct typing/paste and IME replacement share one transaction, including
     // object endpoints. Deleting first would require two undos to restore them.
     if (replaceCrossBlockSelection(sanitized, caretOffset: sanitized.length)) {
       return;
     }
-    if (!(_selection?.isCollapsed ?? true)) {
-      deleteSelection();
+    // 选中单张行内图片直接打字：改为将光标移至图片旁插文，仅 Backspace/Delete 删图。
+    if (_isSingleImageAtomSelection(_selection)) {
+      final afterImage = norm.$2;
+      _selection = EditorSelection.collapsed(afterImage);
     }
-    final pos = _selection!.extent;
-    final i = indexOfBlock(pos.blockId);
+    final currentSel = _selection!;
+    final currentNorm = normalizedSelection()!;
+    final (from, to) = currentNorm;
+    final i = indexOfBlock(from.blockId);
     if (i < 0) return;
     final block = _blocks[i];
-    if (block is! TextBlock) return; // 岛上无文本插入
-    // 末端延伸(inclusive marks):粗体末尾继续打字 = 继续粗体。
-    // pending marks 命中锚点时用户意图已显式给出,不做隐式延伸。
-    // ir 物化态下光标所在区域是纯字面(无 mark),该参数天然不命中。
-    // 含定界符字符(`*`/`[`…)的插入不延伸:格式符是语法不是内容,吸进
-    // mark 会得到 em("123*") 这类假内容,spin 因内容含定界符折不回而
-    // 永远解不开 —— 归字面平面重解析(见 hasInlineDelimiterChar 文档)。
-    // 换行同样不延伸:软换行回车(insertNewline)落进本方法,行内格式
-    // 不跨行延续 —— 否则删除线/粗体把 `\n` 吞进区间,回车后新行仍在
-    // 格式内;此时关格式再打字,闭定界符会被序列化到下一行行首
-    // (`~~123  \n~~123`),cook 解析不出,两行都成字面。
+    if (block is! TextBlock) {
+      // 整选单个 IslandBlock 时先删岛再插文，不静默丢弃用户输入
+      if (!currentSel.isCollapsed) {
+        deleteSelection();
+        final nextPos = _selection?.extent;
+        if (nextPos != null && textBlockById(nextPos.blockId) != null) {
+          insertText(sanitized);
+        }
+      }
+      return;
+    }
     final hasNewline = sanitized.contains('\n');
-    var content = block.content.insert(
-      pos.offset,
-      sanitized,
-      extendMarksAtEnd: !hasNewline &&
-          !hasInlineDelimiterChar(sanitized) &&
-          !_irSuppressEndExtension(block.content, pos.blockId, pos.offset) &&
-          (_pendingMarks == null || _pendingAnchor != pos),
-    );
-    // pending marks:命中锚点时对插入区间施加。回车作废 pending(回车
-    // 中断格式意图,与光标移动清 pending 同口径)—— 否则 pending 会施
-    // 到 `\n` 上,后续打字沿着它延伸,格式凭空跨行。
-    final clearPendingAfterCommit = hasNewline ||
-        (_pendingMarks != null && _pendingAnchor == pos);
-    if (!hasNewline && _pendingMarks != null && _pendingAnchor == pos) {
+    final isCollapsed = currentSel.isCollapsed;
+    final pos = from;
+    final pendingHit = isCollapsed &&
+        !hasNewline &&
+        _pendingMarks != null &&
+        _pendingAnchor == pos;
+    final continuousEdit = _isContinuousEditAt(pos.blockId, pos.offset);
+    var content = isCollapsed
+        ? block.content.insert(
+            pos.offset,
+            sanitized,
+            extendMarksAtEnd: !hasNewline &&
+                !_suppressEndExtension(
+                    block.content, pos.blockId, pos.offset, sanitized) &&
+                (_pendingMarks == null || _pendingAnchor != pos),
+            extendAttrMarksAtEnd: continuousEdit,
+          )
+        : block.content.replace(
+            from.offset,
+            to.offset,
+            sanitized,
+            extendMarksAtEnd: !hasNewline &&
+                !_suppressEndExtension(
+                    block.content, pos.blockId, pos.offset, sanitized),
+            extendAttrMarksAtEnd: continuousEdit,
+          );
+    if (pendingHit) {
       content = content.applyExactMarks(
         pos.offset,
         pos.offset + sanitized.length,
         _pendingMarks!,
       );
     }
-    if (documentBinding == null && clearPendingAfterCommit) _clearPending();
-    // ir spin:整块重解析(imeReplace 同款,两条打字路径语义必须一致)。
-    // 已折叠 mark 与新字面能拼出新结构(em("1") 前后补 `*` → strong);
-    // 光标已在字面区外(如物化态闭定界符后)打普通字符 = 离开编辑点,
-    // 字面对折回 mark。无定界符文本被 spin 内部 O(n) 探针快退,零开销。
     var caret = pos.offset + sanitized.length;
     final spun = _maybeSpin(content, caret);
     content = spun.content;
@@ -995,15 +1295,15 @@ class EditorState extends ChangeNotifier {
     _commit(
       newBlocks,
       EditorSelection.collapsed(pos.copyWith(offset: caret)),
+      sealBeforeCommit: !isCollapsed,
       intent: const EditorStructureIntent('insertText'),
-      groupWithPrevious: true,
+      groupWithPrevious: isCollapsed,
     );
-    if (documentBinding != null && clearPendingAfterCommit) _clearPending();
   }
 
   /// 折叠光标处插入原子(emoji picker / mention 补全 / 测试)。
   void insertAtom(InlineNode atom) {
-    if (documentBinding != null && !_atomicEditActive) {
+    if (!_atomicEditActive) {
       return runAtomicEdit(() => insertAtom(atom));
     }
     if (normalizedSelection() == null) return;
@@ -1051,9 +1351,7 @@ class EditorState extends ChangeNotifier {
     if (documentBinding == null) sealHistory();
     final newBlocks = [..._blocks];
     newBlocks[i] = block.copyWith(
-      content: block.content
-          .delete(offset, offset + 1)
-          .insertAtom(offset, newAtom),
+      content: block.content.replaceAtom(offset, newAtom),
     );
     _commit(
       newBlocks,
@@ -1104,21 +1402,31 @@ class EditorState extends ChangeNotifier {
     int end,
     List<EditorBlock> replacement, {
     EditorSelection? selection,
+    EditorStructureIntent? intent,
   }) {
     assert(start >= 0 && end < _blocks.length && start <= end);
     if (documentBinding == null) {
       sealHistory();
-      _clearPending();
     }
     final newBlocks = [
       ..._blocks.sublist(0, start),
       ...replacement,
       ..._blocks.sublist(end + 1),
     ];
-    _commit(newBlocks, selection ?? _selection,
+    EditorSelection? targetSelection = selection ?? _selection;
+    if (selection == null && targetSelection != null) {
+      final ids = {for (final b in newBlocks) b.id};
+      if (!ids.contains(targetSelection.base.blockId) ||
+          !ids.contains(targetSelection.extent.blockId)) {
+        targetSelection = _selectionAfterBlockRemoval(newBlocks, start);
+      }
+    }
+    _commit(
+      newBlocks,
+      targetSelection,
       sealBeforeCommit: true,
-      clearPendingBeforeCommit: true,
-      intent: EditorStructureIntent('replaceBlockRange', fragment: replacement),
+      intent: intent ??
+          EditorStructureIntent('replaceBlockRange', fragment: replacement),
       groupWithPrevious: false,
     );
     sealHistory();
@@ -1139,9 +1447,7 @@ class EditorState extends ChangeNotifier {
       if (blocks.length == entry.blocks.length) return entry;
       final selection = entry.selection;
       return _HistoryEntry(
-        blocks: List.unmodifiable(blocks.isEmpty
-            ? [TextBlock(id: _nextId(), content: EditableTextContent.empty)]
-            : blocks),
+        blocks: List.unmodifiable(_ensureTextBlock(blocks)),
         selection: selection?.base.blockId == blockId || selection?.extent.blockId == blockId
             ? null : selection,
       );
@@ -1163,12 +1469,39 @@ class EditorState extends ChangeNotifier {
     newBlocks.insert(i + 1, IslandBlock(id: islandId, node: node));
     _commit(
       newBlocks,
-      EditorSelection.collapsed(EditorPosition(blockId: islandId, offset: 1)),
+      EditorSelection(
+        base: EditorPosition(blockId: islandId, offset: 0),
+        extent: EditorPosition(blockId: islandId, offset: 1),
+      ),
       sealBeforeCommit: true,
       intent: const EditorStructureIntent('insertIslandAfter'),
       groupWithPrevious: false,
     );
     sealHistory();
+  }
+
+  /// 将落在原始插入串 [raw]（从 [baseStart] 起插入）坐标系下的偏移 [pos]
+  /// 映射到经 [EditableTextContent.sanitizeText] 清洗后的坐标系。
+  static int _mapOffsetAfterSanitize(
+    String raw,
+    String sanitized,
+    int baseStart,
+    int pos,
+  ) {
+    if (identical(raw, sanitized) || pos <= baseStart) return pos;
+    final rawEnd = baseStart + raw.length;
+    if (pos >= rawEnd) return pos - (raw.length - sanitized.length);
+    final rel = pos - baseStart;
+    var mappedRel = 0;
+    for (var k = 0; k < rel; k++) {
+      final cu = raw.codeUnitAt(k);
+      if (cu == 0xFFFC) continue;
+      if (cu == 0x0D && k + 1 < raw.length && raw.codeUnitAt(k + 1) == 0x0A) {
+        continue;
+      }
+      mappedRel++;
+    }
+    return baseStart + mappedRel;
   }
 
   /// IME 主路径:替换 [blockId] 块内 `[start, end)` 为 [replacement],
@@ -1177,7 +1510,8 @@ class EditorState extends ChangeNotifier {
   /// `start == end && replacement.isEmpty` = 纯选区/composing 更新
   /// (IME 移动光标 / 仅更新 composing 标记),**不记历史**。
   ///
-  /// [replacement] 应已由调用方(EditorImeClient)sanitize。
+  /// 入口统一调用 [EditableTextContent.sanitizeText] 兜底清洗裸哨兵与 CRLF，
+  /// 并同步修正 [caretOffset] 与 [composing] 偏移。
   void imeReplace(
     String blockId,
     int start,
@@ -1192,24 +1526,71 @@ class EditorState extends ChangeNotifier {
     if (block is! TextBlock) return;
     final safeStart = start.clamp(0, block.content.length);
     final safeEnd = end.clamp(safeStart, block.content.length);
-    final isTextChange = safeStart != safeEnd || replacement.isNotEmpty;
+    final sanitized = EditableTextContent.sanitizeText(replacement);
+    final sanitizedCaret = _mapOffsetAfterSanitize(
+      replacement,
+      sanitized,
+      safeStart,
+      caretOffset,
+    );
+    final sanitizedComposing = composing.isValid
+        ? TextRange(
+            start: _mapOffsetAfterSanitize(
+              replacement,
+              sanitized,
+              safeStart,
+              composing.start,
+            ),
+            end: _mapOffsetAfterSanitize(
+              replacement,
+              sanitized,
+              safeStart,
+              composing.end,
+            ),
+          )
+        : TextRange.empty;
+    final isTextChange = safeStart != safeEnd || sanitized.isNotEmpty;
 
     if (!isTextChange) {
       final prevBlockId = _selection?.extent.blockId;
       final prevSel = _selection;
       _selection = _clampSelection(EditorSelection.collapsed(
-        EditorPosition(blockId: blockId, offset: caretOffset),
+        EditorPosition(blockId: blockId, offset: sanitizedCaret),
       ));
       // 平台驱动的光标移动(IME 方向键/点击回喂)同样中断连续编辑;
       // 选区没实际变化(纯 composing 更新)不清。
       if (_selection != prevSel) _lastEditPos = null;
-      _composing = composing;
+      _composing = _clampComposing(sanitizedComposing, _selection);
+      if (!hasComposing &&
+          (_selection != prevSel || _pendingConsumedInComposing)) {
+        _clearPending();
+      }
       // ir 大一统:平台驱动的纯光标移动同样走「进入物化/离开折叠」
       // 收口(IME 方向键/点击由平台回喂 setEditingState 的路径)。
       // composing 活跃时 hasComposing 在收口内部挡住,不折不物化。
       _reconcileLiteralsAfterCaretMove(prevBlockId);
       notifyListeners();
       return;
+    }
+
+    // 选中单张行内图片原子时直接输入文本：改为在图片右侧插入，不覆写删图；
+    // 仅空串删除（Backspace/Delete）才移除图片。
+    var effStart = safeStart;
+    var effEnd = safeEnd;
+    var effCaret = sanitizedCaret;
+    var effComposing = sanitizedComposing;
+    if (sanitized.isNotEmpty &&
+        safeEnd == safeStart + 1 &&
+        block.content.atoms[safeStart] is ImageRun) {
+      effStart = safeEnd;
+      effEnd = safeEnd;
+      effCaret = sanitizedCaret + 1;
+      if (sanitizedComposing.isValid && !sanitizedComposing.isCollapsed) {
+        effComposing = TextRange(
+          start: sanitizedComposing.start + 1,
+          end: sanitizedComposing.end + 1,
+        );
+      }
     }
 
     // 末端延伸(inclusive marks;仅纯插入形态生效,replace 内部判定):
@@ -1220,33 +1601,27 @@ class EditorState extends ChangeNotifier {
     final pendingHit = _pendingMarks != null &&
         _pendingAnchor != null &&
         _pendingAnchor!.blockId == blockId &&
-        _pendingAnchor!.offset == safeStart;
+        _pendingAnchor!.offset == effStart;
+    final continuousEdit = _isContinuousEditAt(blockId, effStart);
     var content = block.content.replace(
-      safeStart,
-      safeEnd,
-      replacement,
+      effStart,
+      effEnd,
+      sanitized,
       extendMarksAtEnd: !pendingHit &&
-          !hasInlineDelimiterChar(replacement) &&
-          !_irSuppressEndExtension(block.content, blockId, safeStart),
+          !_suppressEndExtension(block.content, blockId, effStart, sanitized),
+      extendAttrMarksAtEnd: continuousEdit,
     );
     // pending marks:替换起点命中锚点(打字第一个字符)时施加。
-    // composing 进行中保留 pending(候选切换会反复 replace 同区间)。
-    final anchor = _pendingAnchor;
-    if (_pendingMarks != null &&
-        anchor != null &&
-        anchor.blockId == blockId &&
-        anchor.offset == safeStart &&
-        replacement.isNotEmpty) {
+    // composing 进行中保留 pending(候选切换会反复 replace 同区间);
+    // 非 composing 或 composing 结束(含分段上屏/扩展上屏/纯删除)统一由
+    // [_commit] 清理,杜绝过期锚点滞留。
+    final appliedPending = pendingHit && sanitized.isNotEmpty;
+    if (appliedPending) {
       content = content.applyExactMarks(
-        safeStart,
-        safeStart + replacement.length,
+        effStart,
+        effStart + sanitized.length,
         _pendingMarks!,
       );
-      // 绑定时提交成功后清理，门禁拒绝时保留输入意图。
-      if (documentBinding == null &&
-          !(composing.isValid && !composing.isCollapsed)) {
-        _clearPending();
-      }
     }
     final newBlocks = [..._blocks];
     // ir spin(移动端退格主通道:IME 退格不走 backspace(),文本变更全
@@ -1255,13 +1630,16 @@ class EditorState extends ChangeNotifier {
     // 临时的,折叠会撕坏候选窗口。折叠改写了文本时,调用方
     // (EditorImeClient)的 reconcile 检查(文档 != 平台窗口)会兜底
     // 强制回喂,无需额外通知。
-    final composingActive = composing.isValid && !composing.isCollapsed;
-    var caret = caretOffset;
+    final composingActive =
+        effComposing.isValid && !effComposing.isCollapsed;
+    var caret = effCaret;
     if (!composingActive) {
-      final spun = _maybeSpin(content, caretOffset.clamp(0, content.length));
+      final spun = _maybeSpin(content, effCaret.clamp(0, content.length));
       content = spun.content;
       caret = spun.caret;
     }
+    final keepPendingForComposing =
+        composingActive && (appliedPending || _pendingConsumedInComposing);
     newBlocks[i] = block.copyWith(content: content);
     _commit(
       newBlocks,
@@ -1270,11 +1648,11 @@ class EditorState extends ChangeNotifier {
       ),
       intent: const EditorStructureIntent('imeReplace'),
       groupWithPrevious: true,
-      composing: composing,
+      composing: effComposing,
+      clearPendingOnCommit: !keepPendingForComposing,
     );
-    if (documentBinding != null && pendingHit &&
-        replacement.isNotEmpty && !composingActive) {
-      _clearPending();
+    if (keepPendingForComposing && appliedPending) {
+      _pendingConsumedInComposing = true;
     }
   }
 
@@ -1290,37 +1668,106 @@ class EditorState extends ChangeNotifier {
     var (from, to) = normalized;
     var first = indexOfBlock(from.blockId);
     var last = indexOfBlock(to.blockId);
+    final text = EditableTextContent.sanitizeText(inserted);
+    final mappedCaret =
+        _mapOffsetAfterSanitize(inserted, text, 0, caretOffset);
+    final mappedComposing = composing.isValid
+        ? TextRange(
+            start: _mapOffsetAfterSanitize(inserted, text, 0, composing.start)
+                .clamp(0, text.length),
+            end: _mapOffsetAfterSanitize(inserted, text, 0, composing.end)
+                .clamp(0, text.length),
+          )
+        : TextRange.empty;
     if (_blocks[first] is IslandBlock && from.offset >= 1) {
       first++;
-      if (first > last) return false;
+      if (first > last) {
+        // 零内容跨岛选区（如 islandA@1 -> islandB@0）：在缝隙新建段落插入文本，打破死锁。
+        final newId = _nextId();
+        final insAt = first.clamp(0, _blocks.length);
+        var content = EditableTextContent(text: text);
+        var caret = mappedCaret.clamp(0, text.length);
+        final composingActive =
+            mappedComposing.isValid && !mappedComposing.isCollapsed;
+        if (!composingActive) {
+          final spun = _maybeSpin(content, caret);
+          content = spun.content;
+          caret = spun.caret;
+        }
+        if (documentBinding == null) sealHistory();
+        _commit(
+          [
+            ..._blocks.sublist(0, insAt),
+            TextBlock(id: newId, content: content),
+            ..._blocks.sublist(insAt),
+          ],
+          EditorSelection.collapsed(EditorPosition(blockId: newId, offset: caret)),
+          sealBeforeCommit: true,
+          intent: const EditorStructureIntent('replaceCrossBlockSelection'),
+          groupWithPrevious: true,
+          composing: mappedComposing,
+        );
+        return true;
+      }
       from = EditorPosition(blockId: _blocks[first].id, offset: 0);
     }
     if (_blocks[last] is IslandBlock && to.offset <= 0) {
       last--;
-      if (last < first) return false;
+      if (last < first) {
+        final newId = _nextId();
+        final insAt = first.clamp(0, _blocks.length);
+        var content = EditableTextContent(text: text);
+        var caret = mappedCaret.clamp(0, text.length);
+        final composingActive =
+            mappedComposing.isValid && !mappedComposing.isCollapsed;
+        if (!composingActive) {
+          final spun = _maybeSpin(content, caret);
+          content = spun.content;
+          caret = spun.caret;
+        }
+        if (documentBinding == null) sealHistory();
+        _commit(
+          [
+            ..._blocks.sublist(0, insAt),
+            TextBlock(id: newId, content: content),
+            ..._blocks.sublist(insAt),
+          ],
+          EditorSelection.collapsed(EditorPosition(blockId: newId, offset: caret)),
+          sealBeforeCommit: true,
+          intent: const EditorStructureIntent('replaceCrossBlockSelection'),
+          groupWithPrevious: true,
+          composing: mappedComposing,
+        );
+        return true;
+      }
       to = EditorPosition(blockId: _blocks[last].id, offset: _blocks[last].selectionLength);
     }
     final head = _blocks[first];
     final tail = _blocks[last];
     final prefix = head is TextBlock ? head.content.slice(0, from.offset) : EditableTextContent.empty;
     final suffix = tail is TextBlock ? tail.content.slice(to.offset, tail.content.length) : EditableTextContent.empty;
-    final text = EditableTextContent.sanitizeText(inserted);
-    final merged = prefix.concat(suffix).insert(prefix.length, text);
+    var merged = prefix.concat(suffix).insert(prefix.length, text);
+    var caret = prefix.length + mappedCaret.clamp(0, text.length);
+    final composingActive =
+        mappedComposing.isValid && !mappedComposing.isCollapsed;
+    if (!composingActive) {
+      final spun = _maybeSpin(merged, caret);
+      merged = spun.content;
+      caret = spun.caret;
+    }
     final block = head is TextBlock ? head : tail is TextBlock ? tail : TextBlock(id: _nextId(), content: EditableTextContent.empty);
     if (documentBinding == null) sealHistory();
-    if (documentBinding == null) _clearPending();
     _commit([
       ..._blocks.sublist(0, first),
       block.copyWith(content: merged),
       ..._blocks.sublist(last + 1),
-    ], EditorSelection.collapsed(EditorPosition(blockId: block.id, offset: prefix.length + caretOffset.clamp(0, text.length))),
+    ], EditorSelection.collapsed(EditorPosition(blockId: block.id, offset: caret)),
       sealBeforeCommit: true,
-      clearPendingBeforeCommit: true,
       intent: const EditorStructureIntent('replaceCrossBlockSelection'),
       groupWithPrevious: true,
-      composing: composing.isValid ? TextRange(
-        start: prefix.length + composing.start.clamp(0, text.length),
-        end: prefix.length + composing.end.clamp(0, text.length),
+      composing: mappedComposing.isValid ? TextRange(
+        start: prefix.length + mappedComposing.start,
+        end: prefix.length + mappedComposing.end,
       ) : TextRange.empty,
     );
     return true;
@@ -1333,7 +1780,6 @@ class EditorState extends ChangeNotifier {
     var (from, to) = norm;
     if (_selection!.isCollapsed) return;
     if (documentBinding == null) sealHistory();
-    if (documentBinding == null) _clearPending();
 
     var fi = indexOfBlock(from.blockId);
     var ti = indexOfBlock(to.blockId);
@@ -1344,7 +1790,11 @@ class EditorState extends ChangeNotifier {
       if (from.offset >= 1) {
         // 起于岛后 → 岛保留,起点顺移到下一块头
         fi += 1;
-        if (fi > ti) return;
+        if (fi > ti) {
+          // 零内容跨岛选区（如 islandA@1 -> islandB@0）：折叠到最近可编辑块打破死锁。
+          updateSelection(_selectionAfterBlockRemoval(_blocks, fi));
+          return;
+        }
         from = EditorPosition(blockId: _blocks[fi].id, offset: 0);
       } else {
         from = EditorPosition(blockId: _blocks[fi].id, offset: 0);
@@ -1354,7 +1804,10 @@ class EditorState extends ChangeNotifier {
       if (to.offset <= 0) {
         // 止于岛前 → 岛保留,终点回移到上一块尾
         ti -= 1;
-        if (ti < fi) return;
+        if (ti < fi) {
+          updateSelection(_selectionAfterBlockRemoval(_blocks, fi));
+          return;
+        }
         to = EditorPosition(
           blockId: _blocks[ti].id,
           offset: _blocks[ti].selectionLength,
@@ -1380,8 +1833,7 @@ class EditorState extends ChangeNotifier {
         newBlocks.add(fromBlock.copyWith(content: spun.content));
         caret = EditorPosition(blockId: fromBlock.id, offset: spun.caret);
       }
-      // 单岛整选:直接不加(删除),光标落到邻近文本块(clamp 兜底)
-      caret ??= from;
+      // 单岛整选:直接不加(删除),光标由 _selectionAfterBlockRemoval 落到最近邻文本块
     } else {
       // 首块残余
       EditableTextContent? headContent;
@@ -1417,15 +1869,17 @@ class EditorState extends ChangeNotifier {
         newBlocks.add(tailBlock.copyWith(content: tailContent!));
         caret = EditorPosition(blockId: tailBlock.id, offset: 0);
       }
-      // 岛-岛:两端都删,caret 由 clamp 兜底
-      caret ??= from;
+      // 岛-岛:两端都删,光标由 _selectionAfterBlockRemoval 落到最近邻文本块
     }
 
     newBlocks.addAll(_blocks.sublist(ti + 1));
+    final ensured = _ensureTextBlock(newBlocks);
+    final nextSelection = caret != null
+        ? EditorSelection.collapsed(caret)
+        : _selectionAfterBlockRemoval(ensured, fi);
     _commit(
-      newBlocks,
-      EditorSelection.collapsed(caret),
-      clearPendingBeforeCommit: true,
+      ensured,
+      nextSelection,
       sealBeforeCommit: true,
       intent: const EditorStructureIntent('deleteSelection'),
       groupWithPrevious: false,
@@ -1463,11 +1917,7 @@ class EditorState extends ChangeNotifier {
     if (pos.offset == 0) {
       // 列表项/标题/容器块首退格:先降级(对齐 Discourse keymap.js),不合并。
       if (block.isListItem) {
-        if (block.depth > 0) {
-          _updateBlockAttrs(i, block.copyWith(depth: block.depth - 1));
-        } else {
-          _updateBlockAttrs(i, block.asParagraph());
-        }
+        _demoteListItemWithSubtree(i);
         return;
       }
       if (block.isHeading) {
@@ -1475,6 +1925,15 @@ class EditorState extends ChangeNotifier {
         return;
       }
       if (block.containers.isNotEmpty) {
+        // 容器内非首段且有内容时优先与同容器上一段合并；
+        // 首段或空段仍按原语义弹出最内层容器。
+        if (block.content.length > 0 &&
+            i > 0 &&
+            _blocks[i - 1] is TextBlock &&
+            listEquals(_blocks[i - 1].containers, block.containers)) {
+          mergeWithPrevious(pos.blockId);
+          return;
+        }
         // 弹出最内层容器(退出 quote/spoiler/details/callout 一层)
         _updateBlockAttrs(
           i,
@@ -1607,7 +2066,29 @@ class EditorState extends ChangeNotifier {
       return;
     }
     final sel = _selection;
-    final block = sel == null ? null : textBlockById(sel.extent.blockId);
+    final norm = normalizedSelection();
+    if (sel == null || norm == null) {
+      splitBlock();
+      return;
+    }
+    // 判定最终承载换行的目标块：跨块选区按归一化首/尾归约（避免反向选区误判）。
+    TextBlock? block;
+    if (sel.isSingleBlock) {
+      block = textBlockById(norm.$1.blockId);
+    } else {
+      final (from, to) = norm;
+      var fi = indexOfBlock(from.blockId);
+      var ti = indexOfBlock(to.blockId);
+      if (fi >= 0 && ti >= 0) {
+        if (_blocks[fi] is IslandBlock && from.offset >= 1) fi++;
+        if (_blocks[ti] is IslandBlock && to.offset <= 0) ti--;
+        if (fi <= ti) {
+          final head = _blocks[fi];
+          final tail = _blocks[ti];
+          block = head is TextBlock ? head : (tail is TextBlock ? tail : null);
+        }
+      }
+    }
     if (block == null ||
         block.isListItem ||
         block.isHeading ||
@@ -1618,14 +2099,14 @@ class EditorState extends ChangeNotifier {
     // 软换行模式下，若光标停在软换行产生的空行（紧跟 '\n' 且当前行无字符），
     // 再次回车转为真正分段：移除多余的分隔 '\n' 后 splitBlock，让移动端无
     // Shift+Enter 时也能自然另起段落。
-    if (sel!.isCollapsed) {
+    if (sel.isCollapsed) {
       final offset = sel.extent.offset;
       final text = block.content.text;
       if (offset > 0 &&
           text[offset - 1] == '\n' &&
           (offset == text.length || text[offset] == '\n')) {
         runAtomicEdit(() {
-          final idx = indexOfBlock(block.id);
+          final idx = indexOfBlock(block!.id);
           if (idx < 0) return;
           final cur = _blocks[idx] as TextBlock;
           final newBlocks = [..._blocks];
@@ -1646,12 +2127,19 @@ class EditorState extends ChangeNotifier {
         return;
       }
     }
+    if (sel.isCollapsed && !hasComposing) {
+      runAtomicEdit(() {
+        applyAutoLinkifyBeforeOffset(block!.id, sel.extent.offset);
+        insertText('\n');
+      });
+      return;
+    }
     insertText('\n');
   }
 
   /// 光标处回车分块(属性感知,语义表见计划)。
   void splitBlock() {
-    if (documentBinding != null && !_atomicEditActive) {
+    if (!_atomicEditActive) {
       return runAtomicEdit(() => splitBlock());
     }
     final sel = _selection;
@@ -1660,7 +2148,11 @@ class EditorState extends ChangeNotifier {
     if (!sel.isCollapsed && sel.isSingleBlock) {
       final b = blockById(sel.extent.blockId);
       if (b is IslandBlock) {
-        _insertParagraphNear(indexOfBlock(b.id), after: true);
+        _insertParagraphNear(
+          indexOfBlock(b.id),
+          after: true,
+          containers: b.containers,
+        );
         return;
       }
     }
@@ -1668,22 +2160,22 @@ class EditorState extends ChangeNotifier {
     final pos = _selection!.extent;
     final i = indexOfBlock(pos.blockId);
     if (i < 0) return;
-    final block = _blocks[i];
+    final rawBlock = _blocks[i];
 
     // 岛上折叠光标回车:offset 0 → 岛前建段;1 → 岛后建段。
-    if (block is IslandBlock) {
-      _insertParagraphNear(i, after: pos.offset > 0);
+    if (rawBlock is IslandBlock) {
+      _insertParagraphNear(
+        i,
+        after: pos.offset > 0,
+        containers: rawBlock.containers,
+      );
       return;
     }
-    block as TextBlock;
+    var block = rawBlock as TextBlock;
 
-    // 空列表项回车:原地降级(逐级退出),不分裂。
+    // 空列表项回车:原地降级并同步提升紧随子项(逐级退出),不分裂。
     if (block.isListItem && block.content.length == 0) {
-      if (block.depth > 0) {
-        _updateBlockAttrs(i, block.copyWith(depth: block.depth - 1));
-      } else {
-        _updateBlockAttrs(i, block.asParagraph());
-      }
+      _demoteListItemWithSubtree(i);
       return;
     }
     // 容器内空段回车:弹出最内层容器(逐级退出 quote/spoiler/…)。
@@ -1698,6 +2190,13 @@ class EditorState extends ChangeNotifier {
         ),
       );
       return;
+    }
+
+    // 非 composing 态回车前，对光标前的裸 URL / 邮箱执行实时自动链接化。
+    if (!hasComposing && pos.offset > 0) {
+      if (applyAutoLinkifyBeforeOffset(block.id, pos.offset)) {
+        block = _blocks[i] as TextBlock;
+      }
     }
 
     if (documentBinding == null) sealHistory();
@@ -1743,25 +2242,64 @@ class EditorState extends ChangeNotifier {
     sealHistory();
   }
 
+  /// 纯按偏移拆分文本块：不触发空列表项降级、空容器退壳或标题尾转段，
+  /// 供软行隔离与块级输入规则复用；返回新块 id。
+  String? _splitTextBlockRaw(String blockId, int offset) {
+    final i = indexOfBlock(blockId);
+    if (i < 0) return null;
+    final block = _blocks[i];
+    if (block is! TextBlock) return null;
+    final safeOffset = offset.clamp(0, block.content.length);
+    final (before, after) = block.content.split(safeOffset);
+    final newId = _nextId();
+    final newBlock = TextBlock(
+      id: newId,
+      content: after,
+      kind: block.kind,
+      headingLevel: block.headingLevel,
+      ordered: block.ordered,
+      listLoose: block.listLoose,
+      depth: block.depth,
+      containers: block.containers,
+    );
+    final newBlocks = [..._blocks];
+    newBlocks[i] = block.copyWith(content: before);
+    newBlocks.insert(i + 1, newBlock);
+    _commit(
+      newBlocks,
+      EditorSelection.collapsed(EditorPosition(blockId: newId, offset: 0)),
+      sealBeforeCommit: true,
+      intent: const EditorStructureIntent('splitBlock'),
+      groupWithPrevious: false,
+    );
+    return newId;
+  }
+
   /// 在 [index] 块前/后插入空段并聚焦(岛回车路径共用)。
   /// 在岛前/后插入空段并落光标(岛选中态「加段」把手;splitBlock 的
   /// 岛路径同语义,公开给视图层直调)。
   void insertParagraphNearIsland(String islandId, {required bool after}) {
     final i = indexOfBlock(islandId);
     if (i < 0 || _blocks[i] is! IslandBlock) return;
-    _insertParagraphNear(i, after: after);
+    _insertParagraphNear(
+      i,
+      after: after,
+      containers: _blocks[i].containers,
+    );
   }
 
-  /// 段内换行也能留下可直接输入的末行；行内图片等原子算作内容。
+  /// 仅当文档末块为顶层普通段落且以空行结尾时返回 true；
+  /// 标题/列表项/容器内空块需要由 [continueAfterDocument] 在文末新建顶层空段逃出。
   bool get endsWithBlankLine {
     final last = _blocks.last;
     if (last is! TextBlock) return false;
+    if (!last.isParagraph || last.containers.isNotEmpty) return false;
     final text = last.content.text;
     final contentEnd = text.trimRight().length;
     return contentEnd == 0 || text.indexOf('\n', contentEnd) >= 0;
   }
 
-  /// 已有空行时只放置光标，否则在文末新增一个可撤销的段落。
+  /// 已有空行时只放置光标，否则在文末新增一个可撤销的顶层段落。
   void continueAfterDocument() {
     if (endsWithBlankLine) {
       final last = _blocks.last;
@@ -1773,7 +2311,7 @@ class EditorState extends ChangeNotifier {
     _insertParagraphNear(_blocks.length - 1, after: true);
   }
 
-  /// 从对象回到输入：优先使用同行文字或邻段，文档边界才创建空段。
+  /// 从对象回到输入：优先使用同行文字或同容器邻段，边界或跨容器边界时创建空段。
   void placeCaretBesideObject(
     String blockId, {
     int? atomOffset,
@@ -1796,7 +2334,8 @@ class EditorState extends ChangeNotifier {
     final neighborIndex = index + (after ? 1 : -1);
     if (neighborIndex >= 0 &&
         neighborIndex < _blocks.length &&
-        _blocks[neighborIndex] is TextBlock) {
+        _blocks[neighborIndex] is TextBlock &&
+        listEquals(_blocks[neighborIndex].containers, block.containers)) {
       final neighbor = _blocks[neighborIndex] as TextBlock;
       updateSelection(
         EditorSelection.collapsed(
@@ -1809,7 +2348,11 @@ class EditorState extends ChangeNotifier {
       return;
     }
     if (block is IslandBlock) {
-      _insertParagraphNear(index, after: after);
+      _insertParagraphNear(
+        index,
+        after: after,
+        containers: block.containers,
+      );
     } else if (block is TextBlock && atomOffset != null) {
       updateSelection(
         EditorSelection.collapsed(
@@ -1827,14 +2370,22 @@ class EditorState extends ChangeNotifier {
     }
   }
 
-  void _insertParagraphNear(int index, {required bool after}) {
+  void _insertParagraphNear(
+    int index, {
+    required bool after,
+    List<ContainerFrame> containers = const [],
+  }) {
     if (index < 0) return;
     if (documentBinding == null) sealHistory();
     final newId = _nextId();
     final newBlocks = [..._blocks];
     newBlocks.insert(
       after ? index + 1 : index,
-      TextBlock(id: newId, content: EditableTextContent.empty),
+      TextBlock(
+        id: newId,
+        content: EditableTextContent.empty,
+        containers: containers,
+      ),
     );
     _commit(
       newBlocks,
@@ -1886,13 +2437,15 @@ class EditorState extends ChangeNotifier {
     if (sel.isCollapsed) {
       final block = textBlockById(sel.extent.blockId);
       if (block == null) return;
-      final current = _pendingMarks ??
-          block.content
+      final current = (_pendingMarks != null && _pendingAnchor == sel.extent)
+          ? _pendingMarks!
+          : block.content
               .marksAt(sel.extent.offset.clamp(0, block.content.length));
       final next = {...current};
       if (!next.remove(kind)) next.add(kind);
       _pendingMarks = next;
       _pendingAnchor = sel.extent;
+      _pendingConsumedInComposing = false;
       notifyListeners();
       return;
     }
@@ -1983,25 +2536,149 @@ class EditorState extends ChangeNotifier {
     sealHistory();
   }
 
-  /// 移除选区上的链接(单块选区)。
+  /// 将 [LinkRun] 原子展开为富文本片段，保留其全部子 marks/atoms/softBreaks，
+  /// 并叠加 [host] 中覆盖 [atomOffset] 的外层非 [MarkKind.link] 样式。
+  static EditableTextContent _expandLinkAtom(
+    EditableTextContent host,
+    int atomOffset,
+    LinkRun atom,
+  ) {
+    var expanded = EditableTextContent.fromInlines(atom.children);
+    if (expanded.text.isEmpty) return expanded;
+    for (final m in host.marks) {
+      if (m.kind == MarkKind.link) continue;
+      if (m.start <= atomOffset && atomOffset < m.end) {
+        expanded = expanded.applyMark(
+          0,
+          expanded.length,
+          m.kind,
+          attr: m.attr,
+          isAutoLink: m.isAutoLink,
+        );
+      }
+    }
+    return expanded;
+  }
+
+  /// 移除选区或当前光标所在处的链接(单块)。
+  ///
+  /// - 折叠光标落在非自动裸链的 [MarkKind.link] 内时整链移除（光标留在原位）；
+  ///   裸自动链在折叠态不拆链；
+  /// - 折叠光标紧邻或选区包含 [LinkRun] 原子时，通过
+  ///   [EditableTextContent.fromInlines] 展开保留子 marks/atoms/softBreaks 并
+  ///   继承外层非链接 marks，非折叠选区同步调整为覆盖展开后的完整范围（保持方向）。
   void removeLink() {
+    final sel = _selection;
     final norm = normalizedSelection();
-    if (norm == null || _selection!.isCollapsed) return;
+    if (sel == null || norm == null) return;
     final (from, to) = norm;
     if (from.blockId != to.blockId) return;
     final i = indexOfBlock(from.blockId);
     if (i < 0) return;
     final block = _blocks[i];
     if (block is! TextBlock) return;
+
+    if (sel.isCollapsed) {
+      final pos = from.offset.clamp(0, block.content.length);
+      final probe = block.content.text.isEmpty ? -1 : (pos > 0 ? pos - 1 : 0);
+      MarkSpan? targetLink;
+      if (probe >= 0) {
+        for (final m in block.content.marks) {
+          if (m.kind == MarkKind.link && m.start <= probe && probe < m.end) {
+            targetLink = m;
+            break;
+          }
+        }
+      }
+      if (targetLink != null) {
+        if (block.content.isBareLink(targetLink)) return;
+        if (documentBinding == null) sealHistory();
+        final newBlocks = [..._blocks];
+        newBlocks[i] = block.copyWith(
+          content: block.content.removeMark(
+            targetLink.start,
+            targetLink.end,
+            MarkKind.link,
+          ),
+        );
+        _commit(
+          newBlocks,
+          sel,
+          sealBeforeCommit: true,
+          intent: const EditorStructureIntent('removeLink'),
+          groupWithPrevious: false,
+        );
+        sealHistory();
+        return;
+      }
+      int? atomOffset;
+      if (pos > 0 && block.content.atoms[pos - 1] is LinkRun) {
+        atomOffset = pos - 1;
+      } else if (block.content.atoms[pos] is LinkRun) {
+        atomOffset = pos;
+      }
+      if (atomOffset == null) return;
+      final atom = block.content.atoms[atomOffset] as LinkRun;
+      final expanded = _expandLinkAtom(block.content, atomOffset, atom);
+      final newContent = _spliceContent(
+        block.content.delete(atomOffset, atomOffset + 1),
+        atomOffset,
+        expanded,
+      );
+      final nextCaret =
+          pos > atomOffset ? atomOffset + expanded.length : atomOffset;
+      if (documentBinding == null) sealHistory();
+      final newBlocks = [..._blocks];
+      newBlocks[i] = block.copyWith(content: newContent);
+      _commit(
+        newBlocks,
+        EditorSelection.collapsed(
+          EditorPosition(blockId: from.blockId, offset: nextCaret),
+        ),
+        sealBeforeCommit: true,
+        intent: const EditorStructureIntent('removeLink'),
+        groupWithPrevious: false,
+      );
+      sealHistory();
+      return;
+    }
+
     if (documentBinding == null) sealHistory();
+    var content = block.content;
+    final linkAtomOffsets = [
+      for (final e in content.atoms.entries)
+        if (e.key >= from.offset && e.key < to.offset && e.value is LinkRun)
+          e.key,
+    ]..sort((a, b) => b.compareTo(a));
+    var delta = 0;
+    for (final atomOff in linkAtomOffsets) {
+      final atom = content.atoms[atomOff] as LinkRun;
+      final expanded = _expandLinkAtom(content, atomOff, atom);
+      content = _spliceContent(
+        content.delete(atomOff, atomOff + 1),
+        atomOff,
+        expanded,
+      );
+      delta += expanded.length - 1;
+    }
+    final nextEnd = (to.offset + delta).clamp(from.offset, content.length);
+    content = content.removeMark(from.offset, nextEnd, MarkKind.link);
+    final isReversed = sel.base.offset > sel.extent.offset;
+    final nextSel = delta == 0
+        ? sel
+        : EditorSelection(
+            base: EditorPosition(
+              blockId: from.blockId,
+              offset: isReversed ? nextEnd : from.offset,
+            ),
+            extent: EditorPosition(
+              blockId: from.blockId,
+              offset: isReversed ? from.offset : nextEnd,
+            ),
+          );
     final newBlocks = [..._blocks];
-    final atom = block.content.atoms[from.offset];
-    final content = atom is LinkRun && to.offset == from.offset + 1
-        ? block.content.delete(from.offset, to.offset).insert(
-            from.offset, EditableTextContent.fromInlines(atom.children).text)
-        : block.content.removeMark(from.offset, to.offset, MarkKind.link);
     newBlocks[i] = block.copyWith(content: content);
-    _commit(newBlocks, _selection,
+    _commit(newBlocks, nextSel,
       sealBeforeCommit: true,
       intent: const EditorStructureIntent('removeLink'),
       groupWithPrevious: false,
@@ -2036,7 +2713,6 @@ class EditorState extends ChangeNotifier {
     final closing = markClosingDelimiter(mark);
     if (opening.isEmpty && closing.isEmpty) return; // 覆盖不了的 kind
     if (documentBinding == null) sealHistory();
-    if (documentBinding == null) _clearPending();
     // 摘掉目标 mark(其余 marks/atoms 原样),再插字面定界符
     var next = EditableTextContent(
       text: content.text,
@@ -2061,7 +2737,6 @@ class EditorState extends ChangeNotifier {
       EditorSelection.collapsed(
         EditorPosition(blockId: blockId, offset: caret),
       ),
-      clearPendingBeforeCommit: true,
       sealBeforeCommit: true,
       intent: const EditorStructureIntent('materializeMarkAt'),
       groupWithPrevious: false,
@@ -2088,6 +2763,38 @@ class EditorState extends ChangeNotifier {
     final newBlocks = [..._blocks];
     newBlocks[index] = updated;
     _commit(newBlocks, _selection,
+      sealBeforeCommit: true,
+      intent: const EditorStructureIntent('_updateBlockAttrs'),
+      groupWithPrevious: false,
+    );
+    sealHistory();
+  }
+
+  /// 将 [index] 处列表项降级一层（`depth == 0` 时退回段落），
+  /// 并同步将其下方紧随的同容器连续子项（`depth > origDepth`）整体提升一层，
+  /// 防止父项降级/退出后子项悬空或跳级。
+  void _demoteListItemWithSubtree(int index) {
+    if (index < 0 || index >= _blocks.length) return;
+    final raw = _blocks[index];
+    if (raw is! TextBlock || !raw.isListItem) return;
+    if (documentBinding == null) sealHistory();
+    final origDepth = raw.depth;
+    final newBlocks = [..._blocks];
+    newBlocks[index] =
+        origDepth > 0 ? raw.copyWith(depth: origDepth - 1) : raw.asParagraph();
+    for (var k = index + 1; k < newBlocks.length; k++) {
+      final b = newBlocks[k];
+      if (b is! TextBlock ||
+          !b.isListItem ||
+          !listEquals(b.containers, raw.containers) ||
+          b.depth <= origDepth) {
+        break;
+      }
+      newBlocks[k] = b.copyWith(depth: b.depth - 1);
+    }
+    _commit(
+      newBlocks,
+      _selection,
       sealBeforeCommit: true,
       intent: const EditorStructureIntent('_updateBlockAttrs'),
       groupWithPrevious: false,
@@ -2143,7 +2850,7 @@ class EditorState extends ChangeNotifier {
     final reversed = sel.base.offset > sel.extent.offset;
     final targetBlockId = block.id;
 
-    // 1. 先切开当前行之后的软行
+    // 1. 先切开当前行之后的软行（使用纯拆块，不触发空列表项/容器误退壳）
     if (lineEnd < text.length) {
       final idx = indexOfBlock(targetBlockId);
       final cur = _blocks[idx] as TextBlock;
@@ -2160,7 +2867,7 @@ class EditorState extends ChangeNotifier {
         intent: const EditorStructureIntent('deleteForward'),
         groupWithPrevious: false,
       );
-      splitBlock();
+      _splitTextBlockRaw(targetBlockId, lineEnd);
     }
 
     // 2. 再切开当前行之前的软行，使目标行成为独立新块
@@ -2181,8 +2888,8 @@ class EditorState extends ChangeNotifier {
         intent: const EditorStructureIntent('backspace'),
         groupWithPrevious: false,
       );
-      splitBlock();
-      activeBlockId = _selection!.extent.blockId;
+      activeBlockId =
+          _splitTextBlockRaw(targetBlockId, lineStart - 1) ?? targetBlockId;
     }
 
     // 3. 将选区平移到目标块内
@@ -2200,8 +2907,20 @@ class EditorState extends ChangeNotifier {
     );
   }
 
-  /// 设置标题级别;null = 回段落。软换行段内仅作用于光标/选区覆盖的逻辑行。
+  /// 设置标题级别;null = 回段落。软换行段内仅作用于光标/选区覆盖的逻辑行；
+  /// 若目标块已全为目标类型则直接早退，避免无意义的软行拆分与空历史步。
   void setHeading(int? level) => runAtomicEdit(() {
+        final preRange = _selectedTextBlockRange();
+        if (preRange == null) return;
+        final preBlocks = _blocks
+            .sublist(preRange.$1, preRange.$2 + 1)
+            .whereType<TextBlock>()
+            .toList();
+        if (preBlocks.isEmpty) return;
+        final alreadyTarget = level == null
+            ? preBlocks.every((b) => b.isParagraph)
+            : preBlocks.every((b) => b.isHeading && b.headingLevel == level);
+        if (alreadyTarget) return;
         _isolateSelectedSoftLines();
         _mapSelectedTextBlocks(
           (b) => level == null ? b.asParagraph() : b.asHeading(level),
@@ -2225,7 +2944,8 @@ class EditorState extends ChangeNotifier {
         );
       });
 
-  /// toggle 列表:选区全为同类列表 → 还原段落;否则统一转为该类列表。
+  /// toggle 列表:选区全为同类列表 → 还原段落（并提升紧随子项防悬空）;
+  /// 否则统一转为该类列表（保留已有列表项嵌套深度 depth）。
   void toggleList({required bool ordered}) => runAtomicEdit(() {
         _isolateSelectedSoftLines();
         final range = _selectedTextBlockRange();
@@ -2236,12 +2956,74 @@ class EditorState extends ChangeNotifier {
             .toList();
         if (all.isEmpty) return;
         final isAll = all.every((b) => b.isListItem && b.ordered == ordered);
-        _mapSelectedTextBlocks(
-          (b) => isAll ? b.asParagraph() : b.asListItem(ordered: ordered),
+        if (!isAll) {
+          _mapSelectedTextBlocks(
+            (b) => b.isListItem
+                ? b.asListItem(
+                    ordered: ordered,
+                    depth: b.depth,
+                    listStart: b.ordered == ordered ? b.listStart : 1,
+                  )
+                : b.asListItem(ordered: ordered),
+          );
+          return;
+        }
+        if (documentBinding == null) sealHistory();
+        final newBlocks = [..._blocks];
+        List<ContainerFrame>? lastExitedContainers;
+        var changed = false;
+        for (var i = range.$1; i <= range.$2; i++) {
+          final b = newBlocks[i];
+          if (b is TextBlock) {
+            final nb = b.asParagraph();
+            if (nb != b) {
+              newBlocks[i] = nb;
+              changed = true;
+            }
+            lastExitedContainers = b.containers;
+          }
+        }
+        // 若选区之后紧随同容器深层子项，按首项深度整体归零防悬空。
+        if (lastExitedContainers != null && range.$2 + 1 < newBlocks.length) {
+          final firstAfter = newBlocks[range.$2 + 1];
+          if (firstAfter is TextBlock &&
+              firstAfter.isListItem &&
+              listEquals(firstAfter.containers, lastExitedContainers) &&
+              firstAfter.depth > 0) {
+            final shift = firstAfter.depth;
+            var prevDepth = -1;
+            for (var k = range.$2 + 1; k < newBlocks.length; k++) {
+              final b = newBlocks[k];
+              if (b is! TextBlock ||
+                  !b.isListItem ||
+                  !listEquals(b.containers, lastExitedContainers) ||
+                  b.depth == 0) {
+                break;
+              }
+              var nextDepth = math.max(0, b.depth - shift);
+              if (prevDepth >= 0 && nextDepth > prevDepth + 1) {
+                nextDepth = prevDepth + 1;
+              }
+              if (nextDepth != b.depth) {
+                newBlocks[k] = b.copyWith(depth: nextDepth);
+                changed = true;
+              }
+              prevDepth = nextDepth;
+            }
+          }
+        }
+        if (!changed) return;
+        _commit(
+          newBlocks,
+          _selection,
+          sealBeforeCommit: true,
+          intent: const EditorStructureIntent('_mapSelectedTextBlocks'),
+          groupWithPrevious: false,
         );
+        sealHistory();
       });
 
-  /// 列表项缩进(Tab)。上限 = 前一相邻 listItem.depth + 1。
+  /// 列表项缩进(Tab)。上限 = 前一同容器相邻 listItem.depth + 1（禁止跨容器挂接）。
   void indentListItem() {
     final sel = _selection;
     if (sel == null || !sel.isCollapsed) return;
@@ -2250,13 +3032,16 @@ class EditorState extends ChangeNotifier {
     final block = _blocks[i];
     if (block is! TextBlock || !block.isListItem) return;
     final prev = i > 0 ? _blocks[i - 1] : null;
-    final maxDepth =
-        prev is TextBlock && prev.isListItem ? prev.depth + 1 : 0;
+    final maxDepth = prev is TextBlock &&
+            prev.isListItem &&
+            listEquals(prev.containers, block.containers)
+        ? prev.depth + 1
+        : 0;
     if (block.depth >= maxDepth) return;
     _updateBlockAttrs(i, block.copyWith(depth: block.depth + 1));
   }
 
-  /// 列表项反缩进(Shift+Tab):depth>0 减层;0 → 退出列表。
+  /// 列表项反缩进(Shift+Tab):depth>0 减层;0 → 退出列表，并同步提升紧随子项。
   void outdentListItem() {
     final sel = _selection;
     if (sel == null || !sel.isCollapsed) return;
@@ -2264,11 +3049,7 @@ class EditorState extends ChangeNotifier {
     if (i < 0) return;
     final block = _blocks[i];
     if (block is! TextBlock || !block.isListItem) return;
-    if (block.depth > 0) {
-      _updateBlockAttrs(i, block.copyWith(depth: block.depth - 1));
-    } else {
-      _updateBlockAttrs(i, block.asParagraph());
-    }
+    _demoteListItemWithSubtree(i);
   }
 
   /// toggle 引用:选区覆盖块全在引用内 → 弹出最外层 Quote;否则包一层。
@@ -2308,22 +3089,47 @@ class EditorState extends ChangeNotifier {
         );
       });
 
-  /// 全文档替换 [groupId] 容器帧为 [newFrame](壳标题原位编辑:改
-  /// details summary / callout title)。newFrame 沿用同 groupId ——
-  /// 分组身份不变,壳 Element 复用,只有属性变。undo 一步。
-  void updateContainerFrame(String groupId, ContainerFrame newFrame) {
+  /// 替换 [groupId] 容器帧为 [newFrame](壳标题原位编辑:改
+  /// details summary / callout title)。同时更新 [TextBlock] 与 [IslandBlock]；
+  /// 传入 [anchorBlockId] 时仅更新包含该块的连续容器 run。undo 一步。
+  void updateContainerFrame(
+    String groupId,
+    ContainerFrame newFrame, {
+    String? anchorBlockId,
+  }) {
     assert(newFrame.groupId == groupId, '保持 groupId 才能不破坏分组');
     if (documentBinding == null) sealHistory();
     final newBlocks = <EditorBlock>[..._blocks];
+    var start = 0;
+    var end = newBlocks.length - 1;
+    if (anchorBlockId != null) {
+      final anchorIdx = indexOfBlock(anchorBlockId);
+      if (anchorIdx < 0) return;
+      if (!newBlocks[anchorIdx].containers.any((f) => f.groupId == groupId)) {
+        return;
+      }
+      start = anchorIdx;
+      while (start > 0 &&
+          newBlocks[start - 1].containers.any((f) => f.groupId == groupId)) {
+        start--;
+      }
+      end = anchorIdx;
+      while (end + 1 < newBlocks.length &&
+          newBlocks[end + 1].containers.any((f) => f.groupId == groupId)) {
+        end++;
+      }
+    }
     var changed = false;
-    for (var i = 0; i < newBlocks.length; i++) {
+    for (var i = start; i <= end; i++) {
       final b = newBlocks[i];
-      if (b is! TextBlock) continue;
       final idx = b.containers.indexWhere((f) => f.groupId == groupId);
       if (idx < 0) continue;
       final next = [...b.containers];
       next[idx] = newFrame;
-      newBlocks[i] = b.copyWith(containers: next);
+      newBlocks[i] = switch (b) {
+        final TextBlock tb => tb.copyWith(containers: next),
+        final IslandBlock ib => ib.copyWith(containers: next),
+      };
       changed = true;
     }
     if (!changed) return;
@@ -2339,62 +3145,128 @@ class EditorState extends ChangeNotifier {
   // input rules(markdown 快捷语法,input_rules.dart 调用)
   // -----------------------------------------------------------------
 
+  static final RegExp _unsafeUrlControlRe = RegExp(r'[\x00-\x20]');
+  static final RegExp _urlSchemePrefixRe = RegExp(r'^([a-zA-Z][a-zA-Z0-9+.-]*):');
+  static final RegExp _pasteSingleUrlRe = RegExp(
+    r'^(https?://[^\s<>]+|mailto:[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+)$',
+    caseSensitive: false,
+  );
+  static final RegExp _autoHttpUrlRe = RegExp(
+    r'^https?://[^\s<>]+$',
+    caseSensitive: false,
+  );
+  static final RegExp _autoWwwUrlRe = RegExp(
+    r'^www\.[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+(?:/[^\s<>]*)?$',
+    caseSensitive: false,
+  );
+  static final RegExp _autoEmailRe = RegExp(
+    r'^[a-zA-Z0-9.!#$%&*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$',
+  );
+  static const Set<String> _autoLinkLeadingWrappers = {
+    '(', '（', '「', '『', '【', '《', '"', "'",
+  };
+  static const Set<String> _autoLinkTrailingPunct = {
+    '.', ',', ';', ':', '!', '?', '"', "'", ')', ']', '>',
+    '」', '』', '）', '】', '》', '、', '。', '，', '；', '：', '！', '？',
+  };
+
+  static bool _isSafeLinkHref(String href, {bool allowRelative = true}) {
+    if (href.isEmpty || _unsafeUrlControlRe.hasMatch(href)) return false;
+    final m = _urlSchemePrefixRe.firstMatch(href);
+    if (m == null) return allowRelative;
+    final scheme = m.group(1)!.toLowerCase();
+    return scheme == 'http' ||
+        scheme == 'https' ||
+        scheme == 'mailto' ||
+        (allowRelative && scheme == 'upload');
+  }
+
   /// 块级规则应用:删标记字符 + [transform] 换块属性,光标落到内容起点。
   /// 独立 undo 步(undo 回到字面文本)。
   ///
-  /// [lineStart]:标记所在**软行**的行首偏移(input_rules 计算)。0 =
-  /// 块首,整块转换(原语义);> 0 = 软换行段内的第二行起 —— 块在该处
-  /// 分裂:行首前的内容(去掉分隔的 '\n')留在原块,当前软行起的内容
-  /// 成为新块并应用 [transform],光标落新块起点。
+  /// [lineStart]:标记所在**软行**的行首偏移(input_rules 计算)。
+  /// 当所在块含多个软行时，同时隔离当前软行**之前与之后**的软行（三段隔离），
+  /// 避免后续软行被连带转换成标题/列表/引用/分隔线。
   void applyBlockInputRule(
     String blockId, {
     required int markerLength,
     int lineStart = 0,
     required TextBlock Function(TextBlock) transform,
   }) {
+    if (!_atomicEditActive) {
+      return runAtomicEdit(
+        () => applyBlockInputRule(
+          blockId,
+          markerLength: markerLength,
+          lineStart: lineStart,
+          transform: transform,
+        ),
+      );
+    }
     final i = indexOfBlock(blockId);
     if (i < 0) return;
     final block = _blocks[i];
     if (block is! TextBlock) return;
-    if (lineStart <= 0) {
-      final len = markerLength.clamp(0, block.content.length);
-      final newBlocks = [..._blocks];
-      newBlocks[i] = transform(
-        block.copyWith(content: block.content.delete(0, len)),
+    final text = block.content.text;
+    final safeLineStart = lineStart.clamp(0, text.length);
+    final nlAfter = text.indexOf('\n', safeLineStart);
+    final lineEnd = nlAfter < 0 ? text.length : nlAfter;
+
+    // 1. 先切开当前软行之后的软行（避免后续软行被块级转换连坐）
+    if (lineEnd < text.length) {
+      final idx = indexOfBlock(blockId);
+      final cur = _blocks[idx] as TextBlock;
+      final nextBlocks = [..._blocks];
+      nextBlocks[idx] = cur.copyWith(
+        content: cur.content.delete(lineEnd, lineEnd + 1),
       );
       _commit(
-        newBlocks,
-        EditorSelection.collapsed(EditorPosition(blockId: blockId, offset: 0)),
-      intent: const EditorStructureIntent('applyBlockInputRule'),
+        nextBlocks,
+        EditorSelection.collapsed(
+          EditorPosition(blockId: blockId, offset: lineEnd),
+        ),
+        sealBeforeCommit: true,
+        intent: const EditorStructureIntent('deleteForward'),
         groupWithPrevious: false,
       );
-      sealHistory();
-      return;
+      _splitTextBlockRaw(blockId, lineEnd);
     }
-    // 软行触发:块分裂。lineStart-1 处必是 '\n'(input_rules 的行首定义)。
-    if (lineStart > block.content.length) return;
-    final markerEnd =
-        (lineStart + markerLength).clamp(lineStart, block.content.length);
-    final (head, tail) = block.content.split(lineStart);
-    final newId = _nextId();
-    final newBlocks = [..._blocks];
-    // 去掉 head 尾部的软换行分隔符(它只是两行的分隔,分裂后不该留)。
-    newBlocks[i] = block.copyWith(
-      content: head.delete(head.length - 1, head.length),
-    );
-    newBlocks.insert(
-      i + 1,
-      transform(
-        TextBlock(
-          id: newId,
-          content: tail.delete(0, markerEnd - lineStart),
-          containers: block.containers,
+
+    // 2. 再切开当前软行之前的软行
+    var targetId = blockId;
+    if (safeLineStart > 0) {
+      final idx = indexOfBlock(blockId);
+      final cur = _blocks[idx] as TextBlock;
+      final nextBlocks = [..._blocks];
+      nextBlocks[idx] = cur.copyWith(
+        content: cur.content.delete(safeLineStart - 1, safeLineStart),
+      );
+      _commit(
+        nextBlocks,
+        EditorSelection.collapsed(
+          EditorPosition(blockId: blockId, offset: safeLineStart - 1),
         ),
-      ),
+        sealBeforeCommit: true,
+        intent: const EditorStructureIntent('backspace'),
+        groupWithPrevious: false,
+      );
+      targetId =
+          _splitTextBlockRaw(blockId, safeLineStart - 1) ?? blockId;
+    }
+
+    // 3. 在隔离后的目标块中删除行首标记并应用块级转换
+    final targetIdx = indexOfBlock(targetId);
+    if (targetIdx < 0) return;
+    final target = _blocks[targetIdx] as TextBlock;
+    final len = markerLength.clamp(0, target.content.length);
+    final newBlocks = [..._blocks];
+    newBlocks[targetIdx] = transform(
+      target.copyWith(content: target.content.delete(0, len)),
     );
     _commit(
       newBlocks,
-      EditorSelection.collapsed(EditorPosition(blockId: newId, offset: 0)),
+      EditorSelection.collapsed(EditorPosition(blockId: targetId, offset: 0)),
+      sealBeforeCommit: true,
       intent: const EditorStructureIntent('applyBlockInputRule'),
       groupWithPrevious: false,
     );
@@ -2428,22 +3300,76 @@ class EditorState extends ChangeNotifier {
     );
   }
 
-  /// `[文字](href)` input rule:留下文字,href 进 link mark 的 attr。
+  /// `[文字](href)` / `[文字](href "title")` input rule:
+  /// - 无 title 时保留锚文本与既有内外样式,仅删除定界符并施加 link mark；
+  /// - 带 title 时在原子事务内删除字面区间并经 [insertAtom] 插入带
+  ///   `editorLinkTitle` 的 [LinkRun]，保证单步 undo 与语义层无损保存。
   void applyLinkInputRule(
     String blockId, {
     required int start,
     required int end,
     required String label,
     required String href,
+    String? title,
   }) {
+    if (!_isSafeLinkHref(href)) return;
     final i = indexOfBlock(blockId);
     if (i < 0) return;
     final block = _blocks[i];
     if (block is! TextBlock) return;
-    if (end > block.content.length) return;
-    final content = block.content
-        .delete(start, end)
-        .insert(start, label)
+    final labelStart = start + 1;
+    final labelEnd = labelStart + label.length;
+    if (start < 0 || end > block.content.length || labelEnd > end) return;
+    bool hasInlineCodeOverlap(int rangeStart, int rangeEnd) {
+      if (rangeStart >= rangeEnd) return false;
+      return block.content.marks.any(
+        (m) =>
+            m.kind == MarkKind.inlineCode &&
+            m.start < rangeEnd &&
+            m.end > rangeStart,
+      );
+    }
+    if (hasInlineCodeOverlap(start, labelStart) ||
+        hasInlineCodeOverlap(labelEnd, end)) {
+      return;
+    }
+    final matchesSyntax = block.content.text[start] == '[' &&
+        block.content.text.substring(labelStart, labelEnd) == label;
+
+    if (title != null) {
+      final children = matchesSyntax
+          ? block.content.slice(labelStart, labelEnd).toInlines()
+          : <InlineNode>[TextRun(label)];
+      runAtomicEdit(() {
+        final idx = indexOfBlock(blockId);
+        if (idx < 0) return;
+        final cur = _blocks[idx] as TextBlock;
+        final nextBlocks = [..._blocks];
+        nextBlocks[idx] = cur.copyWith(content: cur.content.delete(start, end));
+        _commit(
+          nextBlocks,
+          EditorSelection.collapsed(
+            EditorPosition(blockId: blockId, offset: start),
+          ),
+          sealBeforeCommit: true,
+          intent: const EditorStructureIntent('deleteSelection'),
+          groupWithPrevious: false,
+        );
+        insertAtom(LinkRun(
+          href: href,
+          children: children.isEmpty ? [TextRun(label)] : children,
+          editorLinkTitle: title,
+          editorLinkSource: (isAutoLink: false),
+        ));
+      });
+      return;
+    }
+
+    final content = (matchesSyntax
+            ? block.content
+                .delete(labelEnd, end)
+                .delete(start, labelStart)
+            : block.content.delete(start, end).insert(start, label))
         .applyMark(start, start + label.length, MarkKind.link,
             attr: href, isAutoLink: false);
     final newBlocks = [..._blocks];
@@ -2456,6 +3382,200 @@ class EditorState extends ChangeNotifier {
       intent: const EditorStructureIntent('applyLinkInputRule'),
       groupWithPrevious: false,
     );
+    sealHistory();
+  }
+
+  /// `<https://...>` / `<user@example.com>` 尖括号自动链接 input rule：
+  /// 校验安全协议与非代码区后，在原子事务内先删字面再经 [insertAtom]
+  /// 写入 `editorAngleLink: true` 的 [LinkRun]，同时兼容无绑定与语义绑定。
+  void applyAngleAutolinkInputRule(
+    String blockId, {
+    required int start,
+    required int end,
+    required String display,
+    required String href,
+  }) {
+    if (display.isEmpty || !_isSafeLinkHref(href, allowRelative: false)) return;
+    final i = indexOfBlock(blockId);
+    if (i < 0) return;
+    final block = _blocks[i];
+    if (block is! TextBlock) return;
+    if (start < 0 || end > block.content.length || start >= end) return;
+    final overlapsCode = block.content.marks.any(
+      (m) => m.kind == MarkKind.inlineCode && m.start < end && m.end > start,
+    );
+    if (overlapsCode) return;
+    runAtomicEdit(() {
+      final idx = indexOfBlock(blockId);
+      if (idx < 0) return;
+      final cur = _blocks[idx] as TextBlock;
+      final nextBlocks = [..._blocks];
+      nextBlocks[idx] = cur.copyWith(content: cur.content.delete(start, end));
+      _commit(
+        nextBlocks,
+        EditorSelection.collapsed(
+          EditorPosition(blockId: blockId, offset: start),
+        ),
+        sealBeforeCommit: true,
+        intent: const EditorStructureIntent('deleteSelection'),
+        groupWithPrevious: false,
+      );
+      insertAtom(LinkRun(
+        href: href,
+        children: [TextRun(display)],
+        editorAngleLink: true,
+        editorLinkSource: (isAutoLink: false),
+      ));
+    });
+  }
+
+  /// 扫描 [blockId] 中 [boundaryOffset] 之前的当前词，若为安全裸 URL / 邮箱
+  /// 则施加 `isAutoLink: true` 的 [MarkKind.link] 并提交。未命中返回 false。
+  bool applyAutoLinkifyBeforeOffset(String blockId, int boundaryOffset) {
+    final i = indexOfBlock(blockId);
+    if (i < 0) return false;
+    final block = _blocks[i];
+    if (block is! TextBlock) return false;
+    final text = block.content.text;
+    if (boundaryOffset <= 0 || boundaryOffset > text.length) return false;
+
+    bool isDelimiter(int cu) =>
+        cu == 0x20 ||
+        cu == 0x09 ||
+        cu == 0x0A ||
+        cu == 0x0D ||
+        cu == 0x3000 ||
+        cu == 0xFFFC;
+
+    var tokenStart = boundaryOffset;
+    while (tokenStart > 0 && !isDelimiter(text.codeUnitAt(tokenStart - 1))) {
+      tokenStart--;
+    }
+    if (tokenStart >= boundaryOffset) return false;
+
+    var linkStart = tokenStart;
+    while (linkStart < boundaryOffset &&
+        _autoLinkLeadingWrappers.contains(text[linkStart])) {
+      // 跳过括号前确认不是 Markdown `[label](url)` 形态
+      if (text[linkStart] == '(' &&
+          linkStart > 0 &&
+          text[linkStart - 1] == ']') {
+        return false;
+      }
+      linkStart++;
+    }
+    if (linkStart > 0) {
+      final prevChar = text[linkStart - 1];
+      if (prevChar == '`' || prevChar == '<') return false;
+      if (prevChar == '(' && linkStart >= 2 && text[linkStart - 2] == ']') {
+        return false;
+      }
+    }
+
+    var linkEnd = boundaryOffset;
+    while (linkEnd > linkStart) {
+      final tail = text[linkEnd - 1];
+      if (!_autoLinkTrailingPunct.contains(tail)) break;
+      if (tail == ')') {
+        final slice = text.substring(linkStart, linkEnd);
+        final opens = '('.allMatches(slice).length;
+        final closes = ')'.allMatches(slice).length;
+        if (closes <= opens) break;
+      }
+      linkEnd--;
+    }
+    if (linkEnd <= linkStart) return false;
+
+    for (final atomOffset in block.content.atoms.keys) {
+      if (atomOffset >= linkStart && atomOffset < linkEnd) return false;
+    }
+    final overlapsProtected = block.content.marks.any(
+      (m) =>
+          (m.kind == MarkKind.inlineCode || m.kind == MarkKind.link) &&
+          m.start < linkEnd &&
+          m.end > linkStart,
+    );
+    if (overlapsProtected) return false;
+
+    final candidate = text.substring(linkStart, linkEnd);
+    String? href;
+    if (_autoHttpUrlRe.hasMatch(candidate)) {
+      final uri = Uri.tryParse(candidate);
+      if (uri != null &&
+          uri.host.isNotEmpty &&
+          (uri.host.contains('.') || uri.host.toLowerCase() == 'localhost')) {
+        href = candidate;
+      }
+    } else if (_autoWwwUrlRe.hasMatch(candidate)) {
+      // 对齐 Discourse linkify-it 与 isBareLinkText 口径：裸 www. 默认补 http://。
+      href = 'http://$candidate';
+    } else if (_autoEmailRe.hasMatch(candidate)) {
+      href = 'mailto:$candidate';
+    }
+    if (href == null || !_isSafeLinkHref(href, allowRelative: false)) {
+      return false;
+    }
+
+    if (!_atomicEditActive && documentBinding == null) {
+      sealHistory();
+    }
+    final newBlocks = [..._blocks];
+    newBlocks[i] = block.copyWith(
+      content: block.content.applyMark(
+        linkStart,
+        linkEnd,
+        MarkKind.link,
+        attr: href,
+        isAutoLink: true,
+      ),
+    );
+    _commit(
+      newBlocks,
+      _selection,
+      sealBeforeCommit: true,
+      intent: const EditorStructureIntent('applyLink'),
+      groupWithPrevious: false,
+    );
+    if (!_atomicEditActive) {
+      sealHistory();
+    }
+    return true;
+  }
+
+  /// 选中单块非空文本时粘贴单个合法安全 URL（`http(s)://` / `mailto:`），
+  /// 直接将选区包装为超链接而不是替换文本；不满足条件返回 false 交由常规粘贴处理。
+  bool tryPasteUrlOverSelection(String text) {
+    final sel = _selection;
+    if (sel == null || sel.isCollapsed || !sel.isSingleBlock) return false;
+    if (_isSingleImageAtomSelection(sel)) return false;
+    final norm = normalizedSelection();
+    if (norm == null) return false;
+    final (from, to) = norm;
+    final block = textBlockById(from.blockId);
+    if (block == null || from.offset >= to.offset) return false;
+    final overlapsCode = block.content.marks.any(
+      (m) =>
+          m.kind == MarkKind.inlineCode &&
+          m.start < to.offset &&
+          m.end > from.offset,
+    );
+    if (overlapsCode) return false;
+    final trimmed = text.trim();
+    if (!_pasteSingleUrlRe.hasMatch(trimmed) ||
+        !_isSafeLinkHref(trimmed, allowRelative: false)) {
+      return false;
+    }
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null) return false;
+    final scheme = uri.scheme.toLowerCase();
+    if ((scheme == 'http' || scheme == 'https') && uri.host.isEmpty) {
+      return false;
+    }
+    if (scheme == 'mailto' && !uri.path.contains('@')) {
+      return false;
+    }
+    applyLink(trimmed);
+    return true;
   }
 
   void applyInlineInputRule(
@@ -2474,6 +3594,9 @@ class EditorState extends ChangeNotifier {
     int? openLength,
     /// mark 附加值(color/size 的色值/百分比),同 [MarkSpan.attr]。
     String? attr,
+    /// WYSIWYG 闭定界符收尾时自动退出当前 [kind]，使后续打字自然回到正文；
+    /// 填内容（insidePair）与 `inlineCode` 传 false 保持样式延续。
+    bool exitMarkAtEnd = false,
   }) {
     final i = indexOfBlock(blockId);
     if (i < 0) return;
@@ -2497,17 +3620,25 @@ class EditorState extends ChangeNotifier {
     );
     final newBlocks = [..._blocks];
     newBlocks[i] = block.copyWith(content: content);
+    final caretOffset = caretAtEnd ? matchStart + contentLength : matchStart;
     _commit(
       newBlocks,
       EditorSelection.collapsed(
         EditorPosition(
           blockId: blockId,
-          offset: caretAtEnd ? matchStart + contentLength : matchStart,
+          offset: caretOffset,
         ),
       ),
       intent: const EditorStructureIntent('applyInlineInputRule'),
       groupWithPrevious: false,
     );
+    if (exitMarkAtEnd && caretAtEnd && _mode == EditorMode.wysiwyg) {
+      final remaining = {...content.marksAt(caretOffset)}..remove(kind);
+      _pendingMarks = remaining;
+      _pendingAnchor = EditorPosition(blockId: blockId, offset: caretOffset);
+      _pendingConsumedInComposing = false;
+      notifyListeners();
+    }
     sealHistory();
   }
 
@@ -2558,6 +3689,108 @@ class EditorState extends ChangeNotifier {
     return out;
   }
 
+  /// 将活跃编辑坐标 [livePos] 折算到折叠态坐标（对应 [exportBlocks] 输出）。
+  ///
+  /// 非 IR 模式或目标块无须折叠时原样返回；IR 模式下与 [exportBlocks] /
+  /// [exportNormalizedSnapshot] 共享 [foldInlineMarksForExport] 统一口径。
+  EditorPosition toFoldedPosition(
+    EditorPosition livePos, {
+    List<EditorBlock>? blocks,
+  }) {
+    if (_mode != EditorMode.ir) return livePos;
+    final source = blocks ?? _blocks;
+    final block = source.where((b) => b.id == livePos.blockId).firstOrNull;
+    if (block is! TextBlock) return livePos;
+    final foldedOffset = mapLiveOffsetToFolded(block.content, livePos.offset);
+    if (foldedOffset == livePos.offset) return livePos;
+    return livePos.copyWith(offset: foldedOffset);
+  }
+
+  /// 将活跃编辑选区 [liveSel]（支持单块、跨块与反向选区）折算到折叠态坐标。
+  EditorSelection toFoldedSelection(
+    EditorSelection liveSel, {
+    List<EditorBlock>? blocks,
+  }) {
+    if (_mode != EditorMode.ir) return liveSel;
+    final source = blocks ?? _blocks;
+    if (liveSel.isSingleBlock) {
+      final block =
+          source.where((b) => b.id == liveSel.base.blockId).firstOrNull;
+      if (block is! TextBlock) return liveSel;
+      if (liveSel.isCollapsed) {
+        final folded =
+            mapLiveOffsetToFolded(block.content, liveSel.base.offset);
+        if (folded == liveSel.base.offset) return liveSel;
+        return EditorSelection.collapsed(liveSel.base.copyWith(offset: folded));
+      }
+      final mapped = mapLiveOffsetsToFolded(
+        block.content,
+        [liveSel.base.offset, liveSel.extent.offset],
+      );
+      if (mapped[0] == liveSel.base.offset &&
+          mapped[1] == liveSel.extent.offset) {
+        return liveSel;
+      }
+      return EditorSelection(
+        base: liveSel.base.copyWith(offset: mapped[0]),
+        extent: liveSel.extent.copyWith(offset: mapped[1]),
+      );
+    }
+    final foldedBase = toFoldedPosition(liveSel.base, blocks: source);
+    final foldedExtent = toFoldedPosition(liveSel.extent, blocks: source);
+    if (foldedBase == liveSel.base && foldedExtent == liveSel.extent) {
+      return liveSel;
+    }
+    return EditorSelection(base: foldedBase, extent: foldedExtent);
+  }
+
+  /// 一次性导出当前文档的折叠态块列表与同步折算后的折叠态选区（不改变编辑状态）。
+  ({List<EditorBlock> blocks, EditorSelection? selection})
+      exportNormalizedSnapshot() {
+    if (_mode != EditorMode.ir) {
+      return (blocks: List<EditorBlock>.unmodifiable(_blocks), selection: _selection);
+    }
+    var foldedBase = _selection?.base;
+    var foldedExtent = _selection?.extent;
+    final outBlocks = <EditorBlock>[];
+    for (final block in _blocks) {
+      if (block is! TextBlock) {
+        outBlocks.add(block);
+        continue;
+      }
+      final baseHere = foldedBase != null && foldedBase.blockId == block.id;
+      final extentHere =
+          foldedExtent != null && foldedExtent.blockId == block.id;
+      final carets = <int>[
+        if (baseHere) foldedBase.offset,
+        if (extentHere) foldedExtent.offset,
+      ];
+      final res = foldInlineMarksForExport(block.content, carets: carets);
+      outBlocks.add(
+        identical(res.content, block.content)
+            ? block
+            : block.copyWith(content: res.content),
+      );
+      var idx = 0;
+      if (baseHere) {
+        foldedBase = foldedBase.copyWith(offset: res.carets[idx++]);
+      }
+      if (extentHere) {
+        foldedExtent = foldedExtent.copyWith(offset: res.carets[idx++]);
+      }
+    }
+    final sel = _selection;
+    final foldedSel = sel == null
+        ? null
+        : (foldedBase == sel.base && foldedExtent == sel.extent)
+            ? sel
+            : EditorSelection(base: foldedBase!, extent: foldedExtent!);
+    return (
+      blocks: List<EditorBlock>.unmodifiable(outBlocks),
+      selection: foldedSel,
+    );
+  }
+
   /// 导出当前文档或 [fragment] 的只读语义块快照，不经过 Markdown。
   ///
   /// IR 仅在快照中关闭光标守卫、折叠完整行内语法；WYSIWYG 不解析
@@ -2570,13 +3803,12 @@ class EditorState extends ChangeNotifier {
     return List<EditorBlock>.unmodifiable([
       for (final block in source)
         if (block is TextBlock)
-          block.copyWith(content: spinInlineMarks(
-            block.content,
-            caret: 0,
-            guardAtCaret: false,
-            // 每次折叠至少缩短一个字符，长度上限避免长段落在32对处截断。
-            maxPasses: block.content.length + 1,
-          ).content)
+          () {
+            final res = foldInlineMarksForExport(block.content);
+            return identical(res.content, block.content)
+                ? block
+                : block.copyWith(content: res.content);
+          }()
         else
           block,
     ]);
@@ -2631,11 +3863,9 @@ class EditorState extends ChangeNotifier {
       if (documentBinding == null) {
         _idCounter = draft._idCounter;
         sealHistory();
-        _clearPending();
       }
       _commit(draft._blocks, draft._selection,
         sealBeforeCommit: true,
-        clearPendingBeforeCommit: true,
       intent: EditorStructureIntent('pasteBlocks', fragment: exportBlocks(fragment: fragment)),
         groupWithPrevious: false,
       );
@@ -2741,39 +3971,60 @@ class EditorState extends ChangeNotifier {
     for (var k = (firstText != null ? 1 : 0);
         k < fragment.length - (lastText != null ? 1 : 0);
         k++) {
-      assembled.add(_reIdBlock(fragment[k]));
+      final item = _reIdBlock(fragment[k]);
+      // 宿主在容器/列表内粘贴多段纯段落时，中间纯段落继承宿主容器与列表归属，
+      // 防止将外层容器劈裂成两半。
+      if (item is TextBlock &&
+          item.isParagraph &&
+          item.containers.isEmpty &&
+          (host.containers.isNotEmpty || host.isListItem)) {
+        assembled.add(TextBlock(
+          id: item.id,
+          content: item.content,
+          kind: host.isListItem ? host.kind : item.kind,
+          ordered: host.isListItem ? host.ordered : item.ordered,
+          depth: host.isListItem ? host.depth : item.depth,
+          listLoose: host.isListItem ? host.listLoose : item.listLoose,
+          containers: host.containers,
+        ));
+      } else {
+        assembled.add(item);
+      }
     }
 
     EditorPosition caret;
     if (lastText != null) {
-      // 纯段落尾块:并入宿主后半(tail 接在其后)
+      // 纯段落尾块:并入宿主后半(tail 接在其后)，继承宿主容器与列表归属
       final tailId = _nextId();
       assembled.add(TextBlock(
         id: tailId,
         content: lastText.content.concat(tail),
-        kind: lastText.kind,
+        kind: host.isListItem ? host.kind : lastText.kind,
         headingLevel: lastText.headingLevel,
-        ordered: lastText.ordered,
-        depth: lastText.depth,
-        listStart: lastText.listStart,
-        listLoose: lastText.listLoose,
-        containers: lastText.containers,
+        ordered: host.isListItem ? host.ordered : lastText.ordered,
+        depth: host.isListItem ? host.depth : lastText.depth,
+        listStart: 1,
+        listLoose: host.isListItem ? host.listLoose : lastText.listLoose,
+        containers: host.containers,
       ));
       caret = EditorPosition(blockId: tailId, offset: lastText.content.length);
     } else {
       // 尾块整块插入(岛/容器块/列表项):tail 残余单独成段。
-      // tail 为空也保留 —— 容器/岛后的空段是继续打字的落点
-      // (官方 trailing paragraph 惯例)。
+      // tail 为空也保留 —— 容器/岛后的空段是继续打字的落点；
+      // 若尾块已切换出宿主容器且 tail 为空，则空落点落在顶层避免多造孤儿空容器。
       final tailId = _nextId();
+      final dropEmptyHostContainers = tail.length == 0 &&
+          host.containers.isNotEmpty &&
+          !listEquals(last.containers, host.containers);
       assembled.add(TextBlock(
         id: tailId,
         content: tail,
-        kind: host.kind,
+        kind: dropEmptyHostContainers ? TextBlockKind.paragraph : host.kind,
         headingLevel: host.headingLevel,
         ordered: host.ordered,
         listLoose: host.listLoose,
-        depth: host.depth,
-        containers: host.containers,
+        depth: dropEmptyHostContainers ? 0 : host.depth,
+        containers: dropEmptyHostContainers ? const [] : host.containers,
       ));
       caret = EditorPosition(blockId: tailId, offset: 0);
     }
@@ -2789,6 +4040,9 @@ class EditorState extends ChangeNotifier {
   }
 
   /// 纯文本粘贴降级(cook 不可用/剪贴板无结构):按段落与基础块级语法拆分插入。
+  ///
+  /// 连续/多层嵌套引用行（`> ` / `> > `）按层共享 [QuoteFrame] 帧栈，
+  /// 遇空行或非引用行重置，避免每行碎成独立引用卡片。
   void pastePlainText(String text) {
     if (documentBinding != null && !_atomicEditActive) {
       return runAtomicEdit(() => pastePlainText(text));
@@ -2800,18 +4054,54 @@ class EditorState extends ChangeNotifier {
     final blocks = <EditorBlock>[];
     var n = 0;
     final hrRe = RegExp(r'^\s*(-{3,}|\*{3,}|_{3,})\s*$');
-    final blockLineRe = RegExp(r'^(#{1,6} |[-*] |\d{1,9}[.)] |> )');
+    final blockLineRe = RegExp(r'^(#{1,6} |[-*] |\d{1,9}[.)] )');
+    final quotePrefixRe = RegExp(r'^>(?: |$)');
     // 双换行分段；段内遇到单行分隔线或连续块级前缀时逐行拆块，
     // 避免单换行模板被整体揉进首行并触发不必要的反斜杠转义。
     for (final para in sanitized.split('\n\n')) {
       final lines = para.split('\n');
       final buf = <String>[];
+      final quoteStack = <QuoteFrame>[];
       void flushBuf() {
         if (buf.isEmpty) return;
         blocks.add(_paragraphFromMarkdown('p_${n++}', buf.join('\n')));
         buf.clear();
       }
       for (final line in lines) {
+        var quoteDepth = 0;
+        var rest = line;
+        while (quotePrefixRe.hasMatch(rest)) {
+          quoteDepth++;
+          rest = rest.length >= 2 && rest[1] == ' '
+              ? rest.substring(2)
+              : rest.substring(1);
+        }
+        if (quoteDepth > 0) {
+          flushBuf();
+          if (quoteStack.length > quoteDepth) {
+            quoteStack.removeRange(quoteDepth, quoteStack.length);
+          }
+          while (quoteStack.length < quoteDepth) {
+            quoteStack.add(QuoteFrame(groupId: nextFrameGroupId()));
+          }
+          final containers = List<ContainerFrame>.unmodifiable(quoteStack);
+          if (hrRe.hasMatch(rest)) {
+            final id = 'p_${n++}';
+            blocks.add(IslandBlock(
+              id: id,
+              node: HorizontalRuleNode(id: id),
+              containers: containers,
+            ));
+          } else {
+            blocks.add(_paragraphFromMarkdown(
+              'p_${n++}',
+              rest,
+              quoteContainers: containers,
+            ));
+          }
+          continue;
+        }
+        quoteStack.clear();
         if (hrRe.hasMatch(line)) {
           flushBuf();
           final id = 'p_${n++}';
@@ -2831,12 +4121,20 @@ class EditorState extends ChangeNotifier {
 
   /// 一段纯文本 → 块:行首块级标记(`# `/`- `/`1. `/`> `)转结构,
   /// 正文走轻量行内解析(`**加粗**` 不该原样躺成字面星号)。
-  static TextBlock _paragraphFromMarkdown(String id, String source) {
+  static TextBlock _paragraphFromMarkdown(
+    String id,
+    String source, {
+    List<ContainerFrame>? quoteContainers,
+  }) {
     var body = source;
-    var quoted = false;
-    if (body.startsWith('> ')) {
-      body = body.substring(2);
-      quoted = true;
+    List<ContainerFrame> containers = quoteContainers ?? const [];
+    if (quoteContainers == null && body.startsWith('> ')) {
+      final parsed = <QuoteFrame>[];
+      while (body.startsWith('> ')) {
+        body = body.substring(2);
+        parsed.add(QuoteFrame(groupId: nextFrameGroupId()));
+      }
+      containers = parsed;
     }
     final heading = RegExp(r'^(#{1,6}) ').firstMatch(body);
     final bullet = RegExp(r'^[-*] ').firstMatch(body);
@@ -2855,10 +4153,8 @@ class EditorState extends ChangeNotifier {
         listStart: int.tryParse(ordered.group(1)!) ?? 1,
       );
     }
-    if (quoted) {
-      block = block.copyWith(
-        containers: [QuoteFrame(groupId: nextFrameGroupId())],
-      );
+    if (containers.isNotEmpty) {
+      block = block.copyWith(containers: containers);
     }
     return block;
   }
@@ -2876,59 +4172,27 @@ class EditorState extends ChangeNotifier {
             listLoose: tb.listLoose,
             containers: tb.containers,
           ),
-        final IslandBlock ib => IslandBlock(id: _nextId(), node: ib.node),
+        final IslandBlock ib => ib.copyWith(id: _nextId()),
       };
 
   /// 片段容器帧 groupId 重发:片段内同组 → 同一个新 id(保持分组),
-  /// 与原文档的旧 id 隔离(自我复制粘贴不吸并进原容器)。
+  /// 与原文档的旧 id 隔离(自我复制粘贴不吸并进原容器)。同时覆盖 [IslandBlock]。
   static List<EditorBlock> _reGroupFragment(List<EditorBlock> fragment) {
     final mapping = <String, String>{};
     ContainerFrame remap(ContainerFrame f) {
       final newId = mapping.putIfAbsent(f.groupId, nextFrameGroupId);
-      return switch (f) {
-        QuoteFrame() => QuoteFrame(groupId: newId, aiGenerated: f.aiGenerated),
-        QuoteCardFrame(
-          :final username,
-          :final displayName,
-          :final postNumber,
-          :final topicId,
-          :final full,
-        ) =>
-          QuoteCardFrame(
-            aiGenerated: f.aiGenerated,
-            groupId: newId,
-            username: username,
-            displayName: displayName,
-            postNumber: postNumber,
-            topicId: topicId,
-            full: full,
-          ),
-        SpoilerFrame() => SpoilerFrame(groupId: newId),
-        DetailsFrame(:final summary, :final open) =>
-          DetailsFrame(groupId: newId, aiGenerated: f.aiGenerated, summary: summary, open: open),
-        CalloutFrame(
-          :final kind,
-          :final typeRaw,
-          :final title,
-          :final foldable,
-        ) =>
-          CalloutFrame(
-            groupId: newId,
-            kind: kind,
-            typeRaw: typeRaw,
-            title: title,
-            foldable: foldable,
-          ),
-      };
+      return f.withGroupId(newId);
     }
 
     var changed = false;
     final out = <EditorBlock>[];
     for (final b in fragment) {
-      if (b is TextBlock && b.containers.isNotEmpty) {
-        out.add(b.copyWith(
-          containers: [for (final f in b.containers) remap(f)],
-        ));
+      if (b.containers.isNotEmpty) {
+        final nextContainers = [for (final f in b.containers) remap(f)];
+        out.add(switch (b) {
+          final TextBlock tb => tb.copyWith(containers: nextContainers),
+          final IslandBlock ib => ib.copyWith(containers: nextContainers),
+        });
         changed = true;
       } else {
         out.add(b);
@@ -2938,14 +4202,13 @@ class EditorState extends ChangeNotifier {
   }
 
   /// 原位更新 [islandId] 岛的节点(同类型形变,如图片缩放档切换)。
-  /// 与 [replaceIsland] 的区别:不 re-id、不动光标/选区 —— 岛身份保持,
-  /// EditorIsland 的 Element 原位重渲染,不闪跳。
+  /// 与 [replaceIsland] 的区别:不 re-id、不动光标/选区、保留 [IslandBlock.containers]。
   void updateIslandNode(String islandId, BlockNode newNode) {
     final i = indexOfBlock(islandId);
     if (i < 0 || _blocks[i] is! IslandBlock) return;
     if (documentBinding == null) sealHistory();
     final newBlocks = [..._blocks];
-    newBlocks[i] = IslandBlock(id: islandId, node: newNode);
+    newBlocks[i] = (_blocks[i] as IslandBlock).copyWith(node: newNode);
     _commit(newBlocks, _selection,
       sealBeforeCommit: true,
       intent: const EditorStructureIntent('updateIslandNode'),
@@ -2962,25 +4225,16 @@ class EditorState extends ChangeNotifier {
     final i = indexOfBlock(islandId);
     if (i < 0 || _blocks[i] is! IslandBlock) return;
     if (documentBinding == null) sealHistory();
-    if (documentBinding == null) _clearPending();
     final newBlocks = [..._blocks];
     newBlocks.removeAt(i);
     if (fragment.isEmpty) {
-      // 删岛:光标落原位邻块(clamp 兜底)
-      final anchor = i < newBlocks.length
-          ? EditorPosition(blockId: newBlocks[i].id, offset: 0)
-          : (newBlocks.isEmpty
-              ? null
-              : EditorPosition(
-                  blockId: newBlocks.last.id,
-                  offset: newBlocks.last.selectionLength,
-                ));
+      // 删岛:光标落最近邻可编辑块，禁止回退到文首或折叠落岛
+      final ensured = _ensureTextBlock(newBlocks);
       _commit(
-        newBlocks,
-        anchor == null ? null : EditorSelection.collapsed(anchor),
-        clearPendingBeforeCommit: true,
+        ensured,
+        _selectionAfterBlockRemoval(ensured, i),
         sealBeforeCommit: true,
-      intent: const EditorStructureIntent('replaceIsland'),
+        intent: const EditorStructureIntent('replaceIsland'),
         groupWithPrevious: false,
       );
       sealHistory();
@@ -2995,7 +4249,6 @@ class EditorState extends ChangeNotifier {
         EditorPosition(blockId: last.id, offset: last.selectionLength),
       ),
       sealBeforeCommit: true,
-      clearPendingBeforeCommit: true,
       intent: const EditorStructureIntent('replaceIsland'),
       groupWithPrevious: false,
     );
@@ -3029,20 +4282,37 @@ class EditorState extends ChangeNotifier {
     ));
   }
 
-  /// 光标水平移动 ±1 grapheme(跨块衔接;岛两段式跳跃)。
+  /// 光标水平移动 ±1 grapheme(跨块衔接;岛两段式跳跃;相邻岛逐个导航;
+  /// WYSIWYG 段尾 `inlineCode` 按 `→` 逃逸出代码框)。
   void moveCaretHorizontal(int direction, {bool extend = false}) {
     final sel = _selection;
     if (sel == null) return;
     // 非扩选且有选中范围:折叠到方向端点。端点若在岛上(整选岛态),
-    // 顺移到岛外邻块(岛端点不是光标可停位)。
+    // 顺移到相邻岛（逐个整选不跳过）或相邻文本块。
     if (!extend && !sel.isCollapsed) {
       final norm = normalizedSelection()!;
-      var target = direction < 0 ? norm.$1 : norm.$2;
+      final target = direction < 0 ? norm.$1 : norm.$2;
       final ti = indexOfBlock(target.blockId);
       if (ti >= 0 && _blocks[ti] is IslandBlock) {
-        final moved =
-            direction < 0 ? _positionBefore(ti) : _positionAfter(ti);
-        if (moved != null) target = moved;
+        final adjIdx = direction < 0 ? ti - 1 : ti + 1;
+        if (adjIdx >= 0 && adjIdx < _blocks.length) {
+          final adj = _blocks[adjIdx];
+          if (adj is IslandBlock) {
+            _selectIsland(adj.id);
+            return;
+          }
+          adj as TextBlock;
+          updateSelection(EditorSelection.collapsed(
+            EditorPosition(
+              blockId: adj.id,
+              offset: direction < 0 ? adj.content.length : 0,
+            ),
+          ));
+          return;
+        }
+        // 已在文档首/尾岛：保持整选当前岛（禁止折叠落岛）。
+        _selectIsland(_blocks[ti].id);
+        return;
       }
       updateSelection(EditorSelection.collapsed(target));
       return;
@@ -3054,17 +4324,60 @@ class EditorState extends ChangeNotifier {
     EditorPosition? next;
 
     if (block is IslandBlock) {
-      if (direction < 0) {
-        next = _positionBefore(i);
-      } else {
-        next = _positionAfter(i);
+      if (extend) {
+        if (direction < 0) {
+          if (pos.offset > 0 && sel.base.blockId != block.id) {
+            // 正向扩选退回：先排除当前岛
+            final prev = i > 0 ? _blocks[i - 1] : null;
+            if (prev == null) return;
+            next = prev is TextBlock
+                ? EditorPosition(blockId: prev.id, offset: prev.content.length)
+                : EditorPosition(blockId: prev.id, offset: 1);
+          } else if (i > 0) {
+            final prev = _blocks[i - 1];
+            next = prev is TextBlock
+                ? EditorPosition(blockId: prev.id, offset: prev.content.length)
+                : EditorPosition(blockId: prev.id, offset: 0);
+            final base = sel.base.blockId == block.id && sel.base.offset == 0
+                ? EditorPosition(blockId: block.id, offset: 1)
+                : sel.base;
+            updateSelection(EditorSelection(base: base, extent: next));
+            return;
+          } else {
+            return;
+          }
+        } else {
+          if (pos.offset == 0 && sel.base.blockId != block.id) {
+            // 反向扩选向右退回：先排除当前岛
+            final nextBlock = i + 1 < _blocks.length ? _blocks[i + 1] : null;
+            if (nextBlock == null) return;
+            next = EditorPosition(blockId: nextBlock.id, offset: 0);
+          } else if (i + 1 < _blocks.length) {
+            final nextBlock = _blocks[i + 1];
+            next = nextBlock is TextBlock
+                ? EditorPosition(blockId: nextBlock.id, offset: 0)
+                : EditorPosition(blockId: nextBlock.id, offset: 1);
+          } else {
+            return;
+          }
+        }
+        updateSelection(EditorSelection(base: sel.base, extent: next));
+        return;
       }
-      if (next == null) return;
-      updateSelection(
-        extend
-            ? EditorSelection(base: sel.base, extent: next)
-            : EditorSelection.collapsed(next),
-      );
+      final adjIdx = direction < 0 ? i - 1 : i + 1;
+      if (adjIdx < 0 || adjIdx >= _blocks.length) return;
+      final adj = _blocks[adjIdx];
+      if (adj is IslandBlock) {
+        _selectIsland(adj.id);
+        return;
+      }
+      adj as TextBlock;
+      updateSelection(EditorSelection.collapsed(
+        EditorPosition(
+          blockId: adj.id,
+          offset: direction < 0 ? adj.content.length : 0,
+        ),
+      ));
       return;
     }
     block as TextBlock;
@@ -3098,15 +4411,33 @@ class EditorState extends ChangeNotifier {
             after.characters.isEmpty ? 1 : after.characters.first.length;
         next = pos.copyWith(
             offset: math.min(pos.offset + step, block.content.length));
-      } else if (i + 1 < _blocks.length) {
-        final nextBlock = _blocks[i + 1];
-        if (nextBlock is IslandBlock && !extend) {
-          _selectIsland(nextBlock.id);
+      } else {
+        // WYSIWYG 任意段落段尾按 `→` 优先原地逃逸 inlineCode（无论后方是否有后续块）：
+        // 首次 `→` 通过 pendingMarks 剥离 inlineCode 使续打回到本段正文，
+        // 二次 `→` 因已不再包含 inlineCode 而正常跨入下一块。
+        if (!extend &&
+            _mode == EditorMode.wysiwyg &&
+            sel.isCollapsed &&
+            effectiveMarksAtCaret().contains(MarkKind.inlineCode)) {
+          final nextMarks = {...effectiveMarksAtCaret()}
+            ..remove(MarkKind.inlineCode);
+          _pendingMarks = nextMarks;
+          _pendingAnchor = pos;
+          _pendingConsumedInComposing = false;
+          _lastEditPos = null;
+          notifyListeners();
           return;
         }
-        next = nextBlock is IslandBlock
-            ? EditorPosition(blockId: nextBlock.id, offset: 1)
-            : EditorPosition(blockId: nextBlock.id, offset: 0);
+        if (i + 1 < _blocks.length) {
+          final nextBlock = _blocks[i + 1];
+          if (nextBlock is IslandBlock && !extend) {
+            _selectIsland(nextBlock.id);
+            return;
+          }
+          next = nextBlock is IslandBlock
+              ? EditorPosition(blockId: nextBlock.id, offset: 1)
+              : EditorPosition(blockId: nextBlock.id, offset: 0);
+        }
       }
     }
     if (next == null) {
@@ -3124,22 +4455,6 @@ class EditorState extends ChangeNotifier {
       return;
     }
     updateSelection(EditorSelection.collapsed(next));
-  }
-
-  /// [index] 前一个可停位置(前块尾;岛为其 offset 0)。
-  EditorPosition? _positionBefore(int index) {
-    if (index <= 0) return null;
-    final prev = _blocks[index - 1];
-    return prev is TextBlock
-        ? EditorPosition(blockId: prev.id, offset: prev.content.length)
-        : EditorPosition(blockId: prev.id, offset: 0);
-  }
-
-  /// [index] 后一个可停位置(后块头)。
-  EditorPosition? _positionAfter(int index) {
-    if (index + 1 >= _blocks.length) return null;
-    final next = _blocks[index + 1];
-    return EditorPosition(blockId: next.id, offset: 0);
   }
 }
 

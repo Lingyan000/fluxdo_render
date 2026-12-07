@@ -311,9 +311,19 @@ void main() {
       );
     });
 
-    test('相邻双 spoiler(首开尾合不同 mark):同样补后缀', () {
-      // `[spoiler]吃[/spoiler][spoiler]喝[/spoiler]` 单行同样命中块规则
-      // (实测:整行被吞进一个 div),必须补
+    test('双 spoiler(首开尾合不同 mark):同样补后缀', () {
+      // `[spoiler]吃[/spoiler]和[spoiler]喝[/spoiler]` 首开尾合分属不同 mark，
+      // 单行同样命中块规则，必须补尾空格；严格相邻的双 spoiler 由构造器合并为单段后
+      // 同样补尾空格。
+      expect(
+        docToMarkdown([
+          tb('吃和喝', marks: const [
+            MarkSpan(start: 0, end: 1, kind: MarkKind.spoilerInline),
+            MarkSpan(start: 2, end: 3, kind: MarkKind.spoilerInline),
+          ])
+        ]),
+        '[spoiler]吃[/spoiler]和[spoiler]喝[/spoiler]  ',
+      );
       expect(
         docToMarkdown([
           tb('吃喝', marks: const [
@@ -321,7 +331,7 @@ void main() {
             MarkSpan(start: 1, end: 2, kind: MarkKind.spoilerInline),
           ])
         ]),
-        '[spoiler]吃[/spoiler][spoiler]喝[/spoiler]  ',
+        '[spoiler]吃喝[/spoiler]  ',
       );
     });
 

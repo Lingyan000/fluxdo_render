@@ -21,30 +21,45 @@ import '../model/editable_text_content.dart';
 // markdown 对称定界符
 // ---------------------------------------------------------------------
 
+/// CommonMark 下划线词边界（Unicode 字母/数字/下划线，与 markdown-it 往返同源）。
+const String kUnderscoreLeftBoundary = r'(?<![\p{L}\p{N}_])';
+const String kUnderscoreRightBoundary = r'(?![\p{L}\p{N}_])';
+
 /// (完整对 pattern【非锚定】, mark, 定界符)。按特异性排序:长定界符
 /// 优先(`**` 先于 `*`)。内容组(group 1)不允许含定界字符本身(官方
 /// [^*]+ 同款),且首尾非空格(`** x**` 不触发 —— CommonMark 语义)。
+/// 下划线族(`__`/`_`)统一使用 Unicode 词边界，防止 `foo_bar_baz` 与
+/// `中文_斜体_测试` 误触发。
 const List<(String, MarkKind, String)> kInlinePairSpecs = [
   (r'\*\*([^*\s](?:[^*]*[^*\s])?)\*\*', MarkKind.strong, '**'),
-  (r'__([^_\s](?:[^_]*[^_\s])?)__', MarkKind.strong, '__'),
+  (
+    r'(?<![\p{L}\p{N}_])__([^_\s](?:[^_]*[^_\s])?)__(?![\p{L}\p{N}_])',
+    MarkKind.strong,
+    '__',
+  ),
   (r'~~([^~\s](?:[^~]*[^~\s])?)~~', MarkKind.lineThrough, '~~'),
   (r'`([^`]+)`', MarkKind.inlineCode, '`'),
   // 单 * 斜体:前面不能还是 *(否则和 ** 混淆);闭 * 后紧跟的 * 串
   // 若还能当开定界符(后随非空白)则不配对 —— CommonMark 3 整除规则
   // 的实用近似,cook 实测:`*a**b` 全字面、`*a** b`/`*a**`(行尾)折 em。
   (r'(?<!\*)\*([^*\s](?:[^*]*[^*\s])?)\*(?!\*+[^\s*])', MarkKind.em, '*'),
-  (r'(?<!_)_([^_\s](?:[^_]*[^_\s])?)_(?!_+[^\s_])', MarkKind.em, '_'),
+  (
+    r'(?<![\p{L}\p{N}_])_([^_\s](?:[^_]*[^_\s])?)_(?![\p{L}\p{N}_])',
+    MarkKind.em,
+    '_',
+  ),
 ];
 
 /// 收尾定界符触发版(`$` 锚定;input rules 的主形态)。
 final List<(RegExp, MarkKind, String)> kInlineRules = [
   for (final (p, kind, delim) in kInlinePairSpecs)
-    (RegExp('$p\$'), kind, delim),
+    (RegExp('$p\$', unicode: true), kind, delim),
 ];
 
-/// 整块扫描版(非锚定;spin 用 allMatches 找任意位置的完整对)。
+/// 整块扫描版(非锚定;spin 与 inline_markdown_parser 共用)。
 final List<(RegExp, MarkKind, String)> kInlineScanRules = [
-  for (final (p, kind, delim) in kInlinePairSpecs) (RegExp(p), kind, delim),
+  for (final (p, kind, delim) in kInlinePairSpecs)
+    (RegExp(p, unicode: true), kind, delim),
 ];
 
 // ---------------------------------------------------------------------

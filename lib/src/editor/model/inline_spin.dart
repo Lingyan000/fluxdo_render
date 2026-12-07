@@ -44,6 +44,9 @@ import 'markdown_serializer.dart'
 /// 无变化时 content 与入参 **identical**(调用方可据此免拷贝)。
 typedef SpinResult = ({EditableTextContent content, int caret});
 
+/// 多光标 spin 结果:折叠后的内容 + 同步重映射后的多个偏移。
+typedef SpinMultiResult = ({EditableTextContent content, List<int> carets});
+
 /// 单轮命中:`[start, start+openLen+contentLen+closeLen)` 是一对完整
 /// 合法标记,折叠为 [kind](attr 进 mark)。
 typedef _PairHit = ({
@@ -85,7 +88,7 @@ bool hasInlineDelimiterChar(String text) {
 /// caret 还停在字面区间内(正在编辑 href/label)不折,离开才折 ——
 /// 否则打完 `(` 的瞬间就被折走,URL 没法输入(Vditor 同款语义:光标
 /// 所在节点保持展开态)。
-final RegExp kLinkPairRe = RegExp(r'(?<!!)\[([^\]\n]+)\]\(([^)\s]*)\)');
+final RegExp kLinkPairRe = RegExp(r'(?<!!)\[([^\]\n]+)\]\(([^)\s]+)\)');
 
 /// 对 [content] 做「物化 → 重折叠」,返回等价重排后的内容与 caret。
 ///
@@ -112,26 +115,138 @@ SpinResult spinInlineMarks(
   bool guardInclusive = false,
   int maxPasses = 32,
 }) {
+  final result = spinInlineMarksWithCarets(
+    content,
+    carets: [caret],
+    guardAtCaret: guardAtCaret,
+    guardInclusive: guardInclusive,
+    maxPasses: maxPasses,
+  );
+  return (content: result.content, caret: result.carets.first);
+}
+
+/// 对 [content] 做「物化 → 重折叠」，并同步重映射多个偏移 [carets]。
+///
+/// 当 [guardAtCaret] 为 true 且 [carets] 非空时，使用 `carets.first` 作为
+/// 光标守卫；导出/坐标折算场景传入 `guardAtCaret: false` 可单次折叠精确
+/// 映射选区的 base 与 extent。
+SpinMultiResult spinInlineMarksWithCarets(
+  EditableTextContent content, {
+  required List<int> carets,
+  bool guardAtCaret = true,
+  bool guardInclusive = false,
+  int maxPasses = 32,
+}) {
   // 快退:无字面定界符 = 折叠必无命中、物化-重折叠恒等。普通打字/
   // 删改(含带 mark 的块)零正则开销。
   if (!hasInlineDelimiterChar(content.text)) {
-    return (content: content, caret: caret);
+    return (content: content, carets: carets);
   }
 
-  // 阶段一:物化可安全往返的 mark;折不回的留作排除区。
-  final m9n = _materializeAll(content, caret.clamp(0, content.length));
-  var cur = m9n.content;
-  var pos = m9n.caret;
-  var exclusions = m9n.exclusions;
+  final clampedCarets = [for (final c in carets) c.clamp(0, content.length)];
+
+  // 阶段一:物化可安全往返的 mark 连通簇;不可安全往返的留作排除区。
+  final m9n = _materializeAllMulti(content, clampedCarets);
 
   // 阶段二:重折叠,循环至不动点。守卫跳过过的命中说明光标驻留在某
-  // 字面对内部(进入态),记录下来供回归防线放行。
+  // 字面对内部(进入态),记录下来供回归防线验证。
+  final folded = _foldPairsOnly(
+    m9n.content,
+    m9n.exclusions,
+    carets: m9n.carets,
+    guardAtCaret: guardAtCaret,
+    guardInclusive: guardInclusive,
+    maxPasses: maxPasses,
+  );
+  final cur = folded.content;
+  final positions = folded.carets;
+
+  // 回归防线:折不回输入已有的结构 → 放弃本轮(结构只增不减)。
+  // 若发生过光标守卫跳过，不能直接靠全局 guardSkipped 放行（否则同行他处
+  // 的交错/邻接结构回归会被误放行）：再以无守卫模式验证全折，只有关闭
+  // 守卫后能完全复原已有结构时，才说明减少的 mark 纯属光标驻留的合法展开态。
+  if (cur.marks.length < content.marks.length) {
+    if (!folded.guardSkipped) {
+      return (content: content, carets: carets);
+    }
+    final verify = _foldPairsOnly(
+      cur,
+      folded.exclusions,
+      carets: const [],
+      guardAtCaret: false,
+      guardInclusive: false,
+      maxPasses: cur.length + 1,
+    );
+    if (verify.content.marks.length < content.marks.length) {
+      return (content: content, carets: carets);
+    }
+  }
+
+  // 不动点:与入参等价 → identical 返回。
+  if (cur.text == content.text &&
+      listEquals(cur.marks, content.marks) &&
+      mapEquals(cur.atoms, content.atoms)) {
+    return (content: content, carets: carets);
+  }
+  return (content: cur, carets: positions);
+}
+
+/// 全量折叠统一入口（无光标守卫、`maxPasses: content.length + 1` 不截断长段）：
+/// 供 `exportBlocks`、live→folded 偏移折算与 IR 历史栈收口共用，保证单一真相。
+SpinMultiResult foldInlineMarksForExport(
+  EditableTextContent content, {
+  List<int> carets = const [],
+}) =>
+    spinInlineMarksWithCarets(
+      content,
+      carets: carets,
+      guardAtCaret: false,
+      maxPasses: content.length + 1,
+    );
+
+/// 将 IR 展开态 [content] 中的单个偏移折算为与 [foldInlineMarksForExport]
+/// 同源的折叠态偏移。无定界符时 O(1) 快退。
+int mapLiveOffsetToFolded(EditableTextContent content, int offset) {
+  final clamped = offset.clamp(0, content.length);
+  if (!hasInlineDelimiterChar(content.text)) return clamped;
+  return foldInlineMarksForExport(content, carets: [clamped]).carets.first;
+}
+
+/// 将 IR 展开态 [content] 中的多个偏移单次折算为折叠态偏移（如选区 base/extent）。
+List<int> mapLiveOffsetsToFolded(
+  EditableTextContent content,
+  List<int> offsets,
+) {
+  final clamped = [for (final o in offsets) o.clamp(0, content.length)];
+  if (!hasInlineDelimiterChar(content.text)) return clamped;
+  return foldInlineMarksForExport(content, carets: clamped).carets;
+}
+
+/// 仅执行阶段二重折叠循环（不做物化），返回折叠后的内容、同步平移后的
+/// 偏移列表、剩余排除区以及是否触发过光标守卫跳过。
+({
+  EditableTextContent content,
+  List<int> carets,
+  List<(int, int)> exclusions,
+  bool guardSkipped,
+}) _foldPairsOnly(
+  EditableTextContent initial,
+  List<(int, int)> initialExclusions, {
+  required List<int> carets,
+  required bool guardAtCaret,
+  required bool guardInclusive,
+  required int maxPasses,
+}) {
+  var cur = initial;
+  final positions = [...carets];
+  var exclusions = initialExclusions;
   var guardSkipped = false;
   for (var pass = 0; pass < maxPasses; pass++) {
+    final guardPos = guardAtCaret && positions.isNotEmpty ? positions.first : null;
     final (hit, skipped) = _findEarliestPair(
       cur,
       exclusions,
-      guardCaret: guardAtCaret ? pos : null,
+      guardCaret: guardPos,
       guardInclusive: guardInclusive,
     );
     guardSkipped = guardSkipped || skipped;
@@ -149,7 +264,15 @@ SpinResult spinInlineMarks(
           attr: hit.attr,
           isAutoLink: hit.kind == MarkKind.link ? false : null,
         );
-    pos = _remapCaret(pos, hit.start, openEnd, contentEnd, matchEnd);
+    for (var k = 0; k < positions.length; k++) {
+      positions[k] = _remapCaret(
+        positions[k],
+        hit.start,
+        openEnd,
+        contentEnd,
+        matchEnd,
+      );
+    }
     exclusions = [
       for (final (s, e) in exclusions)
         if (s >= matchEnd)
@@ -160,22 +283,12 @@ SpinResult spinInlineMarks(
           (s, e),
     ];
   }
-
-  // 回归防线:折不回输入已有的结构 → 放弃本轮(结构只增不减)。
-  // 例外:守卫跳过过命中 = 光标驻留在字面对内部,物化态是**有意保持**
-  // 的(进入即物化的架构主路径),放行 —— 这正是「光标进入 mark 展开
-  // 为可编辑字面」的实现本体。
-  if (cur.marks.length < content.marks.length && !guardSkipped) {
-    return (content: content, caret: caret);
-  }
-
-  // 不动点:与入参等价 → identical 返回。
-  if (cur.text == content.text &&
-      listEquals(cur.marks, content.marks) &&
-      mapEquals(cur.atoms, content.atoms)) {
-    return (content: content, caret: caret);
-  }
-  return (content: cur, caret: pos);
+  return (
+    content: cur,
+    carets: positions,
+    exclusions: exclusions,
+    guardSkipped: guardSkipped,
+  );
 }
 
 /// [m] 能否安全物化:字面形态 `open+content+close` 经折叠规则**原样折
@@ -227,13 +340,13 @@ bool isRefoldableMark(EditableTextContent c, MarkSpan m) {
   Set<MarkSpan> cluster, {
   required int caret,
 }) {
-  final r = _materializeSet(
+  final r = _materializeSetMulti(
     c,
     cluster,
-    caret.clamp(0, c.length),
+    [caret.clamp(0, c.length)],
     boundaryOutside: true,
   );
-  return (content: r.content, caret: r.caret);
+  return (content: r.content, caret: r.carets.first);
 }
 
 /// 兼容旧名(spin 内部物化判定;link/inlineCode 恒 false 的严格版 ——
@@ -242,33 +355,137 @@ bool isRefoldableMark(EditableTextContent c, MarkSpan m) {
 bool _refoldableMark(EditableTextContent c, MarkSpan m) =>
     m.kind != MarkKind.link && isRefoldableMark(c, m);
 
-/// 阶段一产物:物化后内容 + caret + 排除区(未物化 mark 的新坐标区间)。
-typedef _Materialized = ({
+/// 阶段一产物:物化后内容 + 同步平移后的多个 caret + 排除区(未物化 mark 的新坐标区间)。
+typedef _MaterializedMulti = ({
   EditableTextContent content,
-  int caret,
+  List<int> carets,
   List<(int, int)> exclusions,
 });
 
-/// 把所有可安全往返的 mark 展开回字面定界符。
+/// 判断单个字符是否可能与行内定界符交互（用于局部上下文切片扩展）。
+bool _isDelimiterContextChar(int codeUnit) => switch (codeUnit) {
+      0x2A || // *
+      0x7E || // ~
+      0x60 || // `
+      0x5F || // _
+      0x5B || // [
+      0x5D || // ]
+      0x3C || // <
+      0x3E => // >
+        true,
+      _ => false,
+    };
+
+/// 局部上下文往返校验:判断连通簇 [cluster] 在当前紧邻上下文中物化后
+/// 能否无损折回（或合法升格，如 `*` + em(1) + `*` → strong(1)）。
+/// 拦截交错嵌套（strong(0,2)+em(1,3)）或紧贴孤立定界符（*+em(foo)）等
+/// 拆开后无法复原的簇，令其保留在排除区中不被破坏。
+bool _isClusterRefoldableInContext(
+  EditableTextContent c,
+  Set<MarkSpan> cluster,
+) {
+  var minStart = c.length;
+  var maxEnd = 0;
+  for (final m in cluster) {
+    if (m.start < minStart) minStart = m.start;
+    if (m.end > maxEnd) maxEnd = m.end;
+  }
+  final text = c.text;
+  var ctxStart = minStart;
+  while (ctxStart > 0 && _isDelimiterContextChar(text.codeUnitAt(ctxStart - 1))) {
+    ctxStart--;
+  }
+  if (ctxStart > 0) {
+    final prev = text.codeUnitAt(ctxStart - 1);
+    if (prev != 0x20 && prev != 0x09 && prev != 0x0A && prev != 0x0D) {
+      ctxStart--;
+      if (ctxStart > 0 &&
+          text.codeUnitAt(ctxStart) >= 0xDC00 &&
+          text.codeUnitAt(ctxStart) <= 0xDFFF &&
+          text.codeUnitAt(ctxStart - 1) >= 0xD800 &&
+          text.codeUnitAt(ctxStart - 1) <= 0xDBFF) {
+        ctxStart--;
+      }
+    }
+  }
+  var ctxEnd = maxEnd;
+  while (ctxEnd < text.length && _isDelimiterContextChar(text.codeUnitAt(ctxEnd))) {
+    ctxEnd++;
+  }
+  if (ctxEnd < text.length) {
+    final next = text.codeUnitAt(ctxEnd);
+    if (next != 0x20 && next != 0x09 && next != 0x0A && next != 0x0D) {
+      ctxEnd++;
+      if (ctxEnd < text.length &&
+          text.codeUnitAt(ctxEnd - 1) >= 0xD800 &&
+          text.codeUnitAt(ctxEnd - 1) <= 0xDBFF &&
+          text.codeUnitAt(ctxEnd) >= 0xDC00 &&
+          text.codeUnitAt(ctxEnd) <= 0xDFFF) {
+        ctxEnd++;
+      }
+    }
+  }
+
+  final ctx = c.slice(ctxStart, ctxEnd);
+  final localCluster = <MarkSpan>{
+    for (final m in cluster)
+      m.copyWith(start: m.start - ctxStart, end: m.end - ctxStart),
+  };
+  final probeMat = _materializeSetMulti(ctx, localCluster, const []);
+  final probeFolded = _foldPairsOnly(
+    probeMat.content,
+    probeMat.exclusions,
+    carets: const [],
+    guardAtCaret: false,
+    guardInclusive: false,
+    maxPasses: probeMat.content.length + 1,
+  );
+  return probeFolded.content.marks.length >= ctx.marks.length;
+}
+
+/// 把所有可安全往返的 mark 连通簇展开回字面定界符。
 ///
-/// 插入事件按 offset 从尾向头统一施加(偏移互不污染);同 offset 排序:
-/// 闭定界符先于开定界符(相邻 mark A.end==B.start 的字面应为 …A闭B开…),
-/// 开定界符之间外层在前、闭定界符之间内层在前(同区间尊重 marks 列表
-/// 序 [compareSameSpanMarkOpen] —— 与显形/序列化发射序同源,嵌套方向
-/// 不翻转)。未物化 mark(link/inlineCode/折不回的)与 atoms 的区间由
-/// [EditableTextContent.insert] 现有语义平移,其新坐标作为排除区返回。
-///
-/// caret 平移:严格在 caret 前的插入推右移;边界并列时 caret 留在字面
-/// 区**外侧**——恰在 mark.start 的开定界符不推(caret 停开定界符前),
-/// 恰在 mark.end 的闭定界符推(caret 停闭定界符后)。折叠态光标贴 mark
-/// 边界 = Vditor 源码坐标里光标在定界符外侧:物化后打字落格式外、退格/
-/// 前删吃的是定界符字符(破坏格式,符合预期),而不是钻进内容区。
-_Materialized _materializeAll(EditableTextContent c, int caret) {
-  final materialize = <MarkSpan>{
+/// 按相交/相接划分为连通簇，逐簇在紧邻上下文中进行往返校验，拒绝不可逆
+/// 交错簇与孤立定界符冲突簇，避免在同段他处触发光标守卫时误拆已有格式。
+_MaterializedMulti _materializeAllMulti(EditableTextContent c, List<int> carets) {
+  final candidates = <MarkSpan>[
     for (final m in c.marks)
       if (_refoldableMark(c, m)) m,
-  };
-  return _materializeSet(c, materialize, caret);
+  ];
+  if (candidates.isEmpty) {
+    return (
+      content: c,
+      carets: carets,
+      exclusions: [for (final m in c.marks) (m.start, m.end)],
+    );
+  }
+
+  // 按区间相交/相接划分连通簇
+  final visited = <MarkSpan>{};
+  final materialize = <MarkSpan>{};
+  for (final seed in candidates) {
+    if (visited.contains(seed)) continue;
+    final cluster = <MarkSpan>{seed};
+    visited.add(seed);
+    var grew = true;
+    while (grew) {
+      grew = false;
+      for (final m in candidates) {
+        if (visited.contains(m)) continue;
+        final touches = cluster.any((x) => m.start <= x.end && x.start <= m.end);
+        if (touches) {
+          cluster.add(m);
+          visited.add(m);
+          grew = true;
+        }
+      }
+    }
+    if (_isClusterRefoldableInContext(c, cluster)) {
+      materialize.addAll(cluster);
+    }
+  }
+
+  return _materializeSetMulti(c, materialize, carets);
 }
 
 /// [materialize] 集合展开为字面的通用实现(spin 阶段一与状态层
@@ -278,10 +495,10 @@ _Materialized _materializeAll(EditableTextContent c, int caret) {
 /// 默认)落**内侧**(贴 mark.end = 刚在格式内编辑完,停闭定界符前继续
 /// 写;贴 mark.start 停开定界符后);true(点击进入物化)落**外侧**
 /// (光标视觉在格式外,物化后停定界符外,打字落格式外)。
-_Materialized _materializeSet(
+_MaterializedMulti _materializeSetMulti(
   EditableTextContent c,
   Set<MarkSpan> materialize,
-  int caret, {
+  List<int> carets, {
   bool boundaryOutside = false,
 }) {
   final marks = c.marks;
@@ -292,7 +509,7 @@ _Materialized _materializeSet(
   if (materialize.isEmpty) {
     return (
       content: c,
-      caret: caret,
+      carets: [...carets],
       exclusions: [for (final m in kept) (m.start, m.end)],
     );
   }
@@ -343,7 +560,7 @@ _Materialized _materializeSet(
     atoms: c.atoms,
     softBreaks: c.softBreaks,
   );
-  var newCaret = caret;
+  final newCarets = [...carets];
   for (final e in events.reversed) {
     out = out.insert(e.offset, e.literal);
     // 边界落位([boundaryOutside] 两档):
@@ -353,14 +570,17 @@ _Materialized _materializeSet(
     // - 外侧(点击进入):开不推、闭推 —— 折叠态光标贴边 = 视觉在
     //   格式外,物化后打字落格式外(「光标在末尾输入却进里面」的修法)。
     final pushAtCaret = boundaryOutside ? !e.opening : e.opening;
-    if (e.offset < newCaret || (pushAtCaret && e.offset == newCaret)) {
-      newCaret += e.literal.length;
+    for (var k = 0; k < newCarets.length; k++) {
+      if (e.offset < newCarets[k] ||
+          (pushAtCaret && e.offset == newCarets[k])) {
+        newCarets[k] += e.literal.length;
+      }
     }
   }
   // 排除区 = 未物化 mark 在插入后的新区间(insert 已平移,直接读)。
   return (
     content: out,
-    caret: newCaret,
+    carets: newCarets,
     exclusions: [for (final m in out.marks) (m.start, m.end)],
   );
 }

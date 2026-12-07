@@ -32,7 +32,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../render/selectable_object_block.dart';
 import 'package:flutter/rendering.dart'
     show BoxHitTestResult, RenderMetaData, RenderParagraph, ScrollDirection;
-import 'package:flutter/scheduler.dart' show Ticker;
+import 'package:flutter/scheduler.dart'
+    show SchedulerBinding, SchedulerPhase, Ticker;
 import 'package:flutter/services.dart';
 
 import '../../node/node.dart'
@@ -74,6 +75,7 @@ import 'editor_container_shell.dart';
 import 'editor_context_bar.dart';
 import 'editor_image_grid.dart';
 import 'editor_island.dart';
+import 'editor_pending_edit_target.dart';
 import 'editor_table_grid.dart';
 import 'editor_table_actions.dart';
 import '../../config/render_shapes.dart';
@@ -244,20 +246,48 @@ class FluxdoEditorContentActions {
     return sel != null && !sel.isCollapsed;
   }
 
+  /// 当前是否存在处于内联编辑态的复合块（代码块 / 表格等）。
+  bool get hasActivePendingInlineEdit =>
+      _state?._hasActivePendingInlineEdit ?? false;
+
+  /// 当前是否存在编辑器内部的局部 Esc 目标（活跃内联编辑块或对象选中态）。
+  ///
+  /// 严格基于 [hasActivePendingInlineEdit] 与对象选中态推导，
+  /// 绝不以 `hasFocus && !hasPrimaryFocus` 粗判（避免误拦截
+  /// `UploadTaskCard` 等按钮焦点）。
+  bool get hasLocalEscapeTarget {
+    final state = _state;
+    if (state == null || !state.mounted) return false;
+    return state._hasActivePendingInlineEdit ||
+        state._explicitObjectTarget != null ||
+        state._gridImageSel != null ||
+        state._computeObjectSelection() != null;
+  }
+
+  /// 同步提交所有活跃内联编辑（用于卸载、撤销、切源码前的同步落盘）。
+  bool commitPendingInlineEdits() =>
+      _state?._commitPendingInlineEdits() ?? false;
+
+  /// 异步提交所有活跃内联编辑（等待表格等需异步回写的组件落盘完成）。
+  Future<bool> commitPendingInlineEditsAsync() async =>
+      await _state?._commitPendingInlineEditsAsync() ?? false;
+
   void undo() {
     final s = _editorState;
     if (s == null) return;
+    _state?._commitPendingInlineEdits();
     // 先封口:未 seal 的输入组作为完整一步回退(与工具栏按钮同语义)
     s.sealHistory();
     s.undo();
-    _state?._ime.syncFromState(show: false);
+    _state?._syncImeIfFocused(show: false);
   }
 
   void redo() {
     final s = _editorState;
     if (s == null) return;
+    _state?._commitPendingInlineEdits();
     s.redo();
-    _state?._ime.syncFromState(show: false);
+    _state?._syncImeIfFocused(show: false);
   }
 
   void selectAll() {
@@ -267,12 +297,12 @@ class FluxdoEditorContentActions {
   /// 工具栏方向按钮复用内核的字素移动与真实行布局。
   void moveHorizontal(int direction, {required bool extend}) {
     _editorState?.moveCaretHorizontal(direction, extend: extend);
-    _state?._ime.syncFromState(show: false);
+    _state?._syncImeIfFocused(show: false);
   }
 
   void moveVertical(int direction, {required bool extend}) {
     _state?._moveCaretVertical(direction, extend: extend);
-    _state?._ime.syncFromState(show: false);
+    _state?._syncImeIfFocused(show: false);
   }
 
   void copy() => _state?._clipboardCopy();
@@ -324,7 +354,7 @@ class FluxdoEditorContentActions {
     _state?._explicitObjectTarget = null;
     _state?._setGridImageSelection(null);
     _editorState?.updateSelection(null);
-    _state?._ime.syncFromState(show: false);
+    _state?._syncImeIfFocused(show: false);
   }
 }
 
@@ -366,6 +396,8 @@ class FluxdoEditor extends StatefulWidget {
     this.onIslandSelected,
     this.keyEventInterceptor,
     this.onImeNewline,
+    this.onPastePlainText,
+    this.onToggleEditorMode,
     this.virtualPointer,
     this.contentActions,
     this.objectToolbarManaged = false,
@@ -533,19 +565,24 @@ class FluxdoEditor extends StatefulWidget {
   /// 用于触发块完成规则或确认当前激活的提及/表情/斜杠浮层）。
   final bool Function()? onImeNewline;
 
+  /// `Cmd/Ctrl+Shift+V` 纯字面文本粘贴回调；未注入时由内核直接读剪贴板纯文本插入。
+  final Future<void> Function()? onPastePlainText;
+
+  /// `Ctrl+M` 切换富文本 / Markdown 源码模式回调。
+  final VoidCallback? onToggleEditorMode;
+
   @override
   State<FluxdoEditor> createState() => _FluxdoEditorState();
 }
 
 class _FluxdoEditorState extends State<FluxdoEditor>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final SelectionController _controller;
   late final SelectionHitTester _hitTester;
-  late final EditorImeClient _ime;
-  late final NodeFactory _islandFactory;
-  late final FocusNode _focusNode =
-      widget.focusNode ?? FocusNode(debugLabel: 'FluxdoEditor');
-  bool get _ownsFocusNode => widget.focusNode == null;
+  late EditorImeClient _ime;
+  late NodeFactory _islandFactory;
+  late FocusNode _focusNode;
+  late bool _ownsFocusNode;
   final GlobalKey _rootKey = GlobalKey();
 
   /// 岛容器 key(整选矩形上抛用;按块 id 稳定)。
@@ -578,23 +615,89 @@ class _FluxdoEditorState extends State<FluxdoEditor>
   /// EditorCaret.moveGeneration。
   final ValueNotifier<(Rect?, int)> _caretInfo = ValueNotifier((null, 0));
 
+  EditorImeClient _createImeClient(EditorState state) {
+    return EditorImeClient(state: state)
+      // input rule `--- ` → 分隔线岛(经 cook 链路;importer 未注入时用
+      // markdown 纯文本兜底 —— 至少不静默)
+      ..onHorizontalRuleRequest = _insertHorizontalRule
+      // input rule `[!type] ` → callout 岛(同 hr,经 cook 链路)
+      ..onCalloutRequest = _insertCalloutFromTyping
+      // iOS 浮动光标(长按空格 trackpad 模式)
+      ..onFloatingCursor = _onFloatingCursor
+      // macOS selector 快捷键(自管 IME 激活时 Cmd+A/C/V/X 走 selector)
+      ..onSelector = _onImeSelector
+      // 移动端软键盘回车前先交给宿主（块完成规则 / 浮层确认）
+      ..onBeforeNewline = () => widget.onImeNewline?.call() ?? false;
+  }
+
+  /// 仅在主编辑器自身持有 primary focus 时同步 IME，防止焦点位于代码块/
+  /// 表格等子输入框或外部控件时越权 attach 抢夺平台输入连接。
+  void _syncImeIfFocused({bool show = false, bool force = false}) {
+    if (!mounted || !_focusNode.hasPrimaryFocus) return;
+    _ime.syncFromState(show: show, force: force);
+  }
+
+  Iterable<EditorPendingEditTarget> _pendingEditTargets() sync* {
+    for (final key in _islandKeys.values) {
+      final Object? direct = key.currentState;
+      if (direct is EditorPendingEditTarget) {
+        yield direct;
+        continue;
+      }
+      final ctx = key.currentContext;
+      if (ctx is! Element) continue;
+      final nested = <EditorPendingEditTarget>[];
+      void visit(Element element) {
+        if (element is StatefulElement) {
+          final Object state = element.state;
+          if (state is EditorPendingEditTarget) {
+            nested.add(state);
+            return;
+          }
+        }
+        element.visitChildren(visit);
+      }
+      ctx.visitChildren(visit);
+      yield* nested;
+    }
+  }
+
+  bool get _hasActivePendingInlineEdit =>
+      _pendingEditTargets().any((target) => target.isEditingPendingInline);
+
+  bool _commitPendingInlineEdits() {
+    var committed = false;
+    for (final target in _pendingEditTargets().toList()) {
+      if (target.isEditingPendingInline && target.commitPendingInlineEdit()) {
+        committed = true;
+      }
+    }
+    return committed;
+  }
+
+  Future<bool> _commitPendingInlineEditsAsync() async {
+    var committed = false;
+    for (final target in _pendingEditTargets().toList()) {
+      if (target.isEditingPendingInline &&
+          await target.commitPendingInlineEditAsync()) {
+        committed = true;
+      }
+    }
+    return committed;
+  }
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    attachModifierKeyObserver();
     _controller = SelectionController(SelectionRegistry());
     _hitTester = SelectionHitTester(_controller.registry);
-    _ime = EditorImeClient(state: widget.state);
-    // input rule `--- ` → 分隔线岛(经 cook 链路;importer 未注入时用
-    // markdown 纯文本兜底 —— 至少不静默)
-    _ime.onHorizontalRuleRequest = _insertHorizontalRule;
-    // input rule `[!type] ` → callout 岛(同 hr,经 cook 链路)
-    _ime.onCalloutRequest = _insertCalloutFromTyping;
-    // iOS 浮动光标(长按空格 trackpad 模式)
-    _ime.onFloatingCursor = _onFloatingCursor;
-    // macOS selector 快捷键(自管 IME 激活时 Cmd+A/C/V/X 走 selector)
-    _ime.onSelector = _onImeSelector;
-    // 移动端软键盘回车前先交给宿主（块完成规则 / 浮层确认）
-    _ime.onBeforeNewline = () => widget.onImeNewline?.call() ?? false;
+    _ownsFocusNode = widget.focusNode == null;
+    _focusNode = widget.focusNode ?? FocusNode(debugLabel: 'FluxdoEditor');
+    _hadPrimaryFocus = _focusNode.hasPrimaryFocus;
+    _hasHadPrimaryFocus = _hadPrimaryFocus;
+    _ime = _createImeClient(widget.state);
     widget.virtualPointer?._state = this;
     widget.contentActions?._state = this;
     _islandFactory = widget.nodeFactory ?? NodeFactory();
@@ -608,21 +711,105 @@ class _FluxdoEditorState extends State<FluxdoEditor>
   @override
   void didUpdateWidget(covariant FluxdoEditor oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.suppressSelectionHandles != widget.suppressSelectionHandles) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _syncHandlesAndContextBar();
-      });
+    var scheduleAfterFrame = false;
+
+    final focusChanged = oldWidget.focusNode != widget.focusNode;
+    var focusLost = false;
+    var focusGained = false;
+    if (focusChanged) {
+      final oldFocus = _focusNode;
+      final ownedOldFocus = _ownsFocusNode;
+      final wasPrimary = oldFocus.hasPrimaryFocus;
+      oldFocus.removeListener(_onFocusChanged);
+      if (oldFocus.onKeyEvent == _editorOnKeyEvent) {
+        oldFocus.onKeyEvent = null;
+      }
+      if (ownedOldFocus) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => oldFocus.dispose());
+      }
+      _ownsFocusNode = widget.focusNode == null;
+      _focusNode = widget.focusNode ?? FocusNode(debugLabel: 'FluxdoEditor');
+      _focusNode.addListener(_onFocusChanged);
+      final nowPrimary = _focusNode.hasPrimaryFocus;
+      focusLost = wasPrimary && !nowPrimary;
+      focusGained = !wasPrimary && nowPrimary;
+      _hadPrimaryFocus = nowPrimary;
+      if (nowPrimary) _hasHadPrimaryFocus = true;
+      scheduleAfterFrame = true;
     }
-    if (oldWidget.caretViewportInsets != widget.caretViewportInsets) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _afterFrame();
-      });
+
+    if (oldWidget.state != widget.state) {
+      oldWidget.state.removeListener(_onStateChanged);
+      _ime.detach(clearComposing: false);
+      _ime = _createImeClient(widget.state)
+        ..updateViewId(View.of(context).viewId)
+        ..updateKeyboardAppearance(Theme.of(context).brightness);
+      widget.state.addListener(_onStateChanged);
+      _explicitObjectTarget = null;
+      _gridImageSel = null;
+      _controller.selection = null;
+      _pendingTouchTap = null;
+      _pendingImageTap = null;
+      _tapPending = false;
+      _tapUpConsumed = false;
+      _tapUnit = null;
+      _dragBase = null;
+      _dragUnit = null;
+      _dragStartSelection = null;
+      _dragGlobal = null;
+      _verticalGoalX = null;
+      _caretReveal.reset();
+      _caretInfo.value = (null, widget.state.docRevision);
+      _handles?.hide();
+      _collapsedHandle?.hide();
+      _contextBar?.hide();
+      _magnifier?.hide();
+      _removeFloatingGhost();
+      _stopAutoScroll();
+      _islandKeys.clear();
+      _blockKeys.clear();
+      _containerKeys.clear();
+      _gridKeys.clear();
+      if (_focusNode.hasPrimaryFocus) {
+        _ime.syncFromState(show: false, force: true);
+      }
+      scheduleAfterFrame = true;
+    } else if (focusChanged) {
+      if (focusLost) {
+        _ime.detach();
+        _caretReveal.reset();
+        widget.state.sealHistory();
+      } else if (focusGained) {
+        _ime.syncFromState(show: false, force: true);
+      }
+    }
+
+    if (oldWidget.virtualPointer != widget.virtualPointer) {
+      if (oldWidget.virtualPointer?._state == this) {
+        oldWidget.virtualPointer!._active = false;
+        oldWidget.virtualPointer!._state = null;
+      }
+      widget.virtualPointer?._state = this;
     }
     if (oldWidget.contentActions != widget.contentActions) {
       if (oldWidget.contentActions?._state == this) {
         oldWidget.contentActions!._state = null;
       }
       widget.contentActions?._state = this;
+    }
+    if (oldWidget.nodeFactory != widget.nodeFactory) {
+      _islandFactory = widget.nodeFactory ?? NodeFactory();
+    }
+    if (oldWidget.suppressSelectionHandles != widget.suppressSelectionHandles) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _syncHandlesAndContextBar();
+      });
+    }
+    if (oldWidget.caretViewportInsets != widget.caretViewportInsets ||
+        scheduleAfterFrame) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _afterFrame();
+      });
     }
   }
 
@@ -640,8 +827,48 @@ class _FluxdoEditorState extends State<FluxdoEditor>
     });
   }
 
+  bool _deactivated = false;
+  bool _deferredRebuildScheduled = false;
+
+  void _safeSetState() {
+    if (!mounted || _deactivated) return;
+    final phase = SchedulerBinding.instance.schedulerPhase;
+    if (phase == SchedulerPhase.persistentCallbacks ||
+        phase == SchedulerPhase.midFrameMicrotasks) {
+      if (_deferredRebuildScheduled) return;
+      _deferredRebuildScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _deferredRebuildScheduled = false;
+        if (mounted && !_deactivated) setState(() {});
+      });
+      return;
+    }
+    setState(() {});
+  }
+
+  @override
+  void deactivate() {
+    _deactivated = true;
+    super.deactivate();
+  }
+
+  @override
+  void activate() {
+    super.activate();
+    _deactivated = false;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) {
+      resetModifierKeyTracking();
+    }
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    detachModifierKeyObserver();
     if (widget.virtualPointer?._state == this) {
       widget.virtualPointer!._active = false;
       widget.virtualPointer!._state = null;
@@ -659,7 +886,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
     _caretInfo.dispose();
     widget.state.removeListener(_onStateChanged);
     _controller.removeListener(_onSelectionControllerChanged);
-    _ime.detach();
+    _ime.detach(clearComposing: false);
     _focusNode.removeListener(_onFocusChanged);
     // Focus(onKeyEvent:) 会把处理器写进 FocusNode 对象本身;外部共享
     // 节点在本编辑器亡后仍存活 —— 不清的话宿主把同一节点交给 TextField
@@ -684,7 +911,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
   Stopwatch? _editFrameWatch;
 
   void _onStateChanged() {
-    if (!mounted) return;
+    if (!mounted || _deactivated) return;
     final explicit = _explicitObjectTarget;
     if (explicit != null) {
       final object = resolveEditorObject(widget.state, explicit);
@@ -735,7 +962,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
         _focusNode.hasPrimaryFocus) {
       _ime.syncFromState(show: false);
     }
-    setState(() {});
+    _safeSetState();
     WidgetsBinding.instance.addPostFrameCallback((_) => _afterFrame());
   }
 
@@ -763,19 +990,20 @@ class _FluxdoEditorState extends State<FluxdoEditor>
       _ime.syncFromState();
     } else if (_hadPrimaryFocus) {
       // 焦点离开编辑器正文(→ 子输入框如表格 cell,或 → 编辑器外):
-      // 关编辑器 IME + 封历史口;光标随 hasPrimaryFocus 消失(见
+      // 关编辑器 IME + 重置滚动跟随锚点 + 封历史口;光标随 hasPrimaryFocus 消失(见
       // _computeLocalCaretRect),否则与 cell TextField 双光标。
       _ime.detach();
+      _caretReveal.reset();
       widget.state.sealHistory();
     }
     _hadPrimaryFocus = primary;
-    setState(() {});
+    _safeSetState();
     WidgetsBinding.instance.addPostFrameCallback((_) => _afterFrame());
   }
 
   /// 帧后:镜像选区给高亮层 + 重算光标矩形 + 回喂 IME 几何。
   void _afterFrame() {
-    if (!mounted) return;
+    if (!mounted || _deactivated) return;
     final w = _editFrameWatch;
     if (w != null) {
       _editFrameWatch = null;
@@ -867,6 +1095,9 @@ class _FluxdoEditorState extends State<FluxdoEditor>
         _lastGridImageSel = snapshot;
         widget.onGridImageSelectionChanged?.call(snapshot);
       }
+    } else if (_lastGridImageSel != null) {
+      _lastGridImageSel = null;
+      widget.onGridImageSelectionChanged?.call(null);
     }
 
     final objectSelection = _computeObjectSelection();
@@ -918,16 +1149,19 @@ class _FluxdoEditorState extends State<FluxdoEditor>
     }
     final sel = widget.state.selection;
     final touchReady = _touchSelection && _focusNode.hasPrimaryFocus;
+    final viewport = _handleViewportRect();
     final showRange =
         touchReady &&
         sel != null &&
         !sel.isCollapsed &&
         _lastImageAtomSel == null && // 图原子选中走宿主工具条
         _controller.selection != null; // 文档几何可得(失焦已清)
+    var showBar = false;
     if (showRange) {
       (_handles ??= SelectionHandlesController(
         context: context,
         controller: _controller,
+        viewportRect: _handleViewportRect,
         onDragStart: () {
           _handleDragging = true;
           _contextBar?.hide();
@@ -939,11 +1173,10 @@ class _FluxdoEditorState extends State<FluxdoEditor>
           !_longPressing &&
           _dragBase == null &&
           !_touchToolbarSuppressed) {
-        _showContextBarForSelection();
+        showBar = _showContextBarForSelection(viewport: viewport);
       }
     } else {
       _handles?.hide();
-      _contextBar?.hide();
     }
 
     // collapsed 单手柄:触摸落光标后可拖动微调(Android 系统同款;
@@ -958,22 +1191,35 @@ class _FluxdoEditorState extends State<FluxdoEditor>
         caretLocal != null &&
         rootBox is RenderBox &&
         rootBox.attached;
-    if (collapsedReady && _wantCollapsedBar && !_handleDragging) {
-      _showCollapsedContextBar(
-        rootBox.localToGlobal(caretLocal.topLeft) & caretLocal.size,
-      );
+    final caretGlobal = collapsedReady
+        ? rootBox.localToGlobal(caretLocal.topLeft) & caretLocal.size
+        : null;
+    if (caretGlobal != null && _wantCollapsedBar && !_handleDragging) {
+      final caretInView =
+          viewport == null ||
+          (!viewport.isEmpty &&
+              caretGlobal.bottom >= viewport.top &&
+              caretGlobal.top <= viewport.bottom &&
+              caretGlobal.center.dx >= viewport.left &&
+              caretGlobal.center.dx <= viewport.right);
+      if (caretInView) {
+        _showCollapsedContextBar(caretGlobal);
+        showBar = true;
+      }
     }
-    if (collapsedReady &&
+    if (!showBar) {
+      _contextBar?.hide();
+    }
+    if (caretGlobal != null &&
         CollapsedHandleController.platformHasHandle(context)) {
-      final caretGlobal =
-          rootBox.localToGlobal(caretLocal.topLeft) & caretLocal.size;
-      final viewportHeight = MediaQuery.sizeOf(context).height;
-      final visibleTop = widget.caretViewportInsets.top;
-      final visibleBottom = viewportHeight - widget.caretViewportInsets.bottom;
       final caretVisible =
           _handleDragging ||
-          (caretGlobal.bottom >= visibleTop &&
-              caretGlobal.bottom <= visibleBottom);
+          viewport == null ||
+          (!viewport.isEmpty &&
+              caretGlobal.bottom >= viewport.top &&
+              caretGlobal.bottom <= viewport.bottom &&
+              caretGlobal.center.dx >= viewport.left &&
+              caretGlobal.center.dx <= viewport.right);
       if (caretVisible) {
         (_collapsedHandle ??= CollapsedHandleController(
           context: context,
@@ -1090,9 +1336,11 @@ class _FluxdoEditorState extends State<FluxdoEditor>
     // 双手柄终态 range 时收口守卫 no-op(选择保持不展开)。
     final before = widget.state.docRevision;
     widget.state.commitDeferredIrReconcile();
-    _ime.syncFromState(show: false, force: widget.state.docRevision != before);
-    // 双手柄:按新选区重新定位显示动作条;collapsed 无区间几何,内部早退。
-    _showContextBarForSelection();
+    _syncImeIfFocused(show: false, force: widget.state.docRevision != before);
+    // 双手柄:按新选区重新定位显示动作条;collapsed 或选区不在视口内时隐藏。
+    if (!_showContextBarForSelection(viewport: _handleViewportRect())) {
+      _contextBar?.hide();
+    }
   }
 
   // -----------------------------------------------------------------
@@ -1266,7 +1514,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
     // 最后一帧吸附在布局后完成，下一帧不能再因同一落点启动 ensure 动画；
     // 拖动滚动到此结束，后续编辑或键盘尺寸变化仍可正常触发避让。
     _caretReveal.suppressNext(widget.state.caretRevealKey);
-    _ime.syncFromState(
+    _syncImeIfFocused(
       show: false,
       force: widget.state.docRevision != beforeRev,
     );
@@ -1386,18 +1634,31 @@ class _FluxdoEditorState extends State<FluxdoEditor>
   }
 
   /// 按当前选区几何弹动作条(复制/剪切/粘贴/全选)。
-  void _showContextBarForSelection({Offset? anchor}) {
+  ///
+  /// 传入 [viewport] 时校验选区/锚点是否仍在可见视口内，整体滚出视口时
+  /// 返回 `false` 让调用方隐藏动作条，不再 clamp 钉死遮挡正文。
+  bool _showContextBarForSelection({Offset? anchor, Rect? viewport}) {
     final docSel = _controller.selection;
-    if (docSel == null) return;
+    if (docSel == null) return false;
     final data = SelectionExporter(_controller.registry).export(docSel);
-    if (data == null || data.globalRects.isEmpty) return;
+    if (data == null || data.globalRects.isEmpty) return false;
+    Rect bounds = anchor == null
+        ? data.globalBounds
+        : Rect.fromLTWH(anchor.dx, anchor.dy, 0, 0);
+    if (viewport != null) {
+      if (viewport.isEmpty) return false;
+      if (anchor != null) {
+        if (!viewport.contains(anchor)) return false;
+      } else {
+        if (!bounds.overlaps(viewport)) return false;
+        bounds = bounds.intersect(viewport);
+      }
+    }
     (_contextBar ??= EditorContextBar(
       context: context,
       tapRegionGroupId: EditableText,
     )).show(
-      selectionBounds: anchor == null
-          ? data.globalBounds
-          : Rect.fromLTWH(anchor.dx, anchor.dy, 0, 0),
+      selectionBounds: bounds,
       items: [
         ContextMenuButtonItem(
           type: ContextMenuButtonType.copy,
@@ -1439,6 +1700,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
           ),
       ],
     );
+    return true;
   }
 
   /// collapsed 光标(无选区)的动作条:仅「粘贴 | 全选」,锚光标矩形。
@@ -1511,7 +1773,9 @@ class _FluxdoEditorState extends State<FluxdoEditor>
     }
     if (_handles?.isShowing ?? false) {
       _handles!.update(yCompensation: delta);
-      _contextBar?.reposition(yCompensation: delta);
+    }
+    if (_contextBar?.isShowing ?? false) {
+      _contextBar!.reposition(yCompensation: delta);
     }
     if (_collapsedHandle?.isShowing ?? false) {
       _collapsedHandle!.translate(delta);
@@ -1520,7 +1784,10 @@ class _FluxdoEditorState extends State<FluxdoEditor>
         _caretInfo.value.$1 == null &&
         _tableEditingRect == null &&
         _dragGlobal == null &&
-        !_longPressing) {
+        !_longPressing &&
+        !(_handles?.isShowing ?? false) &&
+        !(_collapsedHandle?.isShowing ?? false) &&
+        !(_contextBar?.isShowing ?? false)) {
       return;
     }
     // coalesce:滚动一帧内 position listener 可触发多次,每次都排
@@ -1699,6 +1966,28 @@ class _FluxdoEditorState extends State<FluxdoEditor>
     final bottom = vpRect.bottom < kbTop ? vpRect.bottom : kbTop;
     if (bottom <= vpRect.top) return null;
     return Rect.fromLTRB(vpRect.left, vpRect.top, vpRect.right, bottom);
+  }
+
+  /// 手柄与上下文动作条的可见视口矩形（全局坐标）：
+  /// 优先复用 [_visibleViewportRect(forCaret: true)]（含 Scrollable 边界、
+  /// caretViewportInsets 与软键盘 viewInsets.bottom）；当存在 Scrollable 但
+  /// 被键盘完全遮挡时返回 [Rect.zero]；无 Scrollable 祖先时退化为屏幕扣除
+  /// caretViewportInsets 与 viewInsets.bottom。
+  Rect? _handleViewportRect() {
+    final scrollableCtx = Scrollable.maybeOf(context)?.context;
+    final vpBox = scrollableCtx?.findRenderObject();
+    if (vpBox is RenderBox && vpBox.attached && vpBox.hasSize) {
+      return _visibleViewportRect(forCaret: true) ?? Rect.zero;
+    }
+    final mq = MediaQuery.maybeOf(context);
+    if (mq == null) return null;
+    final inset = widget.caretViewportInsets.deflateRect(
+      Offset.zero & mq.size,
+    );
+    final kbTop = mq.size.height - mq.viewInsets.bottom;
+    final bottom = inset.bottom < kbTop ? inset.bottom : kbTop;
+    if (bottom <= inset.top || inset.right <= inset.left) return Rect.zero;
+    return Rect.fromLTRB(inset.left, inset.top, inset.right, bottom);
   }
 
   /// 正文实际布局与可见视口的交集，排除宿主标题、外侧留白和键盘。
@@ -2078,18 +2367,20 @@ class _FluxdoEditorState extends State<FluxdoEditor>
   // 三指手势
   // -----------------------------------------------------------------
 
-  /// 三指手势派发。只在编辑器持有焦点时响应 —— 否则页面上只是
-  /// “碰到了编辑区”的三指滑动会改到文档(用户未在编辑时误操作)。
+  /// 三指手势派发。仅在主编辑器自身持有 primary focus 且不在 IME 组字态时
+  /// 响应 —— 避免焦点位于代码块/表格子输入框或页面未聚焦时误操作并抢占 IME。
   void _onThreeFingerGesture(ThreeFingerGesture gesture) {
-    if (!_focusNode.hasFocus) return;
+    if (!_focusNode.hasPrimaryFocus || widget.state.hasComposing) return;
     switch (gesture) {
       case ThreeFingerGesture.undo:
+        _commitPendingInlineEdits();
         widget.state.sealHistory();
         widget.state.undo();
-        _ime.syncFromState(show: false);
+        _syncImeIfFocused(show: false);
       case ThreeFingerGesture.redo:
+        _commitPendingInlineEdits();
         widget.state.redo();
-        _ime.syncFromState(show: false);
+        _syncImeIfFocused(show: false);
       case ThreeFingerGesture.copy:
         _clipboardCopy();
       case ThreeFingerGesture.cut:
@@ -2117,7 +2408,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
     if (md.isEmpty) return;
     Clipboard.setData(ClipboardData(text: md));
     widget.state.deleteSelection();
-    _ime.syncFromState(show: false);
+    _syncImeIfFocused(show: false);
   }
 
   /// 粘贴序号:异步 cook 期间用户再按一次 Cmd+V / 继续打字时,旧结果
@@ -2143,7 +2434,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
     if (!mounted || frag == null || frag.isEmpty) return;
     // 光标已在触发块(规则清空后 offset 0),粘贴语义插入
     widget.state.pasteBlocks(frag);
-    _ime.syncFromState(show: false);
+    _syncImeIfFocused(show: false);
   }
 
   /// input rule `[!type] ` 命中:征集完整内容(标题/正文/折叠态)后一次性
@@ -2181,7 +2472,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
     }
     if (!mounted || frag == null || frag.isEmpty) return;
     widget.state.pasteBlocks(frag);
-    _ime.syncFromState(show: false);
+    _syncImeIfFocused(show: false);
   }
 
   /// 规则生成的源码也走同一语义入口，失败保留完整源码，不吞掉已清空标记。
@@ -2210,7 +2501,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
     } else {
       widget.state.pastePlainText(markdown);
     }
-    _ime.syncFromState(show: false);
+    _syncImeIfFocused(show: false);
   }
 
   Future<bool> _trySemanticMarkdown(
@@ -2221,7 +2512,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
       final consumed =
           await widget.semanticMarkdownInserter?.call(markdown, selection) ??
           false;
-      if (consumed && mounted) _ime.syncFromState(show: false);
+      if (consumed) _syncImeIfFocused(show: false);
       return consumed;
     } catch (_) {
       return false;
@@ -2247,7 +2538,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
     if (semanticRich != null) {
       try {
         if (await semanticRich(selection)) {
-          if (mounted) _ime.syncFromState(show: false);
+          _syncImeIfFocused(show: false);
           return;
         }
       } catch (_) {}
@@ -2267,7 +2558,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
       if (!valid()) return;
       if (frag != null && frag.isNotEmpty) {
         widget.state.pasteBlocks(frag);
-        _ime.syncFromState(show: false);
+        _syncImeIfFocused(show: false);
         return;
       }
     }
@@ -2297,7 +2588,358 @@ class _FluxdoEditorState extends State<FluxdoEditor>
     } else {
       widget.state.pastePlainText(text);
     }
-    _ime.syncFromState(show: false);
+    _syncImeIfFocused(show: false);
+  }
+
+  Future<void> _clipboardPastePlainText() async {
+    final handler = widget.onPastePlainText;
+    if (handler != null) {
+      await handler();
+      if (!mounted) return;
+      _syncImeIfFocused(show: false);
+      return;
+    }
+    final targetState = widget.state;
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text;
+    if (!mounted ||
+        widget.state != targetState ||
+        text == null ||
+        text.isEmpty) {
+      return;
+    }
+    targetState.insertText(text);
+    _syncImeIfFocused(show: false);
+  }
+
+  /// 上下文代码格式化（Cmd/Ctrl+E）：
+  /// - 空选区且位于空顶层普通段 → 插入代码块；
+  /// - 非折叠选区跨多块或含换行 → 将纯文本包裹为围栏代码块；
+  /// - 其余情况 → 切换 `inlineCode` 行内代码样式。
+  Future<void> _formatCodeFromShortcut() async {
+    final sel = widget.state.selection;
+    if (sel == null) return;
+    final canInsertCodeBlock =
+        widget.semanticMarkdownInserter != null ||
+        widget.markdownImporter != null;
+    if (canInsertCodeBlock) {
+      if (sel.isCollapsed) {
+        final block = widget.state.textBlockById(sel.extent.blockId);
+        if (block != null &&
+            block.isParagraph &&
+            block.content.text.isEmpty &&
+            block.containers.isEmpty) {
+          await _insertCodeBlockFence('');
+          return;
+        }
+      } else {
+        final isMultiBlock = !sel.isSingleBlock;
+        final block = isMultiBlock
+            ? null
+            : widget.state.textBlockById(sel.extent.blockId);
+        final selectedText = isMultiBlock
+            ? _extractSelectedPlainText()
+            : block == null
+            ? ''
+            : block.content.text.substring(
+                math.min(sel.base.offset, sel.extent.offset),
+                math.max(sel.base.offset, sel.extent.offset),
+              );
+        if (isMultiBlock || selectedText.contains('\n')) {
+          await _insertCodeBlockFence(selectedText);
+          return;
+        }
+      }
+    }
+    widget.state.toggleMark(MarkKind.inlineCode);
+    _syncImeIfFocused(show: false);
+  }
+
+  String _extractSelectedPlainText() {
+    final norm = widget.state.normalizedSelection();
+    if (norm == null) return '';
+    final (from, to) = norm;
+    final startIdx = widget.state.indexOfBlock(from.blockId);
+    final endIdx = widget.state.indexOfBlock(to.blockId);
+    if (startIdx < 0 || endIdx < 0) return '';
+    final parts = <String>[];
+    for (var i = startIdx; i <= endIdx; i++) {
+      final b = widget.state.blocks[i];
+      if (b is! TextBlock) continue;
+      final t = b.content.text;
+      final s = i == startIdx ? from.offset.clamp(0, t.length) : 0;
+      final e = i == endIdx ? to.offset.clamp(s, t.length) : t.length;
+      parts.add(t.substring(s, e));
+    }
+    return parts.join('\n\n');
+  }
+
+  Future<void> _insertCodeBlockFence(String code) async {
+    final sanitized = EditableTextContent.sanitizeText(code);
+    var fenceLen = 3;
+    for (final m in RegExp(r'`+').allMatches(sanitized)) {
+      if (m.group(0)!.length >= fenceLen) {
+        fenceLen = m.group(0)!.length + 1;
+      }
+    }
+    final fence = '`' * fenceLen;
+    final markdown = '$fence\n$sanitized\n$fence';
+    final targetState = widget.state;
+    final sel = targetState.selection;
+    if (widget.semanticMarkdownInserter != null) {
+      await _insertSemanticRule(markdown, sel);
+      return;
+    }
+    final importer = widget.markdownImporter;
+    if (importer == null) return;
+    List<EditorBlock>? frag;
+    try {
+      frag = await importer(markdown);
+    } catch (_) {
+      return;
+    }
+    if (!mounted ||
+        widget.state != targetState ||
+        frag == null ||
+        frag.isEmpty) {
+      return;
+    }
+    targetState.pasteBlocks(frag);
+    _syncImeIfFocused(show: false);
+  }
+
+  void _insertHorizontalRuleFromShortcut() {
+    final sel = widget.state.selection;
+    if (sel == null) return;
+    if (widget.semanticMarkdownInserter == null &&
+        widget.markdownImporter == null) {
+      return;
+    }
+    _insertHorizontalRule(sel.extent.blockId);
+  }
+
+  // -----------------------------------------------------------------
+  // 桌面端词/行/文首尾/翻页导航与删词（复用 RenderParagraph 布局几何）
+  // -----------------------------------------------------------------
+
+  void _moveCaretToDocumentBoundary(int direction, {required bool extend}) {
+    final blocks = widget.state.blocks;
+    if (blocks.isEmpty) return;
+    final sel = widget.state.selection;
+    final target = direction < 0
+        ? EditorPosition(blockId: blocks.first.id, offset: 0)
+        : EditorPosition(
+            blockId: blocks.last.id,
+            offset: blocks.last.selectionLength,
+          );
+    _caretAffinity = TextAffinity.downstream;
+    widget.state.updateSelection(
+      extend && sel != null
+          ? EditorSelection(base: sel.base, extent: target)
+          : EditorSelection.collapsed(target),
+    );
+    _syncImeIfFocused(show: false);
+  }
+
+  void _moveCaretToLineBoundary(int direction, {required bool extend}) {
+    final sel = widget.state.selection;
+    if (sel == null) return;
+    final pos = sel.extent;
+    final block = widget.state.textBlockById(pos.blockId);
+    if (block == null) return;
+    EditorPosition? target;
+    var nextAffinity = TextAffinity.downstream;
+    final doc = _toDocumentPosition(pos, affinity: _caretAffinity);
+    final paragraph = doc == null
+        ? null
+        : _controller.registry.byId(doc.blockId)?.paragraph;
+    if (doc != null && paragraph != null && paragraph.attached) {
+      final at = TextPosition(offset: doc.renderOffset, affinity: _caretAffinity);
+      final caret = paragraph.getOffsetForCaret(
+        at,
+        const Rect.fromLTWH(0, 0, 2, 20),
+      );
+      final lineY = caret.dy + _caretLineHeight / 2;
+      final hit = paragraph.getPositionForOffset(
+        Offset(direction < 0 ? -1000000 : 1000000, lineY),
+      );
+      target = _toEditorPosition(
+        DocumentPosition(blockId: doc.blockId, renderOffset: hit.offset),
+      );
+      nextAffinity = direction < 0
+          ? TextAffinity.downstream
+          : hit.affinity;
+    }
+    if (target == null) {
+      final text = block.content.text;
+      final off = pos.offset.clamp(0, text.length);
+      final int targetOff;
+      if (direction < 0) {
+        targetOff = off == 0 ? 0 : text.lastIndexOf('\n', off - 1) + 1;
+      } else {
+        final nl = text.indexOf('\n', off);
+        targetOff = nl >= 0 ? nl : text.length;
+      }
+      target = EditorPosition(blockId: block.id, offset: targetOff);
+    }
+    _caretAffinity = nextAffinity;
+    widget.state.updateSelection(
+      extend
+          ? EditorSelection(base: sel.base, extent: target)
+          : EditorSelection.collapsed(target),
+    );
+    _syncImeIfFocused(show: false);
+  }
+
+  void _moveCaretByWord(int direction, {required bool extend}) {
+    final sel = widget.state.selection;
+    if (sel == null) return;
+    if (!extend && !sel.isCollapsed) {
+      final norm = widget.state.normalizedSelection()!;
+      final target = direction < 0 ? norm.$1 : norm.$2;
+      widget.state.updateSelection(EditorSelection.collapsed(target));
+      _syncImeIfFocused(show: false);
+      return;
+    }
+    final pos = sel.extent;
+    final block = widget.state.textBlockById(pos.blockId);
+    if (block == null) {
+      widget.state.moveCaretHorizontal(direction, extend: extend);
+      _syncImeIfFocused(show: false);
+      return;
+    }
+    EditorPosition? target;
+    final doc = _toDocumentPosition(pos, affinity: _caretAffinity);
+    final paragraph = doc == null
+        ? null
+        : _controller.registry.byId(doc.blockId)?.paragraph;
+    if (doc != null && paragraph != null && paragraph.attached) {
+      final geometry = ParagraphGeometry(paragraph);
+      final plain = geometry.plainText;
+      var cursor = doc.renderOffset.clamp(0, plain.length);
+      if (direction < 0) {
+        while (cursor > 0 &&
+            TextLayoutMetrics.isWhitespace(plain.codeUnitAt(cursor - 1))) {
+          cursor--;
+        }
+        if (cursor > 0) {
+          final wb = geometry.getWordBoundary(TextPosition(offset: cursor - 1));
+          cursor = wb.start.clamp(0, cursor - 1);
+        }
+      } else {
+        while (cursor < plain.length &&
+            TextLayoutMetrics.isWhitespace(plain.codeUnitAt(cursor))) {
+          cursor++;
+        }
+        if (cursor < plain.length) {
+          final wb = geometry.getWordBoundary(TextPosition(offset: cursor));
+          cursor = wb.end.clamp(cursor + 1, plain.length);
+        }
+      }
+      if (cursor != doc.renderOffset) {
+        target = _toEditorPosition(
+          DocumentPosition(blockId: doc.blockId, renderOffset: cursor),
+        );
+      }
+    }
+    if (target == null || target == pos) {
+      final idx = widget.state.indexOfBlock(block.id);
+      final neighborIdx = direction < 0 ? idx - 1 : idx + 1;
+      if (neighborIdx < 0 || neighborIdx >= widget.state.blocks.length) return;
+      final neighbor = widget.state.blocks[neighborIdx];
+      target = neighbor is IslandBlock
+          ? EditorPosition(blockId: neighbor.id, offset: direction < 0 ? 0 : 1)
+          : EditorPosition(
+              blockId: neighbor.id,
+              offset: direction < 0
+                  ? (neighbor as TextBlock).content.length
+                  : 0,
+            );
+    }
+    _caretAffinity = TextAffinity.downstream;
+    widget.state.updateSelection(
+      extend
+          ? EditorSelection(base: sel.base, extent: target)
+          : EditorSelection.collapsed(target),
+    );
+    _syncImeIfFocused(show: false);
+  }
+
+  void _moveCaretByPage(int direction, {required bool extend}) {
+    final sel = widget.state.selection;
+    if (sel == null) return;
+    final docPos = _toDocumentPosition(sel.extent);
+    if (docPos == null) {
+      _moveCaretToDocumentBoundary(direction, extend: extend);
+      return;
+    }
+    final caret = _hitTester.editingCaretRectAt(
+      docPos,
+      lineHeight: _caretLineHeight,
+    );
+    if (caret == null) {
+      _moveCaretToDocumentBoundary(direction, extend: extend);
+      return;
+    }
+    final viewport = _visibleViewportRect(forCaret: true);
+    final pageStep = math.max(
+      _caretLineHeight * 3,
+      (viewport?.height ?? 400.0) * 0.85,
+    );
+    final goalX = _verticalGoalX ??= caret.center.dx;
+    final hit = _hitTester.positionAt(
+      Offset(goalX, caret.center.dy + direction * pageStep),
+      hitTestRoot: _rootKey.currentContext?.findRenderObject(),
+    );
+    final next = hit == null ? null : _toEditorPosition(hit);
+    if (next == null || next == sel.extent) {
+      _moveCaretToDocumentBoundary(direction, extend: extend);
+      return;
+    }
+    widget.state.updateSelection(
+      extend
+          ? EditorSelection(base: sel.base, extent: next)
+          : EditorSelection.collapsed(next),
+    );
+    _syncImeIfFocused(show: false);
+  }
+
+  void _deleteWord(int direction) {
+    final sel = widget.state.selection;
+    if (sel == null) return;
+    if (!sel.isCollapsed) {
+      widget.state.deleteSelection();
+      return;
+    }
+    widget.state.runAtomicEdit(() {
+      _moveCaretByWord(direction, extend: true);
+      if (widget.state.selection != null &&
+          !widget.state.selection!.isCollapsed) {
+        widget.state.deleteSelection();
+      } else if (direction < 0) {
+        widget.state.backspace();
+      } else {
+        widget.state.deleteForward();
+      }
+    });
+  }
+
+  void _deleteToLineBoundary(int direction) {
+    final sel = widget.state.selection;
+    if (sel == null) return;
+    if (!sel.isCollapsed) {
+      widget.state.deleteSelection();
+      return;
+    }
+    widget.state.runAtomicEdit(() {
+      _moveCaretToLineBoundary(direction, extend: true);
+      if (widget.state.selection != null &&
+          !widget.state.selection!.isCollapsed) {
+        widget.state.deleteSelection();
+      } else if (direction < 0) {
+        widget.state.backspace();
+      }
+    });
   }
 
   // -----------------------------------------------------------------
@@ -2350,7 +2992,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
             ? EditorSelection(base: sel.base, extent: endpoint)
             : EditorSelection.collapsed(endpoint),
       );
-      _ime.syncFromState(show: false);
+      _syncImeIfFocused(show: false);
       return;
     }
 
@@ -2359,7 +3001,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
           ? EditorSelection(base: sel.base, extent: next)
           : EditorSelection.collapsed(next),
     );
-    _ime.syncFromState(show: false);
+    _syncImeIfFocused(show: false);
   }
 
   // -----------------------------------------------------------------
@@ -2506,21 +3148,27 @@ class _FluxdoEditorState extends State<FluxdoEditor>
               _linearOffset(previous.base),
               _linearOffset(previous.extent),
             );
-      final onSelection =
-          previous != null &&
-          (previous.isCollapsed
-              ? position == low && hit.$2 == _caretAffinity
-              : position > low && position < high);
-      if (_focusedAtDown && onSelection) {
+      void toggleSelectionToolbar() {
         final showing = _contextBar?.isShowing ?? false;
         _touchToolbarSuppressed = showing;
         _wantCollapsedBar = !showing;
         if (showing) _contextBar?.hide();
         _touchSelection = true;
         _tapUpConsumed = true;
+        _syncHandlesAndContextBar();
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _afterFrame();
         });
+        SchedulerBinding.instance.scheduleFrame();
+      }
+
+      final onSelection =
+          previous != null &&
+          (previous.isCollapsed
+              ? position == low && hit.$2 == _caretAffinity
+              : position > low && position < high);
+      if (_focusedAtDown && onSelection) {
+        toggleSelectionToolbar();
         return;
       }
       final doc = _toDocumentPosition(hit.$1, affinity: hit.$2);
@@ -2532,17 +3180,50 @@ class _FluxdoEditorState extends State<FluxdoEditor>
           TextPosition(offset: doc.renderOffset, affinity: doc.affinity),
         );
         final trailing = doc.renderOffset > word.start;
+        final snappedRenderOffset = trailing ? word.end : word.start;
         final edge = _toEditorPosition(
           DocumentPosition(
             blockId: doc.blockId,
-            renderOffset: trailing ? word.end : word.start,
+            renderOffset: snappedRenderOffset,
           ),
         );
         if (edge != null) {
-          hit = (
-            edge,
-            trailing ? TextAffinity.upstream : TextAffinity.downstream,
-          );
+          final snappedAffinity =
+              trailing ? TextAffinity.upstream : TextAffinity.downstream;
+          hit = (edge, snappedAffinity);
+          // 词吸附后二次比对：前一次落点同样吸附到该词边界（或刚输入完停在词尾），
+          // 再次轻点词内/词尾应唤出或切换折叠态「粘贴 | 全选」动作条。
+          if (_focusedAtDown &&
+              previous != null &&
+              previous.isCollapsed &&
+              previous.extent == edge) {
+            var sameVisualCaret = snappedAffinity == _caretAffinity;
+            if (!sameVisualCaret) {
+              final prevDy = paragraph
+                  .getOffsetForCaret(
+                    TextPosition(
+                      offset: snappedRenderOffset,
+                      affinity: _caretAffinity,
+                    ),
+                    Rect.zero,
+                  )
+                  .dy;
+              final snappedDy = paragraph
+                  .getOffsetForCaret(
+                    TextPosition(
+                      offset: snappedRenderOffset,
+                      affinity: snappedAffinity,
+                    ),
+                    Rect.zero,
+                  )
+                  .dy;
+              sameVisualCaret = (prevDy - snappedDy).abs() < 1.0;
+            }
+            if (sameVisualCaret) {
+              toggleSelectionToolbar();
+              return;
+            }
+          }
         }
       }
     }
@@ -2617,7 +3298,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
         _irTapPoint = details.globalPosition;
       }
       // 物化改了文本:IME 窗口强制重喂,防平台侧 diff 错位。
-      _ime.syncFromState(show: false, force: true);
+      _syncImeIfFocused(show: false, force: true);
     } else {
       // 无文本变化也要重建一帧:放开 _tapPending 压住的显形。
       setState(() {});
@@ -2701,7 +3382,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
             extent: EditorPosition(blockId: tapBlock.id, offset: off + 1),
           ),
         );
-        _ime.syncFromState(show: false); // 选中图不弹软键盘
+        _syncImeIfFocused(show: false); // 选中图不弹软键盘
       }
       return true;
     }
@@ -3154,7 +3835,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
     // (长按选词是 range,走 showRange 分支,与此无关)
     final sel = widget.state.selection;
     _wantCollapsedBar = sel != null && sel.isCollapsed;
-    _ime.syncFromState(
+    _syncImeIfFocused(
       show: false,
       force: widget.state.docRevision != beforeRev,
     );
@@ -3646,13 +4327,14 @@ class _FluxdoEditorState extends State<FluxdoEditor>
   }
 
   void _onPanEnd(TapDragEndDetails details) {
+    if (_dragBase == null) return;
     _dragBase = null;
     _dragUnit = null;
     _dragGlobal = null;
     _magnifier?.hide();
     _stopAutoScroll();
     widget.state.commitDeferredIrReconcile();
-    _ime.syncFromState(show: false);
+    _syncImeIfFocused(show: false);
     if (mounted) setState(() {});
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _afterFrame();
@@ -3687,14 +4369,22 @@ class _FluxdoEditorState extends State<FluxdoEditor>
     // 链冒泡经过本编辑器 —— 拦截会把退格/方向键/回车吞掉,cell
     // 变成"只能覆盖不能编辑"。
     if (!node.hasPrimaryFocus) return KeyEventResult.ignored;
+    // 在宿主拦截器消费前先喂修饰键观察者，防止被拦截的修饰键失步。
+    observeModifierKeyEvent(event);
     // 宿主浮层(斜杠菜单/mention)激活时优先:上下/回车/Esc 归它
     if (widget.keyEventInterceptor?.call(event) ?? false) {
+      if (event is KeyDownEvent) {
+        _verticalGoalX = null;
+        _touchSelection = false;
+      }
       return KeyEventResult.handled;
     }
-    // 非上下键的任何按键动作都终结 goal column 记忆
+    // 非上下/翻页键的任何按键动作都终结 goal column 记忆
     if (event is KeyDownEvent &&
         event.logicalKey != LogicalKeyboardKey.arrowUp &&
-        event.logicalKey != LogicalKeyboardKey.arrowDown) {
+        event.logicalKey != LogicalKeyboardKey.arrowDown &&
+        event.logicalKey != LogicalKeyboardKey.pageUp &&
+        event.logicalKey != LogicalKeyboardKey.pageDown) {
       _verticalGoalX = null;
     }
     // 键盘操作后光标回 downstream(点击行末的 upstream 只对那次点击有效)
@@ -3702,14 +4392,37 @@ class _FluxdoEditorState extends State<FluxdoEditor>
       _caretAffinity = TextAffinity.downstream;
       _touchSelection = false; // 物理键盘操作 → 收触摸选区 UI
     }
+    // 撤销/重做快捷键前先落盘活跃内联子编辑，防止旧历史覆盖未提交草稿。
+    if ((event is KeyDownEvent || event is KeyRepeatEvent) &&
+        !widget.state.hasComposing &&
+        _hasActivePendingInlineEdit &&
+        (event.logicalKey == LogicalKeyboardKey.keyZ ||
+            event.logicalKey == LogicalKeyboardKey.keyY) &&
+        primaryModifierHeldForReversibleAction(event)) {
+      _commitPendingInlineEdits();
+    }
     return handleEditorKeyEvent(
       widget.state,
       event,
-      onEdited: () => _ime.syncFromState(show: false),
+      onEdited: () => _syncImeIfFocused(show: false),
       onMoveVertical: _moveCaretVertical,
+      onMoveByWord: _moveCaretByWord,
+      onMoveToLineBoundary: _moveCaretToLineBoundary,
+      onMoveToDocumentBoundary: _moveCaretToDocumentBoundary,
+      onMoveByPage: _moveCaretByPage,
+      onDeleteWord: _deleteWord,
+      onDeleteToLineBoundary: _deleteToLineBoundary,
+      onFormatCode: _formatCodeFromShortcut,
+      onInsertHorizontalRule:
+          widget.semanticMarkdownInserter != null ||
+                  widget.markdownImporter != null
+              ? _insertHorizontalRuleFromShortcut
+              : null,
+      onToggleEditorMode: widget.onToggleEditorMode,
       onClipboardCopy: _clipboardCopy,
       onClipboardCut: _clipboardCut,
       onClipboardPaste: _clipboardPaste,
+      onClipboardPastePlainText: _clipboardPastePlainText,
     );
   }
 
@@ -3922,6 +4635,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
               final idx = widget.state.indexOfBlock(ib.id);
               if (idx < 0) return;
               widget.state.placeCaretBesideObject(ib.id, after: !before);
+              _focusNode.requestFocus();
               _ime.syncFromState();
             },
             // grid 岛内容换官方 composer 内聚交互视图:模式切换/移除
@@ -4106,13 +4820,13 @@ class _FluxdoEditorState extends State<FluxdoEditor>
       var i = from;
       while (i < to) {
         final b = state.blocks[i];
-        final frames = b is TextBlock ? b.containers : const <ContainerFrame>[];
+        final frames = b.containers;
         if (frames.length > level) {
           final frame = frames[level];
           final runStart = i;
           while (i < to) {
             final c = state.blocks[i];
-            final cf = c is TextBlock ? c.containers : const <ContainerFrame>[];
+            final cf = c.containers;
             if (cf.length > level && cf[level] == frame) {
               i++;
             } else {
@@ -4258,12 +4972,13 @@ class _FluxdoEditorState extends State<FluxdoEditor>
                     ..onDragUpdate = _onPanUpdate
                     ..onDragEnd = _onPanEnd,
                 ),
-            RegionTapAndHorizontalDragGestureRecognizer:
+            _EditorTapAndHorizontalDragGestureRecognizer:
                 GestureRecognizerFactoryWithHandlers<
-                  RegionTapAndHorizontalDragGestureRecognizer
+                  _EditorTapAndHorizontalDragGestureRecognizer
                 >(
-                  () => RegionTapAndHorizontalDragGestureRecognizer(
+                  () => _EditorTapAndHorizontalDragGestureRecognizer(
                     debugOwner: this,
+                    isPrimaryFocused: () => _focusNode.hasPrimaryFocus,
                     supportedDevices: {
                       PointerDeviceKind.touch,
                       PointerDeviceKind.stylus,
@@ -4279,8 +4994,11 @@ class _FluxdoEditorState extends State<FluxdoEditor>
                   (r) => r
                     ..gestureSettings = gestureSettings
                     ..dragStartBehavior = DragStartBehavior.down
+                    ..isPrimaryFocused = (() => _focusNode.hasPrimaryFocus)
                     ..eagerVictoryOnDrag =
-                        defaultTargetPlatform != TargetPlatform.iOS
+                        defaultTargetPlatform != TargetPlatform.iOS &&
+                        (defaultTargetPlatform != TargetPlatform.android ||
+                            _focusNode.hasPrimaryFocus)
                     ..onTapTrackStart = _onTapTrackStart
                     ..onTapTrackReset = _onTapTrackReset
                     ..onTapDown = _onTapDown
@@ -4320,7 +5038,9 @@ class _FluxdoEditorState extends State<FluxdoEditor>
                     debugOwner: this,
                     onGesture: _onThreeFingerGesture,
                   ),
-                  (r) => r.onGesture = _onThreeFingerGesture,
+                  (r) => r
+                    ..gestureSettings = gestureSettings
+                    ..onGesture = _onThreeFingerGesture,
                 ),
           },
           child: SelectionScope(
@@ -4361,5 +5081,33 @@ class _FluxdoEditorState extends State<FluxdoEditor>
       onTapOutside: _onEditingTapOutside,
       child: content,
     );
+  }
+}
+
+/// 编辑器专用的点击/横拖识别器：Android 未聚焦且单指触摸横滑时将
+/// [eagerVictoryOnDrag] 置为 `false`，让路外层侧滑返回与分页识别器；
+/// 已聚焦触摸与触控笔拖动保持立即接管。
+class _EditorTapAndHorizontalDragGestureRecognizer
+    extends RegionTapAndHorizontalDragGestureRecognizer {
+  _EditorTapAndHorizontalDragGestureRecognizer({
+    required this.isPrimaryFocused,
+    super.canStartAt,
+    super.debugOwner,
+    super.supportedDevices,
+  });
+
+  bool Function() isPrimaryFocused;
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      final isTouch =
+          event.kind == PointerDeviceKind.touch ||
+          event.kind == PointerDeviceKind.unknown;
+      eagerVictoryOnDrag = !isTouch || isPrimaryFocused();
+    } else {
+      eagerVictoryOnDrag = defaultTargetPlatform != TargetPlatform.iOS;
+    }
+    super.addAllowedPointer(event);
   }
 }

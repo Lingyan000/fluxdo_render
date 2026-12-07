@@ -13,14 +13,20 @@
 /// 等富格式以源码显示,cook 后还原 —— 不丢格式)。
 library;
 
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
-import 'package:material_ui/material_ui.dart';
-import 'package:flutter/rendering.dart' show RendererBinding;
+import 'dart:async' show unawaited;
 
-import '../../node/node.dart';
-import 'editor_table_actions.dart';
-import '../model/markdown_serializer.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/rendering.dart' show RendererBinding;
+import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
+import 'package:flutter/services.dart'
+    show HardwareKeyboard, KeyDownEvent, KeyRepeatEvent, LogicalKeyboardKey;
+import 'package:material_ui/material_ui.dart';
+
 import '../../config/render_shapes.dart';
+import '../../node/node.dart';
+import '../model/markdown_serializer.dart';
+import 'editor_pending_edit_target.dart';
+import 'editor_table_actions.dart';
 
 /// 编辑器自管交互区的命中标记(MetaData.metaData):FluxdoEditor 的
 /// tap/pan 手势命中带此标记的子树时完全让路 —— 区域内的焦点/光标/
@@ -65,6 +71,7 @@ class EditorTableGrid extends StatefulWidget {
     this.tableId,
     this.structureControlsBuilder,
     this.onStructureMenuRequested,
+    this.onExitTable,
   });
 
   final TableNode node;
@@ -96,21 +103,94 @@ class EditorTableGrid extends StatefulWidget {
   final ValueChanged<EditorTableContext?>? onEditingContextChanged;
   final Future<bool> Function(String markdown)? commitEditing;
 
+  /// 首行首列按 Shift+Tab 退出表格时触发（对齐 Discourse，不强留原格）。
+  final VoidCallback? onExitTable;
+
   @override
   State<EditorTableGrid> createState() => _EditorTableGridState();
 }
 
 class _EditorTableGridState extends State<EditorTableGrid>
-    with WidgetsBindingObserver
+    with WidgetsBindingObserver, EditorPendingEditTarget
     implements TextSelectionGestureDetectorBuilderDelegate {
   late List<List<String>> _cells;
   late bool _hasHeader;
   late List<TextAlign?> _alignments;
+  bool _deactivated = false;
 
   /// 正在编辑的 cell(row, col);null = 无。
   (int, int)? _editing;
   final Set<String> _pendingEchoes = {};
   VoidCallback? _pendingStructure;
+
+  @override
+  bool get isEditingPendingInline => _editing != null;
+
+  @override
+  bool commitPendingInlineEdit() => _commitCell();
+
+  @override
+  Future<bool> commitPendingInlineEditAsync() async {
+    final e = _editing;
+    if (e == null) return false;
+    final commit = widget.commitEditing;
+    if (commit == null) return commitPendingInlineEdit();
+    final (r, c) = e;
+    final next = _cellController.text;
+    _editing = null;
+    widget.onEditingRectChanged?.call(null);
+    if (!_structureBusy) _publishContext(clear: true);
+    if (r >= _rows || c >= _cols || _cells[r][c] == next) {
+      _safeSetState(() {});
+      return false;
+    }
+    _cells[r][c] = next;
+    final markdown = tableGridToMarkdown(
+      _cells,
+      hasHeader: _hasHeader,
+      alignments: _alignments,
+    );
+    _pendingEchoes.add(markdown);
+    _safeSetState(() {});
+    bool accepted;
+    try {
+      accepted = await commit(markdown);
+    } catch (_) {
+      accepted = false;
+    }
+    if (!accepted) {
+      _pendingEchoes.remove(markdown);
+      _pendingStructure = null;
+      if (mounted && !_deactivated) {
+        _syncFromNode();
+        _safeSetState(() {});
+      }
+      return false;
+    }
+    return true;
+  }
+
+  /// 宿主提交/结构更新失败时复位挂起队列，防止 `_pendingEchoes`/`_pendingStructure` 死锁。
+  void resetPendingEdits() {
+    _pendingEchoes.clear();
+    _pendingStructure = null;
+    _syncFromNode();
+    _safeSetState(() {});
+  }
+
+  void _safeSetState(VoidCallback fn) {
+    fn();
+    if (!mounted || _deactivated) return;
+    final phase = SchedulerBinding.instance.schedulerPhase;
+    if (phase != SchedulerPhase.persistentCallbacks &&
+        phase != SchedulerPhase.midFrameMicrotasks) {
+      setState(() {});
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_deactivated) setState(() {});
+    });
+  }
   final TextEditingController _cellController = TextEditingController();
   final FocusNode _cellFocus = FocusNode();
 
@@ -170,7 +250,20 @@ class _EditorTableGridState extends State<EditorTableGrid>
     _cellController.addListener(_editingChanged);
   }
 
+  @override
+  void activate() {
+    super.activate();
+    _deactivated = false;
+  }
+
+  @override
+  void deactivate() {
+    _deactivated = true;
+    super.deactivate();
+  }
+
   void _onCellFocusChanged() {
+    if (_deactivated) return;
     if (_cellFocus.hasFocus) {
       _scheduleEditingRectReport();
     } else {
@@ -240,8 +333,11 @@ class _EditorTableGridState extends State<EditorTableGrid>
   void _syncFromNode() {
     final n = widget.node;
     _hasHeader = n.hasHeader;
+    final colCount = n.columnCount > 0
+        ? n.columnCount
+        : (n.rows.isNotEmpty ? n.rows.first.length : 1);
     _alignments = List.generate(
-      n.columnCount,
+      colCount,
       (c) => n.rows.isNotEmpty && c < n.rows.first.length
           ? n.rows.first[c].alignment
           : null,
@@ -249,14 +345,12 @@ class _EditorTableGridState extends State<EditorTableGrid>
     _cells = [
       for (final row in n.rows)
         [
-          for (var c = 0; c < n.columnCount; c++)
+          for (var c = 0; c < colCount; c++)
             c < row.length ? tableCellToMarkdown(row[c]) : '',
         ],
     ];
     if (_cells.isEmpty) {
-      _cells = [
-        [''],
-      ];
+      _cells = [List.filled(colCount, '')];
     }
   }
 
@@ -286,9 +380,10 @@ class _EditorTableGridState extends State<EditorTableGrid>
 
   @override
   void dispose() {
+    // 严禁在 dispose 内同步调 widget.onChanged 或 setState()（修补 #9a）；
+    // 主动落盘由宿主在卸载前经 EditorPendingEditTarget 统一触发。
     widget.onEditingContextChanged?.call(null);
     widget.onEditingRectChanged?.call(null);
-    if (!_structureBusy) _publishContext(clear: true);
     WidgetsBinding.instance.removeObserver(this);
     _cellFocus.removeListener(_onCellFocusChanged);
     _cellController.removeListener(_editingChanged);
@@ -307,6 +402,30 @@ class _EditorTableGridState extends State<EditorTableGrid>
       alignments: _alignments,
     );
     _pendingEchoes.add(markdown);
+    final commit = widget.commitEditing;
+    if (commit != null) {
+      unawaited(
+        commit(markdown).then(
+          (accepted) {
+            if (!accepted && mounted) {
+              _pendingEchoes.remove(markdown);
+              _pendingStructure = null;
+              _syncFromNode();
+              _safeSetState(() {});
+            }
+          },
+          onError: (_) {
+            if (mounted) {
+              _pendingEchoes.remove(markdown);
+              _pendingStructure = null;
+              _syncFromNode();
+              _safeSetState(() {});
+            }
+          },
+        ),
+      );
+      return;
+    }
     widget.onChanged(markdown);
   }
 
@@ -315,7 +434,9 @@ class _EditorTableGridState extends State<EditorTableGrid>
   // -----------------------------------------------------------------
 
   void _startEdit(int r, int c) {
+    if (r < 0 || r >= _rows || c < 0 || c >= _cols) return;
     _commitCell();
+    if (r >= _rows || c >= _cols) return;
     setState(() {
       _editing = (r, c);
       _cellController.text = _cells[r][c];
@@ -328,7 +449,7 @@ class _EditorTableGridState extends State<EditorTableGrid>
           : TextSelection.collapsed(offset: _cells[r][c].length);
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _editing != (r, c)) return;
+      if (!mounted || _deactivated || _editing != (r, c)) return;
       _cellFocus.requestFocus();
       // 补挂 IME 连接:requestKeyboard 已持焦点时直接 attach+show(无需
       // 键盘令牌),未持焦点时走 requestFocus 正常聚焦路径。
@@ -338,9 +459,9 @@ class _EditorTableGridState extends State<EditorTableGrid>
     });
   }
 
-  void _commitCell() {
+  bool _commitCell() {
     final e = _editing;
-    if (e == null) return;
+    if (e == null) return false;
     final (r, c) = e;
     final next = _cellController.text;
     _editing = null;
@@ -349,9 +470,180 @@ class _EditorTableGridState extends State<EditorTableGrid>
     if (r < _rows && c < _cols && _cells[r][c] != next) {
       _cells[r][c] = next;
       _emit();
-    } else if (mounted) {
-      setState(() {});
+      _safeSetState(() {});
+      return true;
     }
+    _safeSetState(() {});
+    return false;
+  }
+
+  void _cancelCellEdit() {
+    if (_editing == null) return;
+    _editing = null;
+    _cellFocus.unfocus();
+    widget.onEditingRectChanged?.call(null);
+    if (!_structureBusy) _publishContext(clear: true);
+    _safeSetState(() {});
+  }
+
+  bool get _hasActiveCellComposing {
+    final composing = _cellController.value.composing;
+    return composing.isValid && !composing.isCollapsed;
+  }
+
+  void _insertCellBr() {
+    final value = _cellController.value;
+    final sel = value.selection;
+    if (!sel.isValid) return;
+    const br = '<br>';
+    final nextText = value.text.replaceRange(sel.start, sel.end, br);
+    _cellController.value = TextEditingValue(
+      text: nextText,
+      selection: TextSelection.collapsed(offset: sel.start + br.length),
+    );
+  }
+
+  Future<void> _appendRowAndEditFirstCell() async {
+    final editing = _editing;
+    if (editing == null || _structureBusy) return;
+    final (r, c) = editing;
+    final targetRow = _rows;
+    final text = _cellController.text;
+
+    if (widget.onNodeChanged != null) {
+      _structureBusy = true;
+      var shouldFocusNewRow = false;
+      try {
+        if (_cells[r][c] != text) {
+          if (widget.commitEditing != null) {
+            final cells = [for (final row in _cells) List<String>.of(row)];
+            cells[r][c] = text;
+            final markdown = tableGridToMarkdown(
+              cells,
+              hasHeader: _hasHeader,
+              alignments: _alignments,
+            );
+            _pendingEchoes.add(markdown);
+            bool accepted;
+            try {
+              accepted = await widget.commitEditing!(markdown);
+            } catch (_) {
+              accepted = false;
+            }
+            if (!mounted) return;
+            if (!accepted) {
+              _pendingEchoes.remove(markdown);
+              _pendingStructure = null;
+              return;
+            }
+            _awaitingCommitEcho = true;
+            await WidgetsBinding.instance.endOfFrame;
+            _awaitingCommitEcho = false;
+            if (!mounted) return;
+            _syncFromNode();
+          } else {
+            _commitCell();
+            if (_pendingEchoes.isNotEmpty) {
+              _pendingStructure = () {
+                _insertRow(_rows);
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted && targetRow < _rows && _cols > 0) {
+                    _startEdit(targetRow, 0);
+                  }
+                });
+              };
+              return;
+            }
+          }
+        }
+        _editing = null;
+        _insertRow(_rows);
+        await WidgetsBinding.instance.endOfFrame;
+        shouldFocusNewRow = mounted && targetRow < _rows && _cols > 0;
+      } finally {
+        _awaitingCommitEcho = false;
+        _structureBusy = false;
+      }
+      if (shouldFocusNewRow) {
+        _startEdit(targetRow, 0);
+      } else if (mounted) {
+        _publishContext();
+      }
+      return;
+    }
+
+    _commitCell();
+    _insertRow(_rows);
+    if (mounted && targetRow < _rows && _cols > 0) {
+      _startEdit(targetRow, 0);
+    }
+  }
+
+  KeyEventResult _handleCellKeyEvent(FocusNode node, KeyEvent event) {
+    final e = _editing;
+    final isKeyDown = event is KeyDownEvent;
+    final isKeyRepeat = event is KeyRepeatEvent;
+    if (e == null || (!isKeyDown && !isKeyRepeat)) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    if (_hasActiveCellComposing) {
+      // IME 组词期不触发单元格快捷键；同时吞掉 Tab（含长按重复）防止 Flutter
+      // FocusTraversal 切走焦点导致失焦提前提交并打断输入法。
+      return key == LogicalKeyboardKey.tab
+          ? KeyEventResult.handled
+          : KeyEventResult.ignored;
+    }
+    final kb = HardwareKeyboard.instance;
+    final hasOtherModifier =
+        kb.isControlPressed || kb.isMetaPressed || kb.isAltPressed;
+
+    if (isKeyDown && key == LogicalKeyboardKey.escape) {
+      _cancelCellEdit();
+      return KeyEventResult.handled;
+    }
+
+    if (hasOtherModifier) return KeyEventResult.ignored;
+
+    if (isKeyDown &&
+        (key == LogicalKeyboardKey.enter ||
+            key == LogicalKeyboardKey.numpadEnter)) {
+      if (kb.isShiftPressed) {
+        _insertCellBr();
+      } else {
+        _commitCell();
+        _cellFocus.unfocus();
+      }
+      return KeyEventResult.handled;
+    }
+
+    if (key == LogicalKeyboardKey.tab) {
+      final (r, c) = e;
+      if (kb.isShiftPressed) {
+        if (c > 0) {
+          _startEdit(r, c - 1);
+        } else if (r > 0) {
+          _startEdit(r - 1, _cols - 1);
+        } else {
+          // 首行首列按 Shift+Tab 退出表格，不强留原格（对齐 Discourse）。
+          _commitCell();
+          _cellFocus.unfocus();
+          widget.onExitTable?.call();
+        }
+      } else {
+        if (c + 1 < _cols) {
+          _startEdit(r, c + 1);
+        } else if (r + 1 < _rows) {
+          _startEdit(r + 1, 0);
+        } else {
+          // 末行末列按 Tab 自动新增一行并跳入新行首列。
+          unawaited(_appendRowAndEditFirstCell());
+        }
+      }
+      return KeyEventResult.handled;
+    }
+
+    return KeyEventResult.ignored;
   }
 
   int _revision = 0;
@@ -415,6 +707,7 @@ class _EditorTableGridState extends State<EditorTableGrid>
         (i) => value(i, c),
       ).any((v) => v.trim().isNotEmpty),
       busy: _structureBusy,
+      columnAlignment: c < _alignments.length ? _alignments[c] : null,
       execute: (action) => _executeAction(action, cell, revision),
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -448,6 +741,7 @@ class _EditorTableGridState extends State<EditorTableGrid>
     _operationCell = cell;
     _publishContext();
     final text = _cellController.text;
+    String? pendingMarkdown;
     try {
       if (_cells[r][c] != text) {
         final cells = [for (final row in _cells) List<String>.of(row)];
@@ -457,13 +751,16 @@ class _EditorTableGridState extends State<EditorTableGrid>
           hasHeader: _hasHeader,
           alignments: _alignments,
         );
+        pendingMarkdown = markdown;
         _pendingEchoes.add(markdown);
         final accepted = await widget.commitEditing!(markdown);
         if (!mounted) return EditorTableActionResult.stale;
         if (!accepted) {
           _pendingEchoes.remove(markdown);
+          _pendingStructure = null;
           return EditorTableActionResult.failed;
         }
+        pendingMarkdown = null;
         _awaitingCommitEcho = true;
         await WidgetsBinding.instance.endOfFrame;
         _awaitingCommitEcho = false;
@@ -480,6 +777,9 @@ class _EditorTableGridState extends State<EditorTableGrid>
         EditorTableAction.columnAfter => (r, c + 1),
         EditorTableAction.deleteRow => (r.clamp(0, _rows - 2), c),
         EditorTableAction.deleteColumn => (r, c.clamp(0, _cols - 2)),
+        EditorTableAction.alignLeft ||
+        EditorTableAction.alignCenter ||
+        EditorTableAction.alignRight => (r, c),
       };
       switch (action) {
         case EditorTableAction.rowBefore:
@@ -494,12 +794,22 @@ class _EditorTableGridState extends State<EditorTableGrid>
           _removeRow(r);
         case EditorTableAction.deleteColumn:
           _removeCol(c);
+        case EditorTableAction.alignLeft:
+          _setColumnAlignment(c, TextAlign.left);
+        case EditorTableAction.alignCenter:
+          _setColumnAlignment(c, TextAlign.center);
+        case EditorTableAction.alignRight:
+          _setColumnAlignment(c, TextAlign.right);
       }
       await WidgetsBinding.instance.endOfFrame;
       if (!mounted) return EditorTableActionResult.stale;
       _startEdit(target.$1, target.$2);
       return EditorTableActionResult.success;
     } catch (_) {
+      if (pendingMarkdown != null) {
+        _pendingEchoes.remove(pendingMarkdown);
+      }
+      _pendingStructure = null;
       return EditorTableActionResult.failed;
     } finally {
       _awaitingCommitEcho = false;
@@ -516,6 +826,43 @@ class _EditorTableGridState extends State<EditorTableGrid>
   // 行列结构操作
   // -----------------------------------------------------------------
 
+  bool _hasTableHeader(TableNode node, List<List<TableCellData>> rows) =>
+      node.hasHeader ||
+      (rows.isNotEmpty &&
+          rows.first.isNotEmpty &&
+          rows.first.every((c) => c.isHeader));
+
+  int _effectiveColumnCount(List<List<TableCellData>> rows) {
+    final fromRows = rows.fold<int>(
+      0,
+      (n, r) => r.length > n ? r.length : n,
+    );
+    if (fromRows > 0) return fromRows;
+    if (widget.node.columnCount > 0) return widget.node.columnCount;
+    return _cols > 0 ? _cols : 1;
+  }
+
+  TextAlign? _alignmentForCol(List<List<TableCellData>> rows, int col) {
+    for (final row in rows) {
+      if (col < row.length && row[col].alignment != null) {
+        return row[col].alignment;
+      }
+    }
+    return col < _alignments.length ? _alignments[col] : null;
+  }
+
+  TableCellData _copyCellWith(
+    TableCellData cell, {
+    bool? isHeader,
+    TextAlign? alignment,
+    bool updateAlignment = false,
+  }) => TableCellData(
+    sourceId: cell.sourceId,
+    isHeader: isHeader ?? cell.isHeader,
+    alignment: updateAlignment ? alignment : cell.alignment,
+    children: cell.children,
+  );
+
   void _changeStructure(
     void Function(List<List<TableCellData>>, List<String?>) change,
   ) {
@@ -526,22 +873,36 @@ class _EditorTableGridState extends State<EditorTableGrid>
       (r) => r < node.rowSourceIds.length ? node.rowSourceIds[r] : null,
     );
     change(rows, ids);
-    widget.onNodeChanged!(
-      TableNode(
-        id: node.id,
-        rows: rows,
-        rowSourceIds: ids,
-        columnCount: rows.fold<int>(0, (n, r) => r.length > n ? r.length : n),
-        hasHeader: rows.isNotEmpty && rows.first.every((c) => c.isHeader),
-        textAlign: node.textAlign,
-      ),
+    final nextNode = TableNode(
+      id: node.id,
+      rows: rows,
+      rowSourceIds: ids,
+      columnCount: rows.fold<int>(0, (n, r) => r.length > n ? r.length : n),
+      hasHeader:
+          rows.isNotEmpty &&
+          rows.first.isNotEmpty &&
+          rows.first.every((c) => c.isHeader),
+      textAlign: node.textAlign,
     );
+    try {
+      widget.onNodeChanged!(nextNode);
+    } catch (_) {
+      _pendingEchoes.clear();
+      _pendingStructure = null;
+      _syncFromNode();
+      _safeSetState(() {});
+      rethrow;
+    }
   }
 
-  TableCellData _emptyCell({bool header = false}) => TableCellData(
-    isHeader: header,
-    children: [ParagraphNode(id: '${widget.node.id}-new', inlines: const [])],
-  );
+  TableCellData _emptyCell({bool header = false, TextAlign? alignment}) =>
+      TableCellData(
+        isHeader: header,
+        alignment: alignment,
+        children: [
+          ParagraphNode(id: '${widget.node.id}-new', inlines: const []),
+        ],
+      );
 
   void _insertRow(int at) {
     _commitCell();
@@ -552,17 +913,54 @@ class _EditorTableGridState extends State<EditorTableGrid>
     }
     if (widget.onNodeChanged != null) {
       _changeStructure((rows, ids) {
+        final hadHeader = _hasTableHeader(widget.node, rows);
+        final colCount = _effectiveColumnCount(rows);
+        if (rows.isEmpty) {
+          rows.add(
+            List.generate(
+              colCount,
+              (c) => _emptyCell(
+                header: hadHeader,
+                alignment: _alignmentForCol(rows, c),
+              ),
+            ),
+          );
+          ids.add(null);
+          return;
+        }
         final i = at.clamp(0, rows.length);
-        rows.insert(
-          i,
-          List.generate(widget.node.columnCount, (_) => _emptyCell()),
-        );
+        final colAlignments = [
+          for (var c = 0; c < colCount; c++) _alignmentForCol(rows, c),
+        ];
+        if (hadHeader && i == 0) {
+          // 有表头表格在表头上方插行：新首行接任表头，原表头降级为普通数据行，
+          // 完整保留原行/单元格 sourceId 与列对齐。
+          rows[0] = [
+            for (final cell in rows[0]) _copyCellWith(cell, isHeader: false),
+          ];
+          rows.insert(
+            0,
+            List.generate(
+              colCount,
+              (c) => _emptyCell(header: true, alignment: colAlignments[c]),
+            ),
+          );
+        } else {
+          rows.insert(
+            i,
+            List.generate(
+              colCount,
+              (c) => _emptyCell(header: false, alignment: colAlignments[c]),
+            ),
+          );
+        }
         ids.insert(i, null);
       });
       return;
     }
-    _cells.insert(at.clamp(0, _rows), List.filled(_cols, ''));
+    _cells.insert(at.clamp(0, _rows), List.filled(_cols > 0 ? _cols : 1, ''));
     _emit();
+    _safeSetState(() {});
   }
 
   void _insertCol(int at) {
@@ -574,6 +972,15 @@ class _EditorTableGridState extends State<EditorTableGrid>
     }
     if (widget.onNodeChanged != null) {
       _changeStructure((rows, ids) {
+        if (rows.isEmpty) {
+          final hadHeader = widget.node.hasHeader;
+          rows.add([
+            _emptyCell(header: hadHeader),
+            _emptyCell(header: hadHeader),
+          ]);
+          ids.add(null);
+          return;
+        }
         for (final row in rows) {
           row.insert(
             at.clamp(0, row.length),
@@ -589,10 +996,11 @@ class _EditorTableGridState extends State<EditorTableGrid>
       row.insert(i, '');
     }
     _emit();
+    _safeSetState(() {});
   }
 
   void _removeRow(int r) {
-    if (_rows <= 1) return;
+    if (_rows <= 1 || r < 0 || r >= _rows) return;
     _commitCell();
     // 等待行内 Markdown 回写完成，不能让旧尺寸异步回声覆盖结构操作。
     if (widget.onNodeChanged != null && _pendingEchoes.isNotEmpty) {
@@ -601,17 +1009,27 @@ class _EditorTableGridState extends State<EditorTableGrid>
     }
     if (widget.onNodeChanged != null) {
       _changeStructure((rows, ids) {
+        if (rows.length <= 1 || r < 0 || r >= rows.length) return;
+        final hadHeader = _hasTableHeader(widget.node, rows);
         rows.removeAt(r);
         ids.removeAt(r);
+        // 有表头表格删去表头行后，下一行自动晋升为新表头（保留 sourceId/对齐），
+        // 避免 hasHeader 退化为 false 导致二次编辑凭空补空头行撞拒编。
+        if (hadHeader && r == 0 && rows.isNotEmpty) {
+          rows[0] = [
+            for (final cell in rows[0]) _copyCellWith(cell, isHeader: true),
+          ];
+        }
       });
       return;
     }
     _cells.removeAt(r);
     _emit();
+    _safeSetState(() {});
   }
 
   void _removeCol(int c) {
-    if (_cols <= 1) return;
+    if (_cols <= 1 || c < 0 || c >= _cols) return;
     _commitCell();
     // 等待行内 Markdown 回写完成，不能让旧尺寸异步回声覆盖结构操作。
     if (widget.onNodeChanged != null && _pendingEchoes.isNotEmpty) {
@@ -620,66 +1038,137 @@ class _EditorTableGridState extends State<EditorTableGrid>
     }
     if (widget.onNodeChanged != null) {
       _changeStructure((rows, ids) {
+        if (rows.isEmpty) return;
         for (final row in rows) {
-          if (c < row.length) row.removeAt(c);
+          if (row.length > 1 && c >= 0 && c < row.length) {
+            row.removeAt(c);
+          }
         }
       });
       return;
     }
-    _alignments.removeAt(c);
+    if (c < _alignments.length) _alignments.removeAt(c);
     for (final row in _cells) {
-      row.removeAt(c);
+      if (c < row.length) row.removeAt(c);
     }
     _emit();
+    _safeSetState(() {});
+  }
+
+  void _setColumnAlignment(int c, TextAlign target) {
+    if (c < 0 || c >= _cols) return;
+    _commitCell();
+    if (widget.onNodeChanged != null && _pendingEchoes.isNotEmpty) {
+      _pendingStructure = () => _setColumnAlignment(c, target);
+      return;
+    }
+    if (widget.onNodeChanged != null) {
+      _changeStructure((rows, ids) {
+        if (rows.isEmpty) return;
+        final current = _alignmentForCol(rows, c);
+        final nextAlign = current == target ? null : target;
+        for (var r = 0; r < rows.length; r++) {
+          if (c < rows[r].length) {
+            rows[r][c] = _copyCellWith(
+              rows[r][c],
+              alignment: nextAlign,
+              updateAlignment: true,
+            );
+          }
+        }
+      });
+      return;
+    }
+    while (_alignments.length <= c) {
+      _alignments.add(null);
+    }
+    _alignments[c] = _alignments[c] == target ? null : target;
+    _emit();
+    _safeSetState(() {});
   }
 
   /// 行柄菜单。
   Future<void> _showRowMenu(int r, Offset globalPos) async {
+    if (r < 0 || r >= _rows) return;
     final action = await _showHandleMenu(globalPos, [
-      (Icons.arrow_upward_rounded, '上方插入行', 'above'),
-      (Icons.arrow_downward_rounded, '下方插入行', 'below'),
-      if (_rows > 1) (Icons.delete_outline_rounded, '删除此行', 'delete'),
+      (Icons.arrow_upward_rounded, '上方插入行', 'above', false),
+      (Icons.arrow_downward_rounded, '下方插入行', 'below', false),
+      if (_rows > 1) (Icons.delete_outline_rounded, '删除此行', 'delete', false),
     ]);
+    if (!mounted || action == null || r < 0 || r >= _rows) return;
     switch (action) {
       case 'above':
         _insertRow(r);
       case 'below':
         _insertRow(r + 1);
       case 'delete':
-        _removeRow(r);
+        if (_rows > 1) _removeRow(r);
     }
   }
 
-  /// 列柄菜单。
+  /// 列柄菜单（含左对齐 / 居中 / 右对齐切换，对齐 Discourse）。
   Future<void> _showColMenu(int c, Offset globalPos) async {
+    if (c < 0 || c >= _cols) return;
+    final currentAlign = c < _alignments.length ? _alignments[c] : null;
     final action = await _showHandleMenu(globalPos, [
-      (Icons.arrow_back_rounded, '左侧插入列', 'left'),
-      (Icons.arrow_forward_rounded, '右侧插入列', 'right'),
-      if (_cols > 1) (Icons.delete_outline_rounded, '删除此列', 'delete'),
+      (Icons.arrow_back_rounded, '左侧插入列', 'left', false),
+      (Icons.arrow_forward_rounded, '右侧插入列', 'right', false),
+      if (_cols > 1) (Icons.delete_outline_rounded, '删除此列', 'delete', false),
+      null,
+      (
+        Icons.format_align_left_rounded,
+        '左对齐',
+        'align_left',
+        currentAlign == TextAlign.left,
+      ),
+      (
+        Icons.format_align_center_rounded,
+        '居中',
+        'align_center',
+        currentAlign == TextAlign.center,
+      ),
+      (
+        Icons.format_align_right_rounded,
+        '右对齐',
+        'align_right',
+        currentAlign == TextAlign.right,
+      ),
     ]);
+    if (!mounted || action == null || c < 0 || c >= _cols) return;
     switch (action) {
       case 'left':
         _insertCol(c);
       case 'right':
         _insertCol(c + 1);
       case 'delete':
-        _removeCol(c);
+        if (_cols > 1) _removeCol(c);
+      case 'align_left':
+        _setColumnAlignment(c, TextAlign.left);
+      case 'align_center':
+        _setColumnAlignment(c, TextAlign.center);
+      case 'align_right':
+        _setColumnAlignment(c, TextAlign.right);
     }
   }
 
   Future<String?> _showHandleMenu(
     Offset globalPos,
-    List<(IconData, String, String)> items,
+    List<(IconData, String, String, bool)?> items,
   ) {
+    final overlayBox =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (overlayBox == null || !overlayBox.hasSize) {
+      return Future.value(null);
+    }
+    final localPos = overlayBox.globalToLocal(globalPos);
+    final position = RelativeRect.fromRect(
+      Rect.fromLTWH(localPos.dx, localPos.dy, 1, 1),
+      Offset.zero & overlayBox.size,
+    );
     final scheme = Theme.of(context).colorScheme;
     return showMenu<String>(
       context: context,
-      position: RelativeRect.fromLTRB(
-        globalPos.dx,
-        globalPos.dy,
-        globalPos.dx + 1,
-        globalPos.dy + 1,
-      ),
+      position: position,
       // 编辑器浮层统一规格:圆角 12 + 细边框 + 浮层底(composer 的
       // 斜杠/插入菜单同款)
       shape: RoundedSuperellipseBorder(
@@ -688,18 +1177,36 @@ class _EditorTableGridState extends State<EditorTableGrid>
       ),
       color: scheme.surfaceContainerLow,
       items: [
-        for (final (icon, label, value) in items)
-          PopupMenuItem<String>(
-            value: value,
-            height: 38,
-            child: Row(
-              children: [
-                Icon(icon, size: 15, color: scheme.onSurfaceVariant),
-                const SizedBox(width: 10),
-                Text(label, style: const TextStyle(fontSize: 13)),
-              ],
+        for (final entry in items)
+          if (entry == null)
+            const PopupMenuDivider(height: 8)
+          else
+            PopupMenuItem<String>(
+              value: entry.$3,
+              height: 38,
+              child: Row(
+                children: [
+                  Icon(
+                    entry.$1,
+                    size: 15,
+                    color: entry.$4 ? scheme.primary : scheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      entry.$2,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: entry.$4 ? scheme.primary : null,
+                        fontWeight: entry.$4 ? FontWeight.w600 : null,
+                      ),
+                    ),
+                  ),
+                  if (entry.$4)
+                    Icon(Icons.check_rounded, size: 15, color: scheme.primary),
+                ],
+              ),
             ),
-          ),
       ],
     );
   }
@@ -997,30 +1504,35 @@ class _EditorTableGridState extends State<EditorTableGrid>
           border: Border.all(color: scheme.primary, width: 1.5),
           color: scheme.primaryContainer.withValues(alpha: 0.15),
         ),
-        child: _cellGestureBuilder.buildGestureDetector(
-          behavior: HitTestBehavior.translucent,
-          child: EditableText(
-            key: _cellFieldKey,
-            controller: _cellController,
-            focusNode: _cellFocus,
-            // 关键:关掉 RenderEditable 自带的 tap/long-press 识别器,
-            // 手势全部让给外层 detector 的 TapAndHorizontalDrag ——
-            // 否则自识别器永远赢下 tap 竞技场,连续 tap 计数无法跨
-            // tap 累计,双击选词永远无法触发(TextField 同款做法)。
-            rendererIgnoresPointer: true,
-            style: style,
-            cursorHeight: 15,
-            cursorColor: scheme.primary,
-            backgroundCursorColor: scheme.primary.withValues(alpha: 0.3),
-            selectionColor: scheme.primary.withValues(alpha: 0.3),
-            textAlign: c < _alignments.length
-                ? _alignments[c] ?? TextAlign.start
-                : TextAlign.start,
-            mouseCursor: SystemMouseCursors.text,
-            selectionControls: materialTextSelectionControls,
-            keyboardType: TextInputType.text,
-            textInputAction: TextInputAction.done,
-            onSubmitted: (_) => _commitCell(),
+        child: Focus(
+          skipTraversal: true,
+          canRequestFocus: false,
+          onKeyEvent: _handleCellKeyEvent,
+          child: _cellGestureBuilder.buildGestureDetector(
+            behavior: HitTestBehavior.translucent,
+            child: EditableText(
+              key: _cellFieldKey,
+              controller: _cellController,
+              focusNode: _cellFocus,
+              // 关键:关掉 RenderEditable 自带的 tap/long-press 识别器,
+              // 手势全部让给外层 detector 的 TapAndHorizontalDrag ——
+              // 否则自识别器永远赢下 tap 竞技场,连续 tap 计数无法跨
+              // tap 累计,双击选词永远无法触发(TextField 同款做法)。
+              rendererIgnoresPointer: true,
+              style: style,
+              cursorHeight: 15,
+              cursorColor: scheme.primary,
+              backgroundCursorColor: scheme.primary.withValues(alpha: 0.3),
+              selectionColor: scheme.primary.withValues(alpha: 0.3),
+              textAlign: c < _alignments.length
+                  ? _alignments[c] ?? TextAlign.start
+                  : TextAlign.start,
+              mouseCursor: SystemMouseCursors.text,
+              selectionControls: materialTextSelectionControls,
+              keyboardType: TextInputType.text,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => _commitCell(),
+            ),
           ),
         ),
       );

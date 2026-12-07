@@ -14,6 +14,7 @@ import 'dart:math' as math;
 import 'dart:ui' show TextAlign;
 
 import 'island_inline_serializer.dart';
+export 'island_inline_serializer.dart' show escapeImageAlt;
 import 'poll_codec.dart';
 
 import '../../node/node.dart';
@@ -38,22 +39,14 @@ String _serializeLevel(List<EditorBlock> doc, int level) {
   while (i < doc.length) {
     final block = doc[i];
 
-    if (block is IslandBlock) {
-      chunks.add(serializeIslandNode(block.node));
-      i++;
-      continue;
-    }
-    block as TextBlock;
-
+    // 容器分组走基类 EditorBlock.containers，使引用/折叠内嵌孤岛（代码块/表格/图片网格等）
+    // 与相邻段落连续包裹在同一容器内，不再断裂出重复容器壳。
     if (block.containers.length > level) {
-      // 相同容器帧的连续 run → 递归内层后包容器语法
       final frame = block.containers[level];
       final run = <EditorBlock>[];
       while (i < doc.length) {
         final b = doc[i];
-        if (b is TextBlock &&
-            b.containers.length > level &&
-            b.containers[level] == frame) {
+        if (b.containers.length > level && b.containers[level] == frame) {
           run.add(b);
           i++;
         } else {
@@ -63,6 +56,13 @@ String _serializeLevel(List<EditorBlock> doc, int level) {
       chunks.add(_serializeFrame(frame, run, level));
       continue;
     }
+
+    if (block is IslandBlock) {
+      chunks.add(serializeIslandNode(block.node));
+      i++;
+      continue;
+    }
+    block as TextBlock;
 
     if (block.isListItem) {
       // 连续 listItem run 作为一个 chunk(项间单换行,序号连续计算)
@@ -955,27 +955,53 @@ String _serializeListNode(ListNode list, int depth) {
   return lines.join('\n');
 }
 
-/// 表格 cell → 单行 markdown 文本(公开:表格结构化编辑器的初值也用)。
-/// 多块 cell 拼空格;换行/管道符转义(markdown 表格 cell 单行约束)。
+final RegExp _tableUnescapedPipeRe = RegExp(r'(\\*)(\|)');
+final RegExp _tableNewlineRe = RegExp(r'\r?\n');
+
+/// 仅对偶数前导 `\` 后的未转义 `|` 单次转义为 `\|`，避免把已转义的 `\|`
+/// 或图片 alt 内的 `\|` 双重转义为 `\\|`。
+String _escapeTablePipes(String text) => text.replaceAllMapped(
+  _tableUnescapedPipeRe,
+  (m) {
+    final slashes = m[1]!;
+    return slashes.length.isEven ? '$slashes\\|' : '$slashes|';
+  },
+);
+
+String _formatTableCellForGrid(String raw) =>
+    _escapeTablePipes(raw.replaceAll(_tableNewlineRe, '<br>')).trim();
+
+/// 表格 cell → 单行 markdown 文本（公开：表格结构化编辑器的初值也用）。
+///
+/// 保留单元格 `<br>` 换行与行内元字符转义；不预转 `\|`，由
+/// [tableGridToMarkdown] / [_serializeTable] 统一对未转义 `|` 单次转义，
+/// 杜绝编辑往返时产生 `\\|` 双重转义。
 String tableCellToMarkdown(TableCellData cell) => cell.children
-    .map(serializeIslandNode)
+    .map(
+      (child) => switch (child) {
+        ParagraphNode(:final inlines) => serializeIslandInlines(
+          inlines,
+          escapeText: true,
+          preserveLineBreaksAsBr: true,
+        ),
+        _ => serializeIslandNode(child),
+      },
+    )
     .where((s) => s.isNotEmpty)
-    .join(' ')
-    .replaceAll('\n', ' ')
-    .replaceAll('|', r'\|');
+    .join('<br>')
+    .replaceAll(_tableNewlineRe, '<br>');
 
 /// 纯文本网格 → markdown 表格(表格结构化编辑器确认后重建 raw 用)。
-/// [cells] 行×列;[hasHeader] 首行作表头。cell 内管道转义。
+/// [cells] 行×列;[hasHeader] 首行作表头。cell 内未转义管道单次转义。
 String tableGridToMarkdown(List<List<String>> cells, {
   bool hasHeader = true,
   List<TextAlign?> alignments = const [],
 }) {
   if (cells.isEmpty) return '';
   final cols = cells.map((r) => r.length).reduce(math.max);
-  String esc(String s) =>
-      s.replaceAll('\n', ' ').replaceAll('|', r'\|').trim();
   String rowLine(List<String> row) => '| ${[
-        for (var c = 0; c < cols; c++) c < row.length ? esc(row[c]) : '',
+        for (var c = 0; c < cols; c++)
+          c < row.length ? _formatTableCellForGrid(row[c]) : '',
       ].join(' | ')} |';
 
   final divider = '| ${List.generate(cols, (c) => _tableSeparator(c < alignments.length ? alignments[c] : null)).join(' | ')} |';
@@ -1013,7 +1039,7 @@ String _serializeTable(
   String rowLine(List<TableCellData> row) {
     final cells = [
       for (var c = 0; c < columnCount; c++)
-        c < row.length ? tableCellToMarkdown(row[c]) : '',
+        c < row.length ? _formatTableCellForGrid(tableCellToMarkdown(row[c])) : '',
     ];
     return '| ${cells.join(' | ')} |';
   }

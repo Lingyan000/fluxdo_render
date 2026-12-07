@@ -83,6 +83,35 @@ enum MarkKind {
   monospaceStyle,
 }
 
+/// [MarkKind] 的属性推导扩展（穷尽 switch，新增枚举项时编译期强制声明）。
+extension MarkKindProperties on MarkKind {
+  /// 该样式是否依赖 [MarkSpan.attr] 承载语义值。
+  ///
+  /// 依赖 attr 的样式不参与无参数的 pending 样式集（[EditableTextContent.marksAt]
+  /// 与 [EditableTextContent.applyExactMarks]），避免产生 `attr == null` 的脏区间
+  /// 或覆盖/挖空既有属性区间。
+  bool get requiresAttr => switch (this) {
+        MarkKind.link ||
+        MarkKind.textColor ||
+        MarkKind.bgColor ||
+        MarkKind.size =>
+          true,
+        MarkKind.em ||
+        MarkKind.strong ||
+        MarkKind.inlineCode ||
+        MarkKind.underline ||
+        MarkKind.lineThrough ||
+        MarkKind.spoilerInline ||
+        MarkKind.smallStyle ||
+        MarkKind.bigStyle ||
+        MarkKind.markStyle ||
+        MarkKind.superscript ||
+        MarkKind.subscript ||
+        MarkKind.monospaceStyle =>
+          false,
+      };
+}
+
 /// [MarkKind] ↔ [InlineStyleKind] 双向映射(纯样式类,无 attr 的那六个)。
 InlineStyleKind? _styleKindFor(MarkKind kind) => switch (kind) {
       MarkKind.smallStyle => InlineStyleKind.small,
@@ -167,13 +196,7 @@ class EditableTextContent {
     List<MarkSpan> marks = const [],
     Map<int, InlineNode> atoms = const {},
     Set<int> softBreaks = const {},
-  })  : marks = List.unmodifiable(
-          marks.where((m) => !m.isEmpty).toList()
-            ..sort((a, b) {
-              final c = a.start.compareTo(b.start);
-              return c != 0 ? c : a.end.compareTo(b.end);
-            }),
-        ),
+  })  : marks = _normalizeMarks(marks, text),
         atoms = Map.unmodifiable(atoms),
         softBreaks = Set.unmodifiable(softBreaks),
         assert(softBreaks.every(
@@ -185,6 +208,57 @@ class EditableTextContent {
           ),
           'atoms 的每个 offset 必须指向文本中的 kAtomChar',
         );
+
+  /// 构造器不变量归一化：过滤空区间、按 `(start, end)` 排序，并将严格首尾相接
+  /// (`prev.end == m.start`) 且 `(kind, attr, isAutoLink)` 相同的非自动裸链 span
+  /// 合并为单段。
+  ///
+  /// 严格不合并重叠区间 (`prev.end > m.start`)，以免破坏嵌套标签计数等依赖；
+  /// 发生合并后重排以维持 `(start, end)` 升序不变量。
+  static List<MarkSpan> _normalizeMarks(List<MarkSpan> marks, String text) {
+    final sorted = [
+      for (final m in marks)
+        if (!m.isEmpty) m,
+    ];
+    if (sorted.length <= 1) return List.unmodifiable(sorted);
+    sorted.sort((a, b) {
+      final c = a.start.compareTo(b.start);
+      return c != 0 ? c : a.end.compareTo(b.end);
+    });
+    final out = <MarkSpan>[];
+    final lastIndexByKey = <(MarkKind, String?, bool?), int>{};
+    var merged = false;
+    for (final m in sorted) {
+      if (!_isAutoBareLinkSpan(text, m)) {
+        final key = (m.kind, m.attr, m.isAutoLink);
+        final prevIdx = lastIndexByKey[key];
+        if (prevIdx != null && out[prevIdx].end == m.start) {
+          out[prevIdx] = out[prevIdx].copyWith(end: m.end);
+          merged = true;
+          continue;
+        }
+        lastIndexByKey[key] = out.length;
+      }
+      out.add(m);
+    }
+    if (merged) {
+      out.sort((a, b) {
+        final c = a.start.compareTo(b.start);
+        return c != 0 ? c : a.end.compareTo(b.end);
+      });
+    }
+    return List.unmodifiable(out);
+  }
+
+  /// 该 span 是否为自动裸链（严禁与相邻同 href 自动裸链拼接合并）。
+  static bool _isAutoBareLinkSpan(String text, MarkSpan m) {
+    if (m.kind != MarkKind.link || m.isAutoLink == false) return false;
+    if (m.isAutoLink == true) return true;
+    if (m.attr == null || m.attr!.isEmpty) return false;
+    final s = m.start.clamp(0, text.length);
+    final e = m.end.clamp(s, text.length);
+    return isBareLinkText(text.substring(s, e), m.attr!);
+  }
 
   static final EditableTextContent empty = EditableTextContent(text: '');
 
@@ -203,10 +277,16 @@ class EditableTextContent {
 
   int get length => text.length;
 
-  /// 剥除文本里的裸 FFFC(用户/IME 输入不允许自带哨兵 —— 只能经
-  /// [insertAtom]/fromInlines 建立原子)。
-  static String sanitizeText(String input) =>
-      input.contains(kAtomChar) ? input.replaceAll(kAtomChar, '') : input;
+  /// 剥除文本里的裸 FFFC，并将 `\r\n` / `\r` 统一归一化为 `\n`
+  ///（用户/IME 输入不允许自带哨兵或混合换行符 —— 原子只能经 [insertAtom]/fromInlines 建立）。
+  static String sanitizeText(String input) {
+    var out = input;
+    if (out.contains(kAtomChar)) out = out.replaceAll(kAtomChar, '');
+    if (out.contains('\r')) {
+      out = out.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+    }
+    return out;
+  }
 
   /// Color → `#rrggbb`(mark attr 存这个形态,与序列化口径一致)。
   static String _hex(Color c) =>
@@ -949,32 +1029,26 @@ class EditableTextContent {
   // 编辑原语(全部返回新实例;atoms 表随区间同步平移)
   // -----------------------------------------------------------------
 
+  /// 末端打字是否延伸该 mark(主流编辑器 inclusive marks 语义:粗体/颜色/字号/行内代码
+  /// 末尾继续打字 = 继续格式;link 除外,链接尾打字不延伸)。
+  ///
+  /// 注意:在 [insert] 中 `m.end == offset` 延伸时，后续 `other.start >= offset`
+  /// 的区间会同步右移 `+ len`，不会与不同 attr 的后续同 kind 区间重叠。
+  /// 闭定界符收尾的「续打回正文」由 input_rules 通过 pending marks 显式控制。
+  static bool isInclusiveMark(MarkSpan m) => m.kind != MarkKind.link;
+
   /// 在 [offset] 处插入 [inserted]。样式区间调整规则:
   /// - 区间完全在插入点前/后:不变/整体右移;
-  /// - 插入点在区间内部(start < offset < end):区间拉长(延续样式,
-  ///   对齐主流编辑器"在粗体中间打字仍是粗体");
-  /// - 插入点恰在区间边界:不延续(在粗体结尾打字回到正常)。
+  /// - 插入点在区间内部(start < offset < end):区间拉长(延续样式);
+  /// - 插入点恰在区间边界:由 [extendMarksAtEnd]/[extendAttrMarksAtEnd]/[extendMarksAtStart] 控制。
   ///
   /// 注意:[inserted] 未经 [sanitizeText] —— 调用方(EditorState/
   /// insertAtom)负责;insertAtom 恰要插入哨兵本体,不能在这里一刀切剥。
-  /// 末端打字是否延伸该 mark(主流编辑器 inclusive marks 语义:粗体末尾
-  /// 继续打字 = 继续粗体)。
-  /// - link 例外:链接尾打字长出链接是公认反直觉(ProseMirror link
-  ///   inclusive:false 同款);
-  /// - 带 attr 的 mark(size/color/bgcolor)例外:延伸会与后续同 kind
-  ///   不同 attr 的区间重叠(破坏"同 kind 不重叠"不变量),且延伸出的
-  ///   字号/颜色未必是用户意图。
-  /// - inlineCode **包含**:ProseMirror basic schema 的 code mark 默认
-  ///   inclusive,Typora/Vditor 同款 —— 代码尾打字继续在代码内,退出
-  ///   走右移跨界。曾按"代码尾打字退出"排除,实测造成 ir 下 code 无
-  ///   内侧停位:光标到不了末字符内侧、code 内打字光标蹦到闭 \` 之后。
-  static bool isInclusiveMark(MarkSpan m) =>
-      m.attr == null && m.kind != MarkKind.link;
-
   EditableTextContent insert(
     int offset,
     String inserted, {
     bool extendMarksAtEnd = false,
+    bool extendAttrMarksAtEnd = true,
     bool extendMarksAtStart = false,
   }) {
     assert(offset >= 0 && offset <= text.length);
@@ -990,7 +1064,8 @@ class EditableTextContent {
         // 口径一致,也让显形态"最后一个字符后打字仍在格式内"成立。
         if (extendMarksAtEnd &&
             m.end == offset &&
-            isInclusiveMark(m)) {
+            isInclusiveMark(m) &&
+            (extendAttrMarksAtEnd || !m.kind.requiresAttr)) {
           span = m.copyWith(end: m.end + len);
         } else {
           span = m;
@@ -1008,7 +1083,8 @@ class EditableTextContent {
       } else {
         span = m.copyWith(end: m.end + len);
       }
-      newMarks.add(_syncSelfLinkedAttr(m, span, newText));
+      final synced = _syncSelfLinkedAttr(m, span, newText);
+      if (synced != null) newMarks.add(synced);
     }
     return EditableTextContent(
       text: newText,
@@ -1023,13 +1099,42 @@ class EditableTextContent {
     );
   }
 
-  /// 「文本即链接」的 link mark:改文字时把 href 一起改掉。
+  static final _explicitLinkSchemePattern = RegExp(
+    r'^(?:[a-zA-Z][a-zA-Z0-9+.-]*://|mailto:)',
+    caseSensitive: false,
+  );
+  static final _schemeUrlPattern = RegExp(
+    r'^[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/][^\s]*$',
+  );
+  static final _emailAutoLinkPattern = RegExp(
+    r'^(?:mailto:)?[^\s@]+@[^\s@]+\.[^\s@]+$',
+    caseSensitive: false,
+  );
+  static final _bareDomainAutoLinkPattern = RegExp(
+    r'^[^\s./:@?#]+(?:\.[^\s./:@?#]+)+(?::\d+)?(?:[/?#][^\s]*)?$',
+  );
+
+  /// 校验编辑后的裸自动链接文本是否仍为合法 URL 或邮箱形态。
+  static bool _isValidBareAutoLinkText(String slice) {
+    if (slice.isEmpty ||
+        slice.contains(kAtomChar) ||
+        RegExp(r'\s').hasMatch(slice)) {
+      return false;
+    }
+    return _schemeUrlPattern.hasMatch(slice) ||
+        _emailAutoLinkPattern.hasMatch(slice) ||
+        _bareDomainAutoLinkPattern.hasMatch(slice);
+  }
+
+  /// 「文本即链接」的 link mark:改文字时把 href 一起改掉；若编辑后的文本
+  /// 不再是合法的 URL/邮箱形态（如插入空格或改为普通词），返回 `null`
+  /// 由调用方移除该链接（自动褪链）。
   ///
   /// 裸链接(粘贴进来的 URL)的锚文本**就是** href。只改文字不改 attr,
   /// 切到源码就是 `[改过的文字](原地址)` —— 显示一个地址、跳另一个
   /// (真机复现:在编辑器里删掉链接文字末尾的 `?u=xxx`,href 纹丝不动)。
   /// 判据取**编辑前**是否相等:本来就是自定义文案的链接不受影响。
-  MarkSpan _syncSelfLinkedAttr(MarkSpan old, MarkSpan next, String newText) {
+  MarkSpan? _syncSelfLinkedAttr(MarkSpan old, MarkSpan next, String newText) {
     if (old.kind != MarkKind.link || old.isAutoLink == false) return next;
     final os = old.start.clamp(0, text.length);
     final oe = old.end.clamp(os, text.length);
@@ -1042,13 +1147,17 @@ class EditableTextContent {
     final ne = next.end.clamp(ns, newText.length);
     final slice = newText.substring(ns, ne);
     final previous = text.substring(os, oe);
+    if (slice.isEmpty) return null;
     // 段落别处输入或格式物化只会平移区间，不能改写未编辑的目标。
-    if (slice.isEmpty || slice == previous) return next;
+    if (slice == previous) return next;
+    if (!_isValidBareAutoLinkText(slice)) return null;
     var target = encodeLinkTarget(slice);
-    for (final scheme in const ['http://', 'mailto:']) {
-      if (old.attr!.startsWith(scheme) && !previous.startsWith(scheme)) {
-        target = '$scheme$target';
-        break;
+    if (!_explicitLinkSchemePattern.hasMatch(slice)) {
+      for (final scheme in const ['http://', 'mailto:']) {
+        if (old.attr!.startsWith(scheme) && !previous.startsWith(scheme)) {
+          target = '$scheme$target';
+          break;
+        }
       }
     }
     return MarkSpan(
@@ -1072,6 +1181,20 @@ class EditableTextContent {
     );
   }
 
+  /// 原位替换 [offset] 处的原子身份，保留文本、全部外层 marks 与 softBreaks。
+  EditableTextContent replaceAtom(int offset, InlineNode newAtom) {
+    assert(
+      offset >= 0 && offset < text.length && atoms.containsKey(offset),
+      'replaceAtom 必须指向已存在的原子位置',
+    );
+    return EditableTextContent(
+      text: text,
+      marks: marks,
+      atoms: {...atoms, offset: newAtom},
+      softBreaks: softBreaks,
+    );
+  }
+
   /// 删除 `[start, end)` 区间(区间内的原子随之消失)。
   EditableTextContent delete(int start, int end) {
     assert(start >= 0 && end <= text.length && start <= end);
@@ -1086,7 +1209,10 @@ class EditableTextContent {
           : (m.start >= end ? m.start - len : start);
       final ne = m.end <= start ? m.end : (m.end >= end ? m.end - len : start);
       final span = m.copyWith(start: ns, end: ne);
-      if (!span.isEmpty) newMarks.add(_syncSelfLinkedAttr(m, span, newText));
+      if (!span.isEmpty) {
+        final synced = _syncSelfLinkedAttr(m, span, newText);
+        if (synced != null) newMarks.add(synced);
+      }
     }
     return EditableTextContent(
       text: newText,
@@ -1125,6 +1251,7 @@ class EditableTextContent {
     int end,
     String replacement, {
     bool extendMarksAtEnd = false,
+    bool extendAttrMarksAtEnd = true,
     bool extendMarksAtStart = false,
   }) {
     if (start == end) {
@@ -1133,6 +1260,7 @@ class EditableTextContent {
         start,
         replacement,
         extendMarksAtEnd: extendMarksAtEnd,
+        extendAttrMarksAtEnd: extendAttrMarksAtEnd,
         extendMarksAtStart: extendMarksAtStart,
       );
     }
@@ -1153,8 +1281,12 @@ class EditableTextContent {
         final newEnd = m.end - (end - start) + replacement.length;
         final updated = _syncSelfLinkedAttr(
             m, m.copyWith(end: newEnd), out.text);
-        out = out.applyMark(m.start, newEnd, m.kind,
-            attr: updated.attr, isAutoLink: m.isAutoLink);
+        if (updated == null) {
+          out = out.removeMark(m.start, newEnd, m.kind);
+        } else {
+          out = out.applyMark(m.start, newEnd, m.kind,
+              attr: updated.attr, isAutoLink: m.isAutoLink);
+        }
         continue;
       }
       out = out.applyMark(start, start + replacement.length, m.kind,
@@ -1272,12 +1404,20 @@ class EditableTextContent {
         newMarks.add(m);
         continue;
       }
-      // 相交:留两侧残段
+      // 相交:留两侧残段;若移除的是裸自动链接，重算残段 href（不合法则自动褪链）。
       if (m.start < start) {
-        newMarks.add(m.copyWith(end: start));
+        final left = m.copyWith(end: start);
+        final synced = kind == MarkKind.link
+            ? _syncSelfLinkedAttr(m, left, text)
+            : left;
+        if (synced != null) newMarks.add(synced);
       }
       if (m.end > end) {
-        newMarks.add(m.copyWith(start: end));
+        final right = m.copyWith(start: end);
+        final synced = kind == MarkKind.link
+            ? _syncSelfLinkedAttr(m, right, text)
+            : right;
+        if (synced != null) newMarks.add(synced);
       }
     }
     return EditableTextContent(text: text, marks: newMarks, atoms: atoms,
@@ -1291,15 +1431,15 @@ class EditableTextContent {
           : applyMark(start, end, kind);
 
   /// 对 `[start, end)` 精确设置 marks 集合(pending style 应用:
-  /// 先清区间上全部 kind,再施加 [kinds])。
+  /// 先清区间上全部无属性 kind,再施加 [kinds])。
   ///
-  /// **link 不参与**:pending 机制不带 attr,applyMark(link) 会产
-  /// href=null 的坏链接;链接中间打字的延续由 [insert] 的区间拉伸
-  /// 天然保证,边界打字不延续(主流编辑器语义)。
+  /// **带 attr 的样式不参与**（由 [MarkKindProperties.requiresAttr] 穷尽推导）：
+  /// pending 机制不带 attr，`applyMark` 会产 `attr == null` 的脏区间或挖空既有属性区间；
+  /// 其内部打字的延续由 [insert] 的区间拉伸天然保证，边界打字不延续。
   EditableTextContent applyExactMarks(int start, int end, Set<MarkKind> kinds) {
     var c = this;
     for (final kind in MarkKind.values) {
-      if (kind == MarkKind.link) continue;
+      if (kind.requiresAttr) continue;
       c = kinds.contains(kind)
           ? c.applyMark(start, end, kind)
           : c.removeMark(start, end, kind);
@@ -1308,8 +1448,8 @@ class EditableTextContent {
   }
 
   /// [offset] 光标处的"当前样式集"(pending 初值/工具栏高亮):
-  /// 取光标**前一个字符**上的 marks(行首取后一个);原子字符视为无样式。
-  /// link 不计入(不参与 pending,见 [applyExactMarks])。
+  /// 取光标**前一个字符**上的无属性 marks(行首取后一个);原子字符视为无样式。
+  /// 带 attr 的样式不计入(不参与 pending,见 [applyExactMarks])。
   Set<MarkKind> marksAt(int offset) {
     assert(offset >= 0 && offset <= text.length);
     if (text.isEmpty) return const {};
@@ -1317,8 +1457,7 @@ class EditableTextContent {
     if (isAtomAt(probe)) return const {};
     return {
       for (final m in marks)
-        if (m.kind != MarkKind.link && m.start <= probe && probe < m.end)
-          m.kind,
+        if (!m.kind.requiresAttr && m.start <= probe && probe < m.end) m.kind,
     };
   }
 

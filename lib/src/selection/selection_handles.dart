@@ -26,6 +26,7 @@ class SelectionHandlesController {
   SelectionHandlesController({
     required this.context,
     required this.controller,
+    this.viewportRect,
     this.onDragStart,
     this.onDragMove,
     this.onDragEnd,
@@ -35,6 +36,11 @@ class SelectionHandlesController {
 
   final BuildContext context;
   final SelectionController controller;
+
+  /// 可选可见视口矩形（全局坐标，含软键盘扣减与滚动容器边界）。
+  /// 提供后，滚出视口的单个手柄将通过 [Offstage] 隐藏并停止命中，
+  /// 正在拖拽中的手柄始终保持可见，避免拖拽断流或覆盖键盘/导航栏。
+  final Rect? Function()? viewportRect;
 
   /// 手柄开始拖动 —— 上层据此隐藏 toolbar(拖动中不挡视线)。
   final VoidCallback? onDragStart;
@@ -106,8 +112,12 @@ class SelectionHandlesController {
 
   void hide() {
     _magnifier.hide();
-    _entry?.remove();
+    final entry = _entry;
     _entry = null;
+    if (entry != null) {
+      entry.remove();
+      entry.dispose();
+    }
     _dragging = null;
     _fixedAnchor = null;
     _lastBuiltAnchors = null;
@@ -134,7 +144,11 @@ class SelectionHandlesController {
     final controls = Theme.of(context).platform == TargetPlatform.iOS
         ? cupertinoTextSelectionControls
         : materialTextSelectionControls;
+    final viewport = viewportRect?.call();
 
+    // 两个手柄始终按固定槽位与 ValueKey(side) 保留在 Stack.children 中，
+    // 滚出视口时仅对单侧置 Offstage，严禁动态增删 children 导致另一手柄
+    // 复用错误的 _HandlePanGestureRecognizer 而拖拽中断/错位。
     return Stack(
       children: [
         _handle(
@@ -143,6 +157,7 @@ class SelectionHandlesController {
           _DragSide.start,
           anchors.start,
           anchors.startLineHeight,
+          viewport: viewport,
         ),
         _handle(
           ctx,
@@ -150,6 +165,7 @@ class SelectionHandlesController {
           _DragSide.end,
           anchors.end,
           anchors.endLineHeight,
+          viewport: viewport,
         ),
       ],
     );
@@ -160,8 +176,9 @@ class SelectionHandlesController {
     TextSelectionControls controls,
     _DragSide side,
     Offset anchorGlobal,
-    double lineHeight,
-  ) {
+    double lineHeight, {
+    required Rect? viewport,
+  }) {
     // start 手柄用 left 类型(把手在文字左下),end 用 right。
     final type = side == _DragSide.start
         ? TextSelectionHandleType.left
@@ -169,9 +186,19 @@ class SelectionHandlesController {
     final handleAnchor = controls.getHandleAnchor(type, lineHeight);
     final size = controls.getHandleSize(lineHeight);
 
+    final compensatedY = anchorGlobal.dy - _yComp;
+    final visible =
+        _dragging == side ||
+        viewport == null ||
+        (!viewport.isEmpty &&
+            compensatedY >= viewport.top &&
+            compensatedY <= viewport.bottom &&
+            anchorGlobal.dx >= viewport.left &&
+            anchorGlobal.dx <= viewport.right);
+
     // overlay 局部坐标(overlay 通常铺满屏 → 全局即局部)。
     final overlayBox =
-        Overlay.of(context).context.findRenderObject() as RenderBox?;
+        Overlay.maybeOf(ctx)?.context.findRenderObject() as RenderBox?;
     final local = overlayBox == null
         ? anchorGlobal
         : overlayBox.globalToLocal(anchorGlobal);
@@ -183,36 +210,40 @@ class SelectionHandlesController {
     final top = local.dy - handleAnchor.dy - (touch - size.height) / 2 - _yComp;
 
     return Positioned(
+      key: ValueKey(side),
       left: left,
       top: top,
       width: touch.clamp(size.width, double.infinity),
       height: touch.clamp(size.height, double.infinity),
-      child: TapRegion(
-        groupId: controller,
-        behavior: HitTestBehavior.translucent,
-        child: RawGestureDetector(
+      child: Offstage(
+        offstage: !visible,
+        child: TapRegion(
+          groupId: controller,
           behavior: HitTestBehavior.translucent,
-          gestures: {
-            _HandlePanGestureRecognizer:
-                GestureRecognizerFactoryWithHandlers<
-                  _HandlePanGestureRecognizer
-                >(_HandlePanGestureRecognizer.new, (recognizer) {
-                  recognizer.gestureSettings =
-                      MediaQuery.maybeGestureSettingsOf(ctx);
-                  recognizer.onStart = (d) =>
-                      _onDragStart(side, d.globalPosition);
-                  recognizer.onUpdate = (d) => _onDragUpdate(d.delta);
-                  recognizer.onEnd = (_) => _onDragEnd(side);
-                  recognizer.onCancel = () => _onDragEnd(side);
-                }),
-          },
-          child: Center(
-            child: SizedBox(
-              width: size.width,
-              height: size.height,
-              // 由外层接管拖动。手柄图形透传点击，让落在词边缘的下一击能选段。
-              child: IgnorePointer(
-                child: controls.buildHandle(ctx, type, lineHeight, null),
+          child: RawGestureDetector(
+            behavior: HitTestBehavior.translucent,
+            gestures: {
+              _HandlePanGestureRecognizer:
+                  GestureRecognizerFactoryWithHandlers<
+                    _HandlePanGestureRecognizer
+                  >(_HandlePanGestureRecognizer.new, (recognizer) {
+                    recognizer.gestureSettings =
+                        MediaQuery.maybeGestureSettingsOf(ctx);
+                    recognizer.onStart = (d) =>
+                        _onDragStart(side, d.globalPosition);
+                    recognizer.onUpdate = (d) => _onDragUpdate(d.delta);
+                    recognizer.onEnd = (_) => _onDragEnd(side);
+                    recognizer.onCancel = () => _onDragEnd(side);
+                  }),
+            },
+            child: Center(
+              child: SizedBox(
+                width: size.width,
+                height: size.height,
+                // 由外层接管拖动。手柄图形透传点击，让落在词边缘的下一击能选段。
+                child: IgnorePointer(
+                  child: controls.buildHandle(ctx, type, lineHeight, null),
+                ),
               ),
             ),
           ),

@@ -130,11 +130,11 @@ class ResolvedEditorObject {
     ),
   };
 
-  List<ContainerFrame> get parentFrames => switch (block) {
-    TextBlock(:final containers) =>
-      frameDepth == null ? containers : containers.take(frameDepth!).toList(),
-    _ => const [],
-  };
+  List<ContainerFrame> get containers => block.containers;
+
+  List<ContainerFrame> get parentFrames => frameDepth == null
+      ? block.containers
+      : block.containers.take(frameDepth!).toList();
 
   List<EditorBlock> get fragment {
     if (image != null) {
@@ -148,6 +148,12 @@ class ResolvedEditorObject {
     return [
       for (final block in blocks)
         if (block is TextBlock)
+          block.copyWith(
+            containers: frameDepth == null
+                ? const []
+                : block.containers.sublist(frameDepth!),
+          )
+        else if (block is IslandBlock)
           block.copyWith(
             containers: frameDepth == null
                 ? const []
@@ -221,13 +227,11 @@ ResolvedEditorObject? resolveEditorObject(
         image: node.images[index],
       );
     case EditorContainerTarget(:final groupId):
-      if (block is! TextBlock) return null;
       final depth = block.containers.indexWhere(
         (frame) => frame.groupId == groupId,
       );
       if (depth < 0) return null;
       bool belongs(EditorBlock candidate) =>
-          candidate is TextBlock &&
           candidate.containers.length > depth &&
           listEquals(
             candidate.containers.take(depth + 1).toList(),
@@ -269,28 +273,87 @@ bool deleteEditorObject(EditorState state, EditorObjectTarget target) {
       state.updateSelection(object.selection);
       state.deleteSelection();
     case EditorBlockTarget() || EditorContainerTarget():
-      final next = object.end + 1 < state.blocks.length
+      final parents = object.parentFrames;
+      final afterBlock = object.end + 1 < state.blocks.length
           ? state.blocks[object.end + 1]
-          : object.start > 0
+          : null;
+      final beforeBlock = object.start > 0
           ? state.blocks[object.start - 1]
           : null;
-      final empty = TextBlock(
-        id: state.nextBlockId(),
-        content: EditableTextContent.empty,
-      );
-      final replacement = next == null ? [empty] : <EditorBlock>[];
+
+      bool sharesParents(EditorBlock? candidate) =>
+          candidate != null &&
+          candidate.containers.length >= parents.length &&
+          listEquals(
+            candidate.containers.take(parents.length).toList(),
+            parents,
+          );
+
+      // 删除嵌套容器内的唯一子块/唯一子容器时，补留同父容器空段保留父容器外壳。
+      if (parents.isNotEmpty &&
+          !sharesParents(beforeBlock) &&
+          !sharesParents(afterBlock)) {
+        final empty = TextBlock(
+          id: state.nextBlockId(),
+          content: EditableTextContent.empty,
+          containers: parents,
+        );
+        state.replaceBlockRange(
+          object.start,
+          object.end,
+          [empty],
+          selection: EditorSelection.collapsed(
+            EditorPosition(blockId: empty.id, offset: 0),
+          ),
+        );
+        break;
+      }
+
+      if (afterBlock == null && beforeBlock == null) {
+        final empty = TextBlock(
+          id: state.nextBlockId(),
+          content: EditableTextContent.empty,
+        );
+        state.replaceBlockRange(
+          object.start,
+          object.end,
+          [empty],
+          selection: EditorSelection.collapsed(
+            EditorPosition(blockId: empty.id, offset: 0),
+          ),
+        );
+        break;
+      }
+
+      // 优先落入紧邻文本段；若紧邻无文本段，绝不让折叠光标落入 IslandBlock，
+      // 改为原地整选该紧邻孤岛避免跳屏（P1-35）。
+      final EditorSelection nextSelection;
+      if (afterBlock is TextBlock) {
+        nextSelection = EditorSelection.collapsed(
+          EditorPosition(blockId: afterBlock.id, offset: 0),
+        );
+      } else if (beforeBlock is TextBlock) {
+        nextSelection = EditorSelection.collapsed(
+          EditorPosition(
+            blockId: beforeBlock.id,
+            offset: beforeBlock.selectionLength,
+          ),
+        );
+      } else {
+        final neighborIsland = (afterBlock ?? beforeBlock)!;
+        nextSelection = EditorSelection(
+          base: EditorPosition(blockId: neighborIsland.id, offset: 0),
+          extent: EditorPosition(
+            blockId: neighborIsland.id,
+            offset: neighborIsland.selectionLength,
+          ),
+        );
+      }
       state.replaceBlockRange(
         object.start,
         object.end,
-        replacement,
-        selection: EditorSelection.collapsed(
-          EditorPosition(
-            blockId: next?.id ?? empty.id,
-            offset: next == null || object.end + 1 < state.blocks.length
-                ? 0
-                : next.selectionLength,
-          ),
-        ),
+        const [],
+        selection: nextSelection,
       );
   }
   return true;
@@ -348,9 +411,16 @@ bool unwrapEditorContainer(EditorState state, EditorContainerTarget target) {
   if (object == null) return false;
   state.replaceBlockRange(object.start, object.end, [
     for (final block in object.blocks)
-      (block as TextBlock).copyWith(
-        containers: [...block.containers]..removeAt(object.frameDepth!),
-      ),
+      if (block is TextBlock)
+        block.copyWith(
+          containers: [...block.containers]..removeAt(object.frameDepth!),
+        )
+      else if (block is IslandBlock)
+        block.copyWith(
+          containers: [...block.containers]..removeAt(object.frameDepth!),
+        )
+      else
+        block,
   ], selection: object.selection);
   return true;
 }
