@@ -19,7 +19,7 @@ library;
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
-import 'package:flutter/rendering.dart' show RendererBinding;
+import 'package:flutter/rendering.dart' show RenderEditable, RendererBinding;
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart'
     show
@@ -50,6 +50,8 @@ class EditorCodeBlock extends StatefulWidget {
     this.onSelectRequest,
     this.onContextMenu,
     this.onExitCodeBlock,
+    this.onExitCodeBlockBefore,
+    this.onEditingRectChanged,
     this.highlightBuilder,
   });
 
@@ -68,8 +70,14 @@ class EditorCodeBlock extends StatefulWidget {
   final VoidCallback? onSelectRequest;
   final VoidCallback? onContextMenu;
 
-  /// Shift+Enter 退出代码块并在下方建新段时触发（对齐 Discourse）。
+  /// 向下退出代码块（Shift+Enter、末行按 ↓、末尾空行再按 Enter）时触发。
   final VoidCallback? onExitCodeBlock;
+
+  /// 首行按 ↑ 向上退出代码块时触发。
+  final VoidCallback? onExitCodeBlockBefore;
+
+  /// 当前编辑区（优先当前光标行）的全局矩形；失焦或退出编辑态上报 null。
+  final ValueChanged<Rect?>? onEditingRectChanged;
 
   /// 展示态代码渲染(宿主注入语法高亮;null 用 monospace 纯文本)。
   final Widget Function(BuildContext context, String code, String? language)?
@@ -80,12 +88,15 @@ class EditorCodeBlock extends StatefulWidget {
 }
 
 class _EditorCodeBlockState extends State<EditorCodeBlock>
-    with EditorPendingEditTarget {
+    with WidgetsBindingObserver, EditorPendingEditTarget {
   bool _editing = false;
   bool _hover = false;
   bool _deactivated = false;
+  bool _rectReportScheduled = false;
   String? _preservedFenceOptions;
 
+  final GlobalKey _codeFieldKey = GlobalKey();
+  final GlobalKey _langFieldKey = GlobalKey();
   late final TextEditingController _codeController = TextEditingController();
   late final TextEditingController _langController = TextEditingController();
   final FocusNode _codeFocus = FocusNode(debugLabel: 'codeblock-code');
@@ -156,6 +167,7 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _syncControllersFromNode();
     if (widget.autoEdit) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -166,6 +178,8 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
     // 输入框之间切换不提交不退出)。
     _codeFocus.addListener(_onFocusChange);
     _langFocus.addListener(_onFocusChange);
+    _codeController.addListener(_onFieldValueChanged);
+    _langController.addListener(_onFieldValueChanged);
   }
 
   @override
@@ -183,6 +197,9 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
   @override
   void didUpdateWidget(covariant EditorCodeBlock oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (_editing && (_codeFocus.hasFocus || _langFocus.hasFocus)) {
+      _scheduleEditingRectReport();
+    }
     if (widget.autoEdit && !oldWidget.autoEdit) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && !_deactivated) _startEdit();
@@ -193,6 +210,7 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
       // 避免失焦时把过期输入缓冲反向写回覆盖撤销结果。
       if (_editing) {
         _editing = false;
+        widget.onEditingRectChanged?.call(null);
         _codeFocus.unfocus();
         _langFocus.unfocus();
       }
@@ -201,11 +219,22 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
   }
 
   @override
+  void didChangeMetrics() {
+    if (_editing && (_codeFocus.hasFocus || _langFocus.hasFocus)) {
+      _scheduleEditingRectReport();
+    }
+  }
+
+  @override
   void dispose() {
     // 严禁在 dispose 内同步调 widget.onChanged 触发父级 setState()（修补 #9a）；
     // 主动落盘统一由宿主在卸载前经 EditorPendingEditTarget.commitPendingInlineEdit 触发。
+    widget.onEditingRectChanged?.call(null);
+    WidgetsBinding.instance.removeObserver(this);
     _codeFocus.removeListener(_onFocusChange);
     _langFocus.removeListener(_onFocusChange);
+    _codeController.removeListener(_onFieldValueChanged);
+    _langController.removeListener(_onFieldValueChanged);
     _codeController.dispose();
     _langController.dispose();
     _codeFocus.dispose();
@@ -213,13 +242,86 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
     super.dispose();
   }
 
+  void _onFieldValueChanged() {
+    if (_editing && (_codeFocus.hasFocus || _langFocus.hasFocus)) {
+      _scheduleEditingRectReport();
+    }
+  }
+
+  static RenderEditable? _findRenderEditable(RenderObject? root) {
+    if (root == null) return null;
+    if (root is RenderEditable) return root;
+    RenderEditable? found;
+    root.visitChildren((child) {
+      found ??= _findRenderEditable(child);
+    });
+    return found;
+  }
+
+  Rect? _resolveEditingGlobalRect() {
+    if (_codeFocus.hasFocus) {
+      final root = _codeFieldKey.currentContext?.findRenderObject();
+      final editable = _findRenderEditable(root);
+      if (editable != null && editable.attached && editable.hasSize) {
+        final sel = _codeController.selection;
+        if (sel.isValid) {
+          final offset = sel.extentOffset.clamp(0, _codeController.text.length);
+          final localCaret = editable.getLocalRectForCaret(
+            TextPosition(offset: offset),
+          );
+          final topLeft = editable.localToGlobal(localCaret.topLeft);
+          return topLeft &
+              Size(
+                math.max(2.0, localCaret.width),
+                math.max(16.0, localCaret.height),
+              );
+        }
+      }
+      if (root is RenderBox && root.attached && root.hasSize) {
+        return root.localToGlobal(Offset.zero) & root.size;
+      }
+      return null;
+    }
+    if (_langFocus.hasFocus) {
+      final root = _langFieldKey.currentContext?.findRenderObject();
+      if (root is RenderBox && root.attached && root.hasSize) {
+        return root.localToGlobal(Offset.zero) & root.size;
+      }
+    }
+    return null;
+  }
+
+  void _scheduleEditingRectReport() {
+    if (widget.onEditingRectChanged == null || _rectReportScheduled) return;
+    _rectReportScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _rectReportScheduled = false;
+      if (!mounted ||
+          _deactivated ||
+          !_editing ||
+          (!_codeFocus.hasFocus && !_langFocus.hasFocus)) {
+        return;
+      }
+      final rect = _resolveEditingGlobalRect();
+      if (rect != null) {
+        widget.onEditingRectChanged?.call(rect);
+      }
+    });
+  }
+
   void _onFocusChange() {
     if (!_editing || _deactivated) return;
-    if (_codeFocus.hasFocus || _langFocus.hasFocus) return;
+    if (_codeFocus.hasFocus || _langFocus.hasFocus) {
+      _scheduleEditingRectReport();
+      return;
+    }
     // 帧后再判一次:两个框之间 tab 切换时会有一帧双 false
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _deactivated || !_editing) return;
-      if (_codeFocus.hasFocus || _langFocus.hasFocus) return;
+      if (_codeFocus.hasFocus || _langFocus.hasFocus) {
+        _scheduleEditingRectReport();
+        return;
+      }
       _commit();
     });
   }
@@ -231,7 +333,10 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
       _syncControllersFromNode();
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !_deactivated && _editing) _codeFocus.requestFocus();
+      if (mounted && !_deactivated && _editing) {
+        _codeFocus.requestFocus();
+        _scheduleEditingRectReport();
+      }
     });
   }
 
@@ -243,6 +348,7 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
         ? widget.node.language
         : _composeLanguage(sanitizedLang, _preservedFenceOptions);
     _safeSetState(() => _editing = false, allowSync: allowSyncSetState);
+    widget.onEditingRectChanged?.call(null);
     final changed = code != widget.node.code || lang != widget.node.language;
     if (changed) {
       widget.onChanged(code, lang);
@@ -255,6 +361,7 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
     if (!_editing) return;
     _codeFocus.unfocus();
     _langFocus.unfocus();
+    widget.onEditingRectChanged?.call(null);
     _safeSetState(() {
       _editing = false;
       _syncControllersFromNode();
@@ -342,6 +449,35 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
     return KeyEventResult.ignored;
   }
 
+  /// 判断折叠光标是否位于代码正文的首视觉行（firstLine=true）或末视觉行。
+  /// 优先用 RenderEditable 精确测量视觉行纵坐标，避免软换行中段误退出。
+  bool _isAtCodeLineBoundary({required bool firstLine}) {
+    final value = _codeController.value;
+    final sel = value.selection;
+    if (!sel.isValid || !sel.isCollapsed) return false;
+    final text = value.text;
+    final offset = sel.extentOffset.clamp(0, text.length);
+    final editable = _findRenderEditable(
+      _codeFieldKey.currentContext?.findRenderObject(),
+    );
+    if (editable != null && editable.attached && editable.hasSize) {
+      final current = editable.getLocalRectForCaret(
+        TextPosition(offset: offset),
+      );
+      final boundary = editable.getLocalRectForCaret(
+        TextPosition(offset: firstLine ? 0 : text.length),
+      );
+      final tolerance = math.max(
+        1.0,
+        math.min(current.height, boundary.height) * 0.5,
+      );
+      return (current.top - boundary.top).abs() < tolerance;
+    }
+    return firstLine
+        ? !text.substring(0, offset).contains('\n')
+        : !text.substring(offset).contains('\n');
+  }
+
   KeyEventResult _handleCodeKeyEvent(FocusNode node, KeyEvent event) {
     if (!_editing) return KeyEventResult.ignored;
     if (_hasActiveComposing) {
@@ -356,14 +492,58 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
         kb.isControlPressed || kb.isMetaPressed || kb.isAltPressed;
     if (hasOtherModifier) return KeyEventResult.ignored;
 
-    if (event is KeyDownEvent &&
-        (event.logicalKey == LogicalKeyboardKey.enter ||
-            event.logicalKey == LogicalKeyboardKey.numpadEnter) &&
-        kb.isShiftPressed) {
+    final isEnter =
+        event.logicalKey == LogicalKeyboardKey.enter ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter;
+    if (event is KeyDownEvent && isEnter && kb.isShiftPressed) {
       _commit();
       _codeFocus.unfocus();
       widget.onExitCodeBlock?.call();
       return KeyEventResult.handled;
+    }
+
+    // 末尾连续空行（或末行全空且已有换行）再按 Enter：裁掉尾部多余空行并向下退出。
+    if (event is KeyDownEvent &&
+        isEnter &&
+        !kb.isShiftPressed &&
+        widget.onExitCodeBlock != null) {
+      final value = _codeController.value;
+      final sel = value.selection;
+      final text = value.text;
+      if (sel.isValid &&
+          sel.isCollapsed &&
+          sel.extentOffset == text.length &&
+          text.endsWith('\n')) {
+        final trimmed = text.replaceFirst(RegExp(r'\n+$'), '');
+        _codeController.value = TextEditingValue(
+          text: trimmed,
+          selection: TextSelection.collapsed(offset: trimmed.length),
+        );
+        _commit();
+        _codeFocus.unfocus();
+        widget.onExitCodeBlock!();
+        return KeyEventResult.handled;
+      }
+    }
+
+    // 首行按 ↑ 向上退出代码块，末行按 ↓ 向下退出代码块。
+    if (event is KeyDownEvent && !kb.isShiftPressed) {
+      if (event.logicalKey == LogicalKeyboardKey.arrowUp &&
+          widget.onExitCodeBlockBefore != null &&
+          _isAtCodeLineBoundary(firstLine: true)) {
+        _commit();
+        _codeFocus.unfocus();
+        widget.onExitCodeBlockBefore!();
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.arrowDown &&
+          widget.onExitCodeBlock != null &&
+          _isAtCodeLineBoundary(firstLine: false)) {
+        _commit();
+        _codeFocus.unfocus();
+        widget.onExitCodeBlock!();
+        return KeyEventResult.handled;
+      }
     }
 
     if ((event is KeyDownEvent || event is KeyRepeatEvent) &&
@@ -418,6 +598,7 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 120),
                       child: TextField(
+                        key: _langFieldKey,
                         controller: _langController,
                         focusNode: _langFocus,
                         inputFormatters: [
@@ -523,6 +704,7 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
           canRequestFocus: false,
           onKeyEvent: _handleCodeKeyEvent,
           child: TextField(
+            key: _codeFieldKey,
             controller: _codeController,
             focusNode: _codeFocus,
             style: codeStyle,

@@ -27,6 +27,12 @@ enum ProjectionKind {
   /// —— 不属于内容,复制/引用/编辑坐标全不带出,光标不停在内部)。
   editingDelimiter,
 
+  /// IR 模式未命中光标的隐藏定界符(HiddenSyntaxRun):渲染占 0 字符
+  /// (不进入 TextPainter),内容空间占 rawText.length 源宽度(供
+  /// contentOffsetForRender / renderOffsetForContent 双向换算),
+  /// project() 复制/引用投影恒输出空串。
+  hiddenSyntax,
+
   /// 行内代码两侧注入的 NBSP 粘性内边距(见 kInlineCodePadChar)。
   /// 渲染占 1 字符、逻辑投影恒为空串(不属于内容,复制/引用不带出)。
   codePad,
@@ -155,6 +161,8 @@ class RenderTextProjection {
     for (final e in entries) {
       // 与 [start, end) 无交集 → 跳过。
       if (e.renderEnd <= start || e.renderStart >= end) continue;
+      // 隐藏定界符在渲染层占 0 字符，纯文本复制/引用绝不带出。
+      if (e.kind == ProjectionKind.hiddenSyntax) continue;
 
       if (e.isAtomic) {
         // ￼ 原子:相交即整条。
@@ -179,9 +187,13 @@ class RenderTextProjection {
   /// 整段逻辑文本(渲染全区间投影)。
   String projectAll() => project(0, renderLength);
 
-  /// 整段逻辑文本长度(所有 entry 的 logicalText 长度和,**含**软换行 ZWSP)。
-  int get logicalLength =>
-      entries.fold(0, (sum, e) => sum + e.logicalText.length);
+  /// 整段逻辑文本长度(所有可见 entry 的 logicalText 长度和,**含**软换行 ZWSP，
+  /// 不计 [ProjectionKind.hiddenSyntax] 的隐藏定界符)。
+  int get logicalLength => entries.fold(
+    0,
+    (sum, e) =>
+        sum + (e.kind == ProjectionKind.hiddenSyntax ? 0 : e.logicalText.length),
+  );
 
   // -------------------------------------------------------------------
   // 内容空间 ↔ 渲染空间(编辑器坐标换算,src/editor)
@@ -222,6 +234,8 @@ class RenderTextProjection {
     ProjectionKind.mentionText => 1,
     // 药丸内边距:同 codePad,不属于内容,光标不停。
     ProjectionKind.mentionPad => 0,
+    // IR 隐藏语法定界符：渲染宽 0，内容空间按原始定界符字面长度计。
+    ProjectionKind.hiddenSyntax => e.logicalText.length,
     // sup/sub 原子:渲染 1 个 ￼,内容空间是子文本全长(编辑模型里
     // sup/sub 是普通 mark,逐字可编辑)。ZWSP 软换行点剔除。
     ProjectionKind.styledAtom => _contentLenOf(e.logicalText),
@@ -237,7 +251,9 @@ class RenderTextProjection {
   /// 渲染字符各算 1 格内容宽,mention 之后的所有点击落点全部右偏
   /// (真机症状:点在 mention 后面的字上,光标落到十来个字符开外)。
   static bool _contentAtomic(ProjectionEntry e) =>
-      e.isAtomic || e.kind == ProjectionKind.mentionText;
+      e.isAtomic ||
+      e.kind == ProjectionKind.mentionText ||
+      e.kind == ProjectionKind.hiddenSyntax;
 
   /// 内容空间总长度。
   int get contentLength => entries.fold(0, (n, e) => n + _contentLenOfEntry(e));
@@ -317,7 +333,14 @@ class RenderTextProjection {
     final target = renderOffset.clamp(0, renderLength);
     var content = 0;
     for (final e in entries) {
-      if (target <= e.renderStart) return content;
+      // 位于段尾（renderStart == renderLength > 0）的零宽隐藏定界符在命中段尾时
+      // 计入源长度，确保点击/选到段尾能完整覆盖尾定界符且
+      // contentOffsetForRender(renderLength) == contentLength。
+      final trailingHiddenAtEnd = e.kind == ProjectionKind.hiddenSyntax &&
+          renderLength > 0 &&
+          target == renderLength &&
+          e.renderStart == renderLength;
+      if (target <= e.renderStart && !trailingHiddenAtEnd) return content;
       final entryContentLen = _contentLenOfEntry(e);
       if (_contentAtomic(e)) {
         if (target < e.renderEnd) return content + entryContentLen;

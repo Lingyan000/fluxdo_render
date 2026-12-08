@@ -779,6 +779,17 @@ void main() {
         s.updateSelection(const EditorSelection.collapsed(
           EditorPosition(blockId: 'e_0', offset: 1),
         ));
+        if (mode == EditorMode.ir) {
+          // 混合路线 B' 下 inlineCode 展开为 `` `a` ``：
+          // 移入闭反引号内侧（offset 2）继续输入符号不得掉出代码框，Tab 可一键跃出。
+          expect(
+            s.displayBlockFor(s.blocks[0] as TextBlock).content.text,
+            '`a`',
+          );
+          s.updateSelection(const EditorSelection.collapsed(
+            EditorPosition(blockId: 'e_0', offset: 2),
+          ));
+        }
         s.insertText('_var[0]<T>');
         final c = (s.blocks[0] as TextBlock).content;
         expect(c.text, 'a_var[0]<T>');
@@ -787,6 +798,16 @@ void main() {
           MarkSpan(start: 0, end: c.length, kind: MarkKind.inlineCode),
           reason: '$mode 下代码内输入符号不得掉出 inlineCode',
         );
+        if (mode == EditorMode.ir) {
+          expect(s.jumpOutOfIrClosingDelimiter(), isTrue);
+          s.insertText('x');
+          final escaped = (s.blocks[0] as TextBlock).content;
+          expect(escaped.text, 'a_var[0]<T>x');
+          expect(
+            escaped.marks.single,
+            const MarkSpan(start: 0, end: 11, kind: MarkKind.inlineCode),
+          );
+        }
       }
     });
 

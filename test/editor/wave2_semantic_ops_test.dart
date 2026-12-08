@@ -186,11 +186,15 @@ void main() {
       addTearDown(s1.dispose);
       final e1 = s1.editor..mode = EditorMode.ir;
       final id1 = e1.blocks.single.id;
-      // 点击进 folded offset 2 ('he|llo') → IR 物化为 '**hello**'，live offset 4
+      // 点击进 folded offset 2 ('he|llo') → 混合路线 B'：活跃源缓冲为 '**hello**'，L1 保持 'hello'，源偏移 4
       e1.updateSelection(
         EditorSelection.collapsed(EditorPosition(blockId: id1, offset: 2)),
       );
-      expect((e1.blocks.single as TextBlock).content.text, '**hello**');
+      expect((e1.blocks.single as TextBlock).content.text, 'hello');
+      expect(
+        e1.displayBlockFor(e1.blocks.single as TextBlock).content.text,
+        '**hello**',
+      );
       expect(e1.selection!.extent.offset, 4);
 
       s1.insertFragmentAtSelection(
@@ -217,7 +221,11 @@ void main() {
       e2.updateSelection(
         EditorSelection.collapsed(EditorPosition(blockId: id2, offset: 2)),
       );
-      expect((e2.blocks.single as TextBlock).content.text, '**hello**');
+      expect((e2.blocks.single as TextBlock).content.text, 'hello');
+      expect(
+        e2.displayBlockFor(e2.blocks.single as TextBlock).content.text,
+        '**hello**',
+      );
       s2.insertFragmentAtSelection(
         SemanticNode('doc', content: [SemanticNode('horizontal_rule')]),
       );
@@ -235,7 +243,11 @@ void main() {
       editor.updateSelection(
         EditorSelection.collapsed(EditorPosition(blockId: id, offset: 2)),
       );
-      expect((editor.blocks.single as TextBlock).content.text, '**hello**');
+      expect((editor.blocks.single as TextBlock).content.text, 'hello');
+      expect(
+        editor.displayBlockFor(editor.blocks.single as TextBlock).content.text,
+        '**hello**',
+      );
       expect(editor.selection!.extent.offset, 4);
 
       final token = Object();
@@ -290,19 +302,27 @@ void main() {
       addTearDown(s1.dispose);
       final e1 = s1.editor..mode = EditorMode.ir;
       final id1 = e1.blocks.single.id;
-      // 先点进 strong 触发物化为 '**hello** world'，再直接以 live 坐标粘贴
+      // 先进入 strong 触发活跃源缓冲 '**hello** world'，再执行多块粘贴：
+      // 结构操作自动 flush 回 L1 折叠坐标，拆分后两侧均无损保留 strong 语义而不产生残余字面星号。
       e1.updateSelection(
         EditorSelection.collapsed(EditorPosition(blockId: id1, offset: 2)),
       );
-      expect((e1.blocks.single as TextBlock).content.text, '**hello** world');
-      // 模拟在物化态内部多块粘贴
+      expect((e1.blocks.single as TextBlock).content.text, 'hello world');
+      expect(
+        e1.displayBlockFor(e1.blocks.single as TextBlock).content.text,
+        '**hello** world',
+      );
       e1.pasteBlocks([
         TextBlock(id: 'p1', content: EditableTextContent(text: '甲')),
         TextBlock(id: 'p2', content: EditableTextContent(text: '乙')),
       ]);
       expect(s1.tree.content.length, 2);
-      expect(s1.tree.content[0].textContent, '**he甲');
-      expect(s1.tree.content[1].textContent, '乙llo** world');
+      expect(s1.tree.content[0].textContent, 'he甲');
+      expect(s1.tree.content[1].textContent, '乙llo world');
+      expect(
+        const SemanticDocumentCodec().serialize(s1.exportTree()),
+        '**he**甲\n\n乙**llo** world',
+      );
       e1.undo();
       expect(s1.tree.content.single.textContent, 'hello world');
 
@@ -333,11 +353,15 @@ void main() {
       final e2 = s2.editor..mode = EditorMode.ir;
       final b0 = e2.blocks[0].id;
       final b1 = e2.blocks[1].id;
-      // 先进入 b0 粗体使其物化，再拖选跨块（deferIrReconcile=true 模拟真实拖选保留物化态）
+      // 先进入 b0 粗体使其派生活跃源缓冲，再拖选跨块
       e2.updateSelection(
         EditorSelection.collapsed(EditorPosition(blockId: b0, offset: 2)),
       );
-      expect((e2.blocks[0] as TextBlock).content.text, '**hello** world');
+      expect((e2.blocks[0] as TextBlock).content.text, 'hello world');
+      expect(
+        e2.displayBlockFor(e2.blocks[0] as TextBlock).content.text,
+        '**hello** world',
+      );
       // live offset 12 对应 '**hello** wo|rld'（folded offset 8）
       e2.updateSelection(
         EditorSelection(

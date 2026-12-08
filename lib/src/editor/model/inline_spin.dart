@@ -291,15 +291,27 @@ List<int> mapLiveOffsetsToFolded(
   );
 }
 
+/// 行内代码扫描正则（单行、非空、不含反引号；用于代码区间隔离保护）。
+final RegExp _inlineCodeSpanRe = RegExp(r'`([^`\n]+)`');
+
 /// [m] 能否安全物化:字面形态 `open+content+close` 经折叠规则**原样折
-/// 回同 kind/attr/区间**(探针实折)。link 含原子哨兵/嵌套破坏形态与
-/// inlineCode(物化后内容里的 `*` 等会裸奔与外部配对)排除。
+/// 回同 kind/attr/区间**(探针实折)。放开单行无反引号的 `inlineCode`
+/// 安全往返；自动裸链、含原子哨兵链接及无法无损折回的特殊属性/交错形态
+/// 仍留在排除区。
 ///
-/// 公开给状态层做「进入物化」的簇判定(materializeClusterAt)——
-/// 物化准入与 spin 折叠能力必须同口径,否则展开了折不回去。
+/// 公开给状态层与 [IrActiveBlockBuffer] 做源视图派生 —— 物化准入与
+/// spin 折叠能力保持同口径,确保展开后可无损折回。
 bool isRefoldableMark(EditableTextContent c, MarkSpan m) {
-  if (m.kind == MarkKind.inlineCode || c.isBareLink(m)) return false;
+  if (c.isBareLink(m)) return false;
   final inner = c.text.substring(m.start, m.end);
+  if (m.kind == MarkKind.inlineCode) {
+    if (inner.isEmpty ||
+        inner.contains('`') ||
+        inner.contains('\n') ||
+        inner.contains(kAtomChar)) {
+      return false;
+    }
+  }
   if (m.kind == MarkKind.link) {
     // link 可物化(点击进入改 href 的主路径),但 label 含原子哨兵的
     // 嵌套图片链接不拆(物化再折叠会丢原子)。
@@ -327,6 +339,26 @@ bool isRefoldableMark(EditableTextContent c, MarkSpan m) {
       hit.contentLen == inner.length;
 }
 
+/// 将 [cluster] 中的 mark 展开为字面定界符，并同步平移多个偏移 [carets]。
+///
+/// 供 [IrActiveBlockBuffer] 派生单块源视图时复用与 spin 同源的事件排序。
+({
+  EditableTextContent content,
+  List<int> carets,
+  List<(int, int)> exclusions,
+})
+materializeMarksToLiteralMulti(
+  EditableTextContent c,
+  Set<MarkSpan> cluster, {
+  List<int> carets = const [],
+  bool boundaryOutside = true,
+}) => _materializeSetMulti(
+  c,
+  cluster,
+  [for (final p in carets) p.clamp(0, c.length)],
+  boundaryOutside: boundaryOutside,
+);
+
 /// [cluster] 中的 mark 展开为字面(状态层「进入物化」用;与 spin 内部
 /// 物化阶段同一事件排序)。link 的字面 = `[label](href)`(开 `[`、闭
 /// `](href)`,定界符文案本就如此)。
@@ -349,11 +381,12 @@ bool isRefoldableMark(EditableTextContent c, MarkSpan m) {
   return (content: r.content, caret: r.carets.first);
 }
 
-/// 兼容旧名(spin 内部物化判定;link/inlineCode 恒 false 的严格版 ——
-/// spin 的**自动**物化不含 link,link 只在光标进入时显式物化,避免
-/// 每次编辑都把无关 link 展开又折回)。
+/// spin 内部自动物化判定：link 与 inlineCode 仅在 IR 活跃块源缓冲按需展开，
+/// 避免自动 spin 反复拆装无关链接或代码区间。
 bool _refoldableMark(EditableTextContent c, MarkSpan m) =>
-    m.kind != MarkKind.link && isRefoldableMark(c, m);
+    m.kind != MarkKind.link &&
+    m.kind != MarkKind.inlineCode &&
+    isRefoldableMark(c, m);
 
 /// 阶段一产物:物化后内容 + 同步平移后的多个 caret + 排除区(未物化 mark 的新坐标区间)。
 typedef _MaterializedMulti = ({
@@ -671,7 +704,14 @@ final RegExp _paragraphBoundary = RegExp(r'\r?\n[ \t\r]*\n');
     if (best == null || h.start < best!.start) best = h;
   }
 
-  bool allowed(int start, int openLen, int contentLen, int closeLen) {
+  bool allowed(
+    int start,
+    int openLen,
+    int contentLen,
+    int closeLen, {
+    bool isCode = false,
+    List<(int, int)> codeSpans = const [],
+  }) {
     final openEnd = start + openLen;
     final contentEnd = openEnd + contentLen;
     final matchEnd = contentEnd + closeLen;
@@ -681,7 +721,28 @@ final RegExp _paragraphBoundary = RegExp(r'\r?\n[ \t\r]*\n');
       // 仅允许「内容区整体包住排除区」(定界符段不触碰)
       if (!(openEnd <= s && e <= contentEnd)) return false;
     }
+    if (!isCode && codeSpans.isNotEmpty) {
+      for (final (cs, ce) in codeSpans) {
+        final intersects = start < ce && cs < matchEnd;
+        if (!intersects) continue;
+        // 代码区间优先级高于强调/链接/BBCode/HTML：只允许外层内容区整体包住代码区间，
+        // 禁止其他语法定界符落入反引号内部与代码字面字符误配对。
+        if (!(openEnd <= cs && ce <= contentEnd)) return false;
+      }
+    }
     return true;
+  }
+
+  // 预扫段落中的合法字面行内代码区间，供其他语法规则隔离保护。
+  final codeSpans = <(int, int)>[];
+  if (text.contains('`')) {
+    for (final m in _inlineCodeSpanRe.allMatches(text)) {
+      final inner = m.group(1)!;
+      if (inner.contains(kAtomChar)) continue;
+      if (allowed(m.start, 1, inner.length, 1, isCode: true)) {
+        codeSpans.add((m.start, m.end));
+      }
+    }
   }
 
   // caret 守卫(所有 kind 统一):光标驻留的字面对跳过不折。
@@ -710,11 +771,19 @@ final RegExp _paragraphBoundary = RegExp(r'\r?\n[ \t\r]*\n');
     int openLen,
     int contentLen,
     int closeLen,
-    String inner,
-  ) {
+    String inner, {
+    bool isCode = false,
+  }) {
     // 单个换行属于块内 inline 内容；段落边界已在外层隔离。
     if (guarded(start, start + openLen + contentLen + closeLen)) return false;
-    return allowed(start, openLen, contentLen, closeLen);
+    return allowed(
+      start,
+      openLen,
+      contentLen,
+      closeLen,
+      isCode: isCode,
+      codeSpans: codeSpans,
+    );
   }
 
   // link `[label](href)` → link mark(href 进 attr)
@@ -743,9 +812,19 @@ final RegExp _paragraphBoundary = RegExp(r'\r?\n[ \t\r]*\n');
     for (final m in re.allMatches(text)) {
       if (best != null && m.start >= best!.start) break;
       final inner = m.group(1)!;
-      // 行内代码仍遵守原有单行契约，不借强调修复扩大语法范围。
-      if (kind == MarkKind.inlineCode && inner.contains('\n')) continue;
-      if (!valid(m.start, delim.length, inner.length, delim.length, inner)) {
+      // 行内代码仍遵守原有单行契约，且不含原子哨兵。
+      if (kind == MarkKind.inlineCode &&
+          (inner.contains('\n') || inner.contains(kAtomChar))) {
+        continue;
+      }
+      if (!valid(
+        m.start,
+        delim.length,
+        inner.length,
+        delim.length,
+        inner,
+        isCode: kind == MarkKind.inlineCode,
+      )) {
         continue;
       }
       consider((
@@ -833,66 +912,73 @@ typedef InlineSyntaxHit = ({
   String? attr,
 });
 
-/// 只读扫描 [content] 里的全部完整字面标记对(ir 编辑态语法着色用:
-/// 内容段按 kind 上样式、定界符段淡色 —— Vditor「符号可见 + 格式
-/// 保持」)。**不折叠不改模型**,坐标全是 content.text 真实坐标。
+/// 只读扫描 [content] 里的全部完整字面标记对(IR 源视图显隐与语法着色用)。
 ///
-/// 嵌套:命中后对**内容段**递归扫描(`**a*b*c**` → strong 对 + 内层
-/// em 对),深度上限防病态;交错/不完整形态只出外层或不出,展示宁缺
-/// 毋错。排除区语义与折叠扫描一致(不切进未物化 mark)。
+/// **不折叠不改模型**,坐标全是 `content.text` 真实源坐标。
+/// 采用与 [_foldPairsOnly] 同源的虚拟剥离循环并维护原始下标映射，天然支持
+/// 任意层级嵌套（如 `**foo *bar* baz**`、`***x***`、`[**a**](url)`），同时对
+/// `inlineCode` 内部隔离不递归扫描，且不受 32 对上限截断。
 List<InlineSyntaxHit> scanInlineSyntax(EditableTextContent content) {
   if (!hasInlineDelimiterChar(content.text)) return const [];
   final out = <InlineSyntaxHit>[];
+  var cur = content;
+  final orig = List<int>.generate(content.length, (i) => i);
+  var exclusions = <(int, int)>[
+    for (final m in content.marks) (m.start, m.end),
+  ];
+  final maxPasses = content.length + 1;
+  for (var pass = 0; pass < maxPasses; pass++) {
+    final (hit, _) = _findEarliestPair(cur, exclusions);
+    if (hit == null) break;
+    final openEnd = hit.start + hit.openLen;
+    final contentEnd = openEnd + hit.contentLen;
+    final matchEnd = contentEnd + hit.closeLen;
 
-  // [exclusions] 为**当前切片坐标**;递归内容段时外层已保证不切进
-  // 排除区(allowed 检查),子切片传其内部残留的排除区(通常为空)。
-  void scanRange(
-    String text,
-    int base,
-    List<(int, int)> exclusions,
-    int depth,
-  ) {
-    if (depth > 4) return;
-    var slice = text;
-    var offset = base;
-    var ex = exclusions;
-    for (var pass = 0; pass < 32; pass++) {
-      final (hit, _) = _findEarliestPair(EditableTextContent(text: slice), ex);
-      if (hit == null) break;
+    // 仅登记开/闭定界符各自在原始源串中连续的合法嵌套命中。
+    final origStart = orig[hit.start];
+    final origOpenLast = orig[openEnd - 1];
+    final origCloseStart = orig[contentEnd];
+    final origCloseLast = orig[matchEnd - 1];
+    final openContiguous = (origOpenLast - origStart + 1) == hit.openLen;
+    final closeContiguous =
+        (origCloseLast - origCloseStart + 1) == hit.closeLen;
+    if (openContiguous &&
+        closeContiguous &&
+        origCloseStart >= origOpenLast + 1) {
       out.add((
-        start: offset + hit.start,
+        start: origStart,
         openLen: hit.openLen,
-        contentLen: hit.contentLen,
+        contentLen: origCloseStart - (origOpenLast + 1),
         closeLen: hit.closeLen,
         kind: hit.kind,
         attr: hit.attr,
       ));
-      // 内容段递归(嵌套着色;内容包住的排除区换算进子坐标)
-      final innerStart = hit.start + hit.openLen;
-      final innerEnd = innerStart + hit.contentLen;
-      final inner = slice.substring(innerStart, innerEnd);
-      if (hasInlineDelimiterChar(inner)) {
-        scanRange(inner, offset + innerStart, [
-          for (final (s, e) in ex)
-            if (s >= innerStart && e <= innerEnd)
-              (s - innerStart, e - innerStart),
-        ], depth + 1);
-      }
-      // 跳过本命中继续扫尾部
-      final matchEnd = innerEnd + hit.closeLen;
-      if (matchEnd >= slice.length) break;
-      ex = [
-        for (final (s, e) in ex)
-          if (s >= matchEnd) (s - matchEnd, e - matchEnd),
-      ];
-      offset += matchEnd;
-      slice = slice.substring(matchEnd);
     }
-  }
 
-  scanRange(content.text, 0, [
-    for (final m in content.marks) (m.start, m.end),
-  ], 0);
-  out.sort((a, b) => a.start.compareTo(b.start));
+    // 虚拟剥离开闭定界符，保留内容段及其原始源下标供外层嵌套继续识别。
+    cur = cur.delete(contentEnd, matchEnd).delete(hit.start, openEnd);
+    orig.removeRange(contentEnd, matchEnd);
+    orig.removeRange(hit.start, openEnd);
+
+    // 同步平移排除区；inlineCode 内容进入排除区，阻止内部符号被外层或内层误扫。
+    exclusions = [
+      for (final (s, e) in exclusions)
+        if (s >= matchEnd)
+          (s - hit.openLen - hit.closeLen, e - hit.openLen - hit.closeLen)
+        else if (s >= openEnd)
+          (s - hit.openLen, e - hit.openLen)
+        else
+          (s, e),
+      if (hit.kind == MarkKind.inlineCode)
+        (hit.start, hit.start + hit.contentLen),
+    ];
+  }
+  out.sort((a, b) {
+    final byStart = a.start.compareTo(b.start);
+    if (byStart != 0) return byStart;
+    final aEnd = a.start + a.openLen + a.contentLen + a.closeLen;
+    final bEnd = b.start + b.openLen + b.contentLen + b.closeLen;
+    return bEnd.compareTo(aEnd);
+  });
   return out;
 }

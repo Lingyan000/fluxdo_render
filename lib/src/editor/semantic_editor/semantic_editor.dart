@@ -25,15 +25,15 @@ part 'media_projection.dart';
 part 'block_projection.dart';
 part 'export_operations.dart';
 
-const _semanticMarkOrder = [
-  'em',
-  'strong',
-  'underline',
-  'strikethrough',
-  'spoiler',
-  'link',
-  'code',
-];
+const _semanticMarkRank = {
+  'em': 0,
+  'strong': 1,
+  'underline': 2,
+  'strikethrough': 3,
+  'spoiler': 4,
+  'link': 5,
+  'code': 6,
+};
 
 class SemanticEditorUnsupported implements Exception {
   const SemanticEditorUnsupported(this.message);
@@ -52,21 +52,70 @@ const _kinds = {
   'spoiler': MarkKind.spoilerInline,
 };
 
+const _semanticKindToType = {
+  MarkKind.em: 'em',
+  MarkKind.strong: 'strong',
+  MarkKind.inlineCode: 'code',
+  MarkKind.link: 'link',
+  MarkKind.underline: 'underline',
+  MarkKind.lineThrough: 'strikethrough',
+  MarkKind.spoilerInline: 'spoiler',
+};
+
+const _expandableContainers = {
+  'callout',
+  'wrap',
+  'spoiler',
+  'blockquote',
+  'quote',
+  'list_item',
+  'ordered_list',
+  'bullet_list',
+};
+
 /// 原树是唯一事实来源；投影块 id 只在本实例内稳定。
 /// 未支持的结构操作显式失败，不从扁平块猜测丢失的容器边界。
 class SemanticEditorProjection {
-  SemanticEditorProjection._(this.source);
+  /// 测试可见：统计全树 `SemanticEditorProjection.project` 执行次数（仅 debug/test 模式计数）。
+  @visibleForTesting
+  static int debugFullProjectCount = 0;
+
+  /// 测试可见：统计 `synchronizeSnapshot` 命中原位快路径次数（仅 debug/test 模式计数）。
+  @visibleForTesting
+  static int debugFastPathCount = 0;
+
+  SemanticEditorProjection._(this.source)
+    : _blocks = [],
+      _sources = {},
+      _paths = {},
+      _transients = {};
+
+  SemanticEditorProjection._fast(
+    this.source, {
+    required List<EditorBlock> blocks,
+    required Map<String, SemanticNode> sources,
+    required Map<String, String> paths,
+    required Map<Object, List<String>> transients,
+  }) : _blocks = blocks,
+       _sources = sources,
+       _paths = paths,
+       _transients = transients;
+
   final SemanticNode source;
-  final List<EditorBlock> _blocks = [];
-  final Map<String, SemanticNode> _sources = {};
-  final Map<String, String> _paths = {};
+  final List<EditorBlock> _blocks;
+  final Map<String, SemanticNode> _sources;
+  final Map<String, String> _paths;
   // token 绑定稳定块来源，不用节点值相等判断身份。
-  final Map<Object, List<String>> _transients = {};
+  final Map<Object, List<String>> _transients;
   SemanticEditorProjection? _stalePadPruned;
   List<EditorBlock> get blocks => List.unmodifiable(_blocks);
   Map<String, SemanticNode> get sources => Map.unmodifiable(_sources);
 
   factory SemanticEditorProjection.project(SemanticNode source) {
+    assert(() {
+      debugFullProjectCount++;
+      return true;
+    }());
     if (source.type != 'doc') {
       throw const SemanticEditorUnsupported('根节点必须是 doc');
     }
@@ -338,7 +387,28 @@ class SemanticEditorProjection {
     List<EditorBlock> current, {
     EditorStructureIntent? intent,
   }) {
-    _validateTransients(this, current);
+    if (_transients.isNotEmpty) {
+      _validateTransients(this, current);
+    }
+    // 文本编辑快路径：无虚拟落点且为原位同块表编辑（不含 addImageAtomToGrid 跨块迁图）时，
+    // 跳过全树重投影与全树旧节点收集，仅校验受改块及受改路径祖先链。
+    if (_sources.length == _blocks.length) {
+      if (intent == null) {
+        final inPlace = _synchronizeInPlace(current);
+        if (inPlace != null) {
+          return _buildFastPathSnapshot(current, inPlace);
+        }
+      } else if (intent.command != 'addImageAtomToGrid' &&
+          _canSynchronizeInPlaceWithIntent(current)) {
+        final inPlace = _synchronizeInPlace(
+          current,
+          allowNewAtoms: intent.command == 'insertAtom',
+        );
+        if (inPlace != null) {
+          return _buildFastPathSnapshot(current, inPlace);
+        }
+      }
+    }
     final tree = intent == null
         ? synchronize(current)
         : _applyStructureIntent(this, current, intent);
@@ -428,19 +498,154 @@ class SemanticEditorProjection {
     return result;
   }
 
-  SemanticNode synchronize(List<EditorBlock> current, {bool allowNewAtoms = false}) {
-    if (current.length != _blocks.length ||
-        !listEquals(
-          current.map((b) => b.id).toList(),
-          _blocks.map((b) => b.id).toList(),
-        )) {
-      return _synchronizeStructure(this, current);
+  /// 快路径快照构建：仅对受改块做回投影一致性校验，未改块直接复用旧引用，
+  /// 并按受改路径做定点 Schema 校验。
+  SemanticEditorProjection _buildFastPathSnapshot(
+    List<EditorBlock> current,
+    _InPlaceSyncResult inPlace,
+  ) {
+    assert(() {
+      debugFastPathCount++;
+      return true;
+    }());
+    final changedIndices = inPlace.changedBlockIndices;
+    if (changedIndices.isEmpty) {
+      if (_transients.isEmpty) {
+        return this;
+      }
+      final snap = SemanticEditorProjection._fast(
+        inPlace.tree,
+        blocks: _blocks,
+        sources: _sources,
+        paths: _paths,
+        transients: Map<Object, List<String>>.of(_transients),
+      );
+      _checkSemanticTreeFastDelta(this, snap, const {});
+      return snap;
+    }
+
+    final nextBlocks = List<EditorBlock>.of(_blocks);
+    final nextSources = Map<String, SemanticNode>.of(_sources);
+    final schemaChangedPaths = <String, SemanticNode>{};
+
+    for (final idx in changedIndices) {
+      final actual = current[idx];
+      final path = _paths[actual.id]!;
+      final oldNode = _sources[actual.id]!;
+      final newNode = inPlace.changedNodesByPath[path]!;
+      _validateFastPathBlock(actual, newNode);
+      nextBlocks[idx] = actual;
+      nextSources[actual.id] = newNode;
+      if (!identical(newNode, oldNode)) {
+        schemaChangedPaths[path] = newNode;
+      }
+    }
+
+    final snap = SemanticEditorProjection._fast(
+      inPlace.tree,
+      blocks: nextBlocks,
+      sources: nextSources,
+      paths: _paths,
+      transients: _transients.isEmpty
+          ? <Object, List<String>>{}
+          : Map<Object, List<String>>.of(_transients),
+    );
+    _checkSemanticTreeFastDelta(this, snap, schemaChangedPaths);
+    return snap;
+  }
+
+  static void _validateFastPathBlock(
+    EditorBlock actual,
+    SemanticNode newNode,
+  ) {
+    if (actual is TextBlock) {
+      final validTextNode =
+          (newNode.type == 'paragraph' || newNode.type == 'heading') &&
+          (newNode.type != 'heading' ||
+              (newNode.attrs['level'] is int &&
+                  (newNode.attrs['level'] as int) >= 1 &&
+                  (newNode.attrs['level'] as int) <= 6));
+      final projectedInline = validTextNode ? _inline(newNode) : null;
+      if (projectedInline == null) {
+        throw const SemanticEditorUnsupported('结构投影不透明边界不一致');
+      }
+      final expectedLevel =
+          newNode.type == 'heading' ? newNode.attrs['level'] as int : 1;
+      if (!_sameEditableContent(projectedInline, actual.content) ||
+          expectedLevel != actual.headingLevel) {
+        throw const SemanticEditorUnsupported('结构投影语义不一致');
+      }
+      return;
+    }
+    if (actual is IslandBlock) {
+      final isTextNode =
+          (newNode.type == 'paragraph' || newNode.type == 'heading') &&
+          (newNode.type != 'heading' ||
+              (newNode.attrs['level'] is int &&
+                  (newNode.attrs['level'] as int) >= 1 &&
+                  (newNode.attrs['level'] as int) <= 6)) &&
+          _inline(newNode) != null;
+      if (isTextNode) {
+        throw const SemanticEditorUnsupported('结构投影不透明边界不一致');
+      }
+      if (_projectMedia(newNode, actual.id) != null) return;
+      if (_projectSemanticBlock(newNode, actual.id) != null) return;
+      if (newNode.type == 'doc') {
+        throw const SemanticEditorUnsupported('结构投影块数不一致');
+      }
+      if (newNode.type == 'details') {
+        if (newNode.content.length > 1 &&
+            newNode.content.first.type == 'summary') {
+          throw const SemanticEditorUnsupported('结构投影块数不一致');
+        }
+      } else if (_expandableContainers.contains(newNode.type) &&
+          newNode.content.isNotEmpty) {
+        throw const SemanticEditorUnsupported('结构投影块数不一致');
+      }
+      return;
+    }
+    throw const SemanticEditorUnsupported('结构投影不透明边界不一致');
+  }
+
+  /// 对齐 `_applyStructureIntent` 的原位编辑前置条件：
+  /// 未改块直接 `identical` O(1) 短路，仅允许同 ID 文本块改 content/headingLevel
+  /// 或同 ID 同容器岛块更新；块类型、列表或容器变化必须返回 false 回退结构意图。
+  bool _canSynchronizeInPlaceWithIntent(List<EditorBlock> current) {
+    if (current.length != _blocks.length) return false;
+    for (var i = 0; i < current.length; i++) {
+      final a = _blocks[i], b = current[i];
+      if (identical(a, b)) continue;
+      if (a.id != b.id) return false;
+      if (a is TextBlock && b is TextBlock) {
+        if (a.copyWith(content: b.content, headingLevel: b.headingLevel) != b) {
+          return false;
+        }
+      } else if (a is IslandBlock && b is IslandBlock) {
+        if (!listEquals(a.containers, b.containers)) return false;
+      } else {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  _InPlaceSyncResult? _synchronizeInPlace(
+    List<EditorBlock> current, {
+    bool allowNewAtoms = false,
+  }) {
+    if (current.length != _blocks.length) return null;
+    for (var i = 0; i < current.length; i++) {
+      if (current[i].id != _blocks[i].id) return null;
     }
     final changes = <String, SemanticNode>{};
+    final changedBlockIndices = <int>[];
     for (var i = 0; i < current.length; i++) {
       final old = _blocks[i], next = current[i];
-      final reorderedGrid = old is IslandBlock && next is IslandBlock &&
-          old.node is ImageGridNode && next.node is ImageGridNode &&
+      if (identical(old, next)) continue;
+      final reorderedGrid = old is IslandBlock &&
+          next is IslandBlock &&
+          old.node is ImageGridNode &&
+          next.node is ImageGridNode &&
           !identical(old.node, next.node);
       if (old == next && !reorderedGrid) continue;
       final node = _sources[old.id];
@@ -453,6 +658,7 @@ class SemanticEditorProjection {
             _synchronizeSemanticBlock(node, old.node, next.node);
         if (media != null) {
           changes[_paths[old.id]!] = media;
+          changedBlockIndices.add(i);
           continue;
         }
       }
@@ -473,19 +679,37 @@ class SemanticEditorProjection {
             : {...node.attrs, 'level': next.headingLevel},
         content: old.content == next.content
             ? null
-            : _rewrite(node, old.content, next.content, allowNewAtoms: allowNewAtoms),
+            : _rewrite(
+                node,
+                old.content,
+                next.content,
+                allowNewAtoms: allowNewAtoms,
+              ),
+      );
+      changedBlockIndices.add(i);
+    }
+    if (changes.isEmpty) {
+      return _InPlaceSyncResult(
+        tree: source,
+        changedNodesByPath: const {},
+        changedBlockIndices: const [],
       );
     }
-    SemanticNode visit(SemanticNode n, String path) {
-      if (changes.containsKey(path)) return changes[path]!;
-      final children = [
-        for (var i = 0; i < n.content.length; i++)
-          visit(n.content[i], '$path/$i'),
-      ];
-      return listEquals(children, n.content) ? n : n.copy(content: children);
-    }
+    final tree = _applyPathChanges(source, changes);
+    return _InPlaceSyncResult(
+      tree: tree,
+      changedNodesByPath: changes,
+      changedBlockIndices: changedBlockIndices,
+    );
+  }
 
-    return visit(source, '');
+  SemanticNode synchronize(
+    List<EditorBlock> current, {
+    bool allowNewAtoms = false,
+  }) {
+    final inPlace = _synchronizeInPlace(current, allowNewAtoms: allowNewAtoms);
+    if (inPlace != null) return inPlace.tree;
+    return _synchronizeStructure(this, current);
   }
 
   /// 单一连续替换的来源归属；无法唯一归属 attrs 的跨段替换必须拒绝。
@@ -496,108 +720,310 @@ class SemanticEditorProjection {
     bool allowNewAtoms = false,
   }) {
     if (parent.content.any((n) => n.type == 'html_inline' || n.type == 'check')) {
-      return _rewriteSemanticNested(parent, old, next, allowNewAtoms: allowNewAtoms);
+      return _rewriteSemanticNested(
+        parent,
+        old,
+        next,
+        allowNewAtoms: allowNewAtoms,
+      );
     }
-    if (next.softBreaks.any(
-      (offset) =>
-          offset < 0 || offset >= next.length || next.text[offset] != '\n',
-    )) {
-      throw const SemanticEditorUnsupported('软换行坐标与文本不一致');
-    }
-    // 文本变化时不能把相邻的 FFFC 当作同一个来源；优先匹配保留的实例。
-    bool sameUnit(int a, int b) {
-      if (old.text[a] != next.text[b]) return false;
-      if (old.text == next.text || !old.atoms.containsKey(a)) return true;
-      final atom = next.atoms[b];
-      if (old.atoms.values.any((value) => identical(value, atom))) {
-        return identical(old.atoms[a], atom);
+    for (final offset in next.softBreaks) {
+      if (offset < 0 ||
+          offset >= next.length ||
+          next.text.codeUnitAt(offset) != 0x0A) {
+        throw const SemanticEditorUnsupported('软换行坐标与文本不一致');
       }
-      return old.atoms[a] == atom;
     }
 
-    var prefix = 0, suffix = 0;
-    while (prefix < old.length &&
-        prefix < next.length &&
-        sameUnit(prefix, prefix)) {
-      prefix++;
+    // 文本变化时不能把相邻的 FFFC 当作同一个来源；优先匹配保留的实例。
+    final textUnchanged =
+        identical(old.text, next.text) || old.text == next.text;
+    var prefix = 0;
+    var suffix = 0;
+    if (textUnchanged) {
+      prefix = old.length;
+    } else {
+      final Set<InlineNode>? oldAtomIdentities = old.atoms.isNotEmpty
+          ? (Set<InlineNode>.identity()..addAll(old.atoms.values))
+          : null;
+      bool sameUnit(int a, int b) {
+        if (old.text.codeUnitAt(a) != next.text.codeUnitAt(b)) return false;
+        if (!old.atoms.containsKey(a)) return true;
+        final atom = next.atoms[b];
+        if (atom != null && oldAtomIdentities!.contains(atom)) {
+          return identical(old.atoms[a], atom);
+        }
+        return old.atoms[a] == atom;
+      }
+
+      final minLen = old.length < next.length ? old.length : next.length;
+      while (prefix < minLen && sameUnit(prefix, prefix)) {
+        prefix++;
+      }
+      final maxSuffix = minLen - prefix;
+      while (suffix < maxSuffix &&
+          sameUnit(old.length - suffix - 1, next.length - suffix - 1)) {
+        suffix++;
+      }
     }
-    while (suffix < old.length - prefix &&
-        suffix < next.length - prefix &&
-        sameUnit(old.length - suffix - 1, next.length - suffix - 1)) {
-      suffix++;
-    }
-    final origins = <SemanticNode>[];
+
+    // 预扫描 parent.content：建偏移区间、缓存 atom/break 判定、预索引候选 mark 与复用桶。
+    bool isAutoMark(SemanticMark m) =>
+        m.attrs['markup'] == 'linkify' || m.attrs['markup'] == 'bare';
+
+    final origNodes = <_InlineOriginInfo>[];
+    final nonLinkCandidates = <String, _MarkCandidateBucket>{};
+    final linkCandidates = <(Object?, bool), _MarkCandidateBucket>{};
+    final oldNodesByKey = <(String, String?), List<SemanticNode>>{};
+
+    var oldCursor = 0;
     for (final n in parent.content) {
-      origins.addAll(List.filled(_semanticInlineLength(n), n));
+      final atom = _semanticInlineAtom(n);
+      final isBreak = atom == null && _semanticInlineBreak(n);
+      final isPlainText = n.type == 'text' && atom == null;
+      final len = (atom != null || isBreak) ? 1 : n.text!.length;
+      origNodes.add(
+        _InlineOriginInfo(
+          start: oldCursor,
+          end: oldCursor + len,
+          node: n,
+          atom: atom,
+          isBreak: isBreak,
+          isPlainText: isPlainText,
+        ),
+      );
+      oldCursor += len;
+
+      (oldNodesByKey[(n.type, n.text)] ??= <SemanticNode>[]).add(n);
+      for (final m in n.marks) {
+        if (m.type == 'link') {
+          final key = (m.attrs['href'], isAutoMark(m));
+          final bucket = linkCandidates[key];
+          if (bucket == null) {
+            linkCandidates[key] = _MarkCandidateBucket(m);
+          } else if (!bucket.ambiguous &&
+              !sameSemanticMarks([m], [bucket.first])) {
+            bucket.ambiguous = true;
+          }
+        } else {
+          final bucket = nonLinkCandidates[m.type];
+          if (bucket == null) {
+            nonLinkCandidates[m.type] = _MarkCandidateBucket(m);
+          } else if (!bucket.ambiguous &&
+              !sameSemanticMarks([m], [bucket.first])) {
+            bucket.ambiguous = true;
+          }
+        }
+      }
     }
+
+    // 计算替换窗口的新增文本归属，跨不同 text attrs 必须拒绝。
+    final oldEditEnd = old.length - suffix;
+    final nextEditEnd = next.length - suffix;
     SemanticNode? insertedOrigin;
-    final affected = origins
-        .sublist(prefix, old.length - suffix)
-        .where((n) => n.type == 'text' && _semanticInlineAtom(n) == null)
-        .toList();
-    if (affected.isNotEmpty) {
-      insertedOrigin = affected.first;
-      if (affected.any((n) => !mapEquals(n.attrs, insertedOrigin!.attrs))) {
+    var hasAffectedPlainText = false;
+    for (final info in origNodes) {
+      if (info.end <= prefix) continue;
+      if (info.start >= oldEditEnd) break;
+      if (!info.isPlainText) continue;
+      if (!hasAffectedPlainText) {
+        hasAffectedPlainText = true;
+        insertedOrigin = info.node;
+      } else if (!mapEquals(info.node.attrs, insertedOrigin!.attrs)) {
         throw const SemanticEditorUnsupported('跨不同 text attrs 的替换归属不明确');
       }
-    } else if (origins.isNotEmpty) {
-      final nearby = origins[prefix == 0 ? 0 : prefix - 1];
-      insertedOrigin =
-          nearby.type == 'text' && _semanticInlineAtom(nearby) == null
-          ? nearby
-          : null;
     }
-    final mapped = <SemanticNode?>[
-      ...origins.take(prefix),
-      ...List<SemanticNode?>.filled(
-        next.length - prefix - suffix,
-        insertedOrigin,
-      ),
-      ...origins.skip(old.length - suffix),
-    ];
-    if (allowNewAtoms) {
-      for (final entry in next.atoms.entries) {
-        if (mapped[entry.key] == null || _semanticInlineAtom(mapped[entry.key]!) == null) {
-          mapped[entry.key] = _newSemanticAtom(entry.value);
+    if (!hasAffectedPlainText && oldCursor > 0) {
+      final nearbyOffset = prefix == 0 ? 0 : prefix - 1;
+      for (final info in origNodes) {
+        if (nearbyOffset >= info.start && nearbyOffset < info.end) {
+          insertedOrigin = info.isPlainText ? info.node : null;
+          break;
         }
       }
     }
+
     _validateSemanticAtomEdit(old, next);
-    final result = <SemanticNode>[];
-    for (var i = 0; i < next.length; i++) {
-      final atom = next.atoms[i];
-      if (atom != null) {
-        final origin = mapped[i];
-        if (origin == null || _semanticInlineAtom(origin) == null) {
-          throw const SemanticEditorUnsupported('新增或移动 atom 来源不明确');
-        }
-        if (old.text != next.text && _semanticInlineAtom(origin) != atom) {
-          throw const SemanticEditorUnsupported('文本与 atom 同时变化的来源有歧义');
+    if (next.length == 0) return const [];
+
+    // 按 [0, prefix)、[prefix, nextEditEnd)、[nextEditEnd, next.length) 构造来源区间序列。
+    final originSegments = <_OriginSegment>[];
+    if (prefix > 0) {
+      for (final info in origNodes) {
+        if (info.start >= prefix) break;
+        final segEnd = info.end < prefix ? info.end : prefix;
+        if (segEnd > info.start) {
+          originSegments.add(
+            _OriginSegment(
+              start: info.start,
+              end: segEnd,
+              node: info.node,
+              atom: info.atom,
+              isBreak: info.isBreak,
+              isPlainText: info.isPlainText,
+              isWholeUnmodifiedTextNode:
+                  info.isPlainText && info.end <= prefix,
+            ),
+          );
         }
       }
+    }
+    if (prefix < nextEditEnd) {
+      originSegments.add(
+        _OriginSegment(
+          start: prefix,
+          end: nextEditEnd,
+          node: insertedOrigin,
+          atom: null,
+          isBreak: false,
+          isPlainText: insertedOrigin != null,
+          isWholeUnmodifiedTextNode: false,
+        ),
+      );
+    }
+    if (suffix > 0) {
+      final shift = nextEditEnd - oldEditEnd;
+      for (final info in origNodes) {
+        if (info.end <= oldEditEnd) continue;
+        final segStart = info.start > oldEditEnd ? info.start : oldEditEnd;
+        if (info.end > segStart) {
+          originSegments.add(
+            _OriginSegment(
+              start: segStart + shift,
+              end: info.end + shift,
+              node: info.node,
+              atom: info.atom,
+              isBreak: info.isBreak,
+              isPlainText: info.isPlainText,
+              isWholeUnmodifiedTextNode:
+                  info.isPlainText && info.start >= oldEditEnd,
+            ),
+          );
+        }
+      }
+    }
+
+    _OriginSegment originAt(int offset) {
+      var lo = 0;
+      var hi = originSegments.length - 1;
+      while (lo <= hi) {
+        final mid = (lo + hi) >> 1;
+        final seg = originSegments[mid];
+        if (offset < seg.start) {
+          hi = mid - 1;
+        } else if (offset >= seg.end) {
+          lo = mid + 1;
+        } else {
+          return seg;
+        }
+      }
+      return originSegments.last;
+    }
+
+    // 显式允许新增 atom 时为无原子来源的哨兵位置构造新语义节点。
+    Map<int, ({SemanticNode node, InlineNode? atom})>? atomOverrides;
+    if (allowNewAtoms && next.atoms.isNotEmpty) {
+      for (final entry in next.atoms.entries) {
+        final seg = originAt(entry.key);
+        if (seg.node == null || seg.atom == null) {
+          final created = _newSemanticAtom(entry.value);
+          (atomOverrides ??= {})[entry.key] = (
+            node: created,
+            atom: _semanticInlineAtom(created),
+          );
+        }
+      }
+    }
+
+    // 收集有序切点：来源边界、mark 起止边界、atom 边界、换行符边界。
+    final cuts = <int>[0, next.length];
+    for (final seg in originSegments) {
+      cuts.add(seg.start);
+      cuts.add(seg.end);
+    }
+
+    final effectiveSpans = <_ActiveMarkEntry>[];
+    for (var idx = 0; idx < next.marks.length; idx++) {
+      final span = next.marks[idx];
+      final start = span.start < 0 ? 0 : span.start;
+      final end = span.end > next.length ? next.length : span.end;
+      if (start < end) {
+        effectiveSpans.add(
+          _ActiveMarkEntry(start: start, end: end, order: idx, span: span),
+        );
+        cuts.add(start);
+        cuts.add(end);
+      }
+    }
+    if (effectiveSpans.length > 1) {
+      effectiveSpans.sort((a, b) {
+        final c = a.start.compareTo(b.start);
+        return c != 0 ? c : a.order.compareTo(b.order);
+      });
+    }
+
+    for (final pos in next.atoms.keys) {
+      cuts.add(pos);
+      cuts.add(pos + 1);
+    }
+    var nlPos = next.text.indexOf('\n');
+    while (nlPos >= 0) {
+      cuts.add(nlPos);
+      cuts.add(nlPos + 1);
+      nlPos = next.text.indexOf('\n', nlPos + 1);
+    }
+
+    cuts.sort();
+    var uniqueLen = 1;
+    for (var i = 1; i < cuts.length; i++) {
+      if (cuts[i] != cuts[uniqueLen - 1]) {
+        cuts[uniqueLen++] = cuts[i];
+      }
+    }
+
+    SemanticNode reuseOrKeep(SemanticNode rawNode) {
+      final node =
+          rawNode.type == 'text' &&
+                  rawNode.attrs.containsKey('literalSource') &&
+                  rawNode.attrs['literalSource'] != rawNode.text
+              ? rawNode.copy(attrs: _attrsWithoutLiteralSource(rawNode.attrs))
+              : rawNode;
+      final bucket = oldNodesByKey[(node.type, node.text)];
+      if (bucket != null) {
+        for (final oldNode in bucket) {
+          if (listEquals(oldNode.content, node.content) &&
+              mapEquals(oldNode.attrs, node.attrs) &&
+              sameSemanticMarks(oldNode.marks, node.marks)) {
+            return oldNode;
+          }
+        }
+      }
+      return node;
+    }
+
+    List<SemanticMark> resolveMarks(
+      SemanticNode? originNode,
+      List<_ActiveMarkEntry> activeSpans,
+    ) {
+      if (activeSpans.isEmpty) return const <SemanticMark>[];
       final marks = <SemanticMark>[];
-      for (final span in next.marks.where((m) => m.start <= i && i < m.end)) {
-        final type = _kinds.entries
-            .where((e) => e.value == span.kind)
-            .firstOrNull
-            ?.key;
-        if (type == null) throw const SemanticEditorUnsupported('新增 mark 尚未适配');
+      final originMarks = originNode?.marks;
+      for (final entry in activeSpans) {
+        final span = entry.span;
+        final type = _semanticKindToType[span.kind];
+        if (type == null) {
+          throw const SemanticEditorUnsupported('新增 mark 尚未适配');
+        }
         final wantsAutoLink = type == 'link' && span.isAutoLink == true;
-        bool isAutoMark(SemanticMark m) =>
-            {'linkify', 'bare'}.contains(m.attrs['markup']);
-        final candidates = parent.content
-            .expand((n) => n.marks)
-            .where(
-              (m) =>
-                  m.type == type &&
-                  (type != 'link' ||
-                      (m.attrs['href'] == span.attr &&
-                          isAutoMark(m) == wantsAutoLink)),
-            )
-            .toList();
-        final originMark = mapped[i]?.marks
-            .where((m) => m.type == type)
-            .firstOrNull;
+        SemanticMark? originMark;
+        if (originMarks != null) {
+          for (final m in originMarks) {
+            if (m.type == type) {
+              originMark = m;
+              break;
+            }
+          }
+        }
         final SemanticMark? local;
         if (originMark == null) {
           local = null;
@@ -619,43 +1045,139 @@ class SemanticEditorProjection {
         } else {
           local = originMark;
         }
-        if (local == null &&
-            candidates.any(
-              (m) => !sameSemanticMarks([m], [candidates.first]),
-            )) {
-          throw const SemanticEditorUnsupported('mark 未知属性来源有歧义');
+        if (local != null) {
+          marks.add(local);
+        } else {
+          final bucket = type == 'link'
+              ? linkCandidates[(span.attr, wantsAutoLink)]
+              : nonLinkCandidates[type];
+          if (bucket != null && bucket.ambiguous) {
+            throw const SemanticEditorUnsupported('mark 未知属性来源有歧义');
+          }
+          marks.add(
+            bucket?.first ??
+                SemanticMark(
+                  type,
+                  type == 'link'
+                      ? {
+                          'href': span.attr,
+                          if (wantsAutoLink) 'markup': 'linkify',
+                        }
+                      : const {},
+                ),
+          );
         }
-        marks.add(
-          local ??
-              candidates.firstOrNull ??
-              SemanticMark(
-                type,
-                type == 'link'
-                    ? {
-                        'href': span.attr,
-                        if (wantsAutoLink) 'markup': 'linkify',
-                      }
-                    : const {},
-              ),
+      }
+      if (marks.length > 1) {
+        marks.sort(
+          (a, b) => (_semanticMarkRank[a.type] ?? -1).compareTo(
+            _semanticMarkRank[b.type] ?? -1,
+          ),
         );
       }
-      marks.sort(
-        (a, b) => _semanticMarkOrder
-            .indexOf(a.type)
-            .compareTo(_semanticMarkOrder.indexOf(b.type)),
+      return marks;
+    }
+
+    final result = <SemanticNode>[];
+    var hasPending = false;
+    var pendingStart = 0;
+    var pendingEnd = 0;
+    var pendingAttrs = const <String, dynamic>{};
+    var pendingMarks = const <SemanticMark>[];
+    SemanticNode? pendingLastOrigin;
+    SemanticNode? pendingExactNode;
+
+    void flushPending() {
+      if (!hasPending) return;
+      hasPending = false;
+      final exact = pendingExactNode;
+      pendingExactNode = null;
+      if (exact != null &&
+          sameSemanticMarks(exact.marks, pendingMarks) &&
+          (!exact.attrs.containsKey('literalSource') ||
+              exact.attrs['literalSource'] == exact.text)) {
+        final bucket = oldNodesByKey[(exact.type, exact.text)];
+        if (bucket != null &&
+            bucket.isNotEmpty &&
+            identical(bucket.first, exact)) {
+          result.add(exact);
+        } else {
+          result.add(reuseOrKeep(exact));
+        }
+        return;
+      }
+      final text = next.text.substring(pendingStart, pendingEnd);
+      result.add(
+        reuseOrKeep(
+          SemanticNode(
+            'text',
+            text: text,
+            attrs: pendingAttrs,
+            marks: pendingMarks,
+          ),
+        ),
       );
+    }
+
+    var origCursor = 0;
+    var markCursor = 0;
+    final activeSpans = <_ActiveMarkEntry>[];
+
+    for (var s = 0; s < uniqueLen - 1; s++) {
+      final segStart = cuts[s];
+      final segEnd = cuts[s + 1];
+
+      while (origCursor < originSegments.length - 1 &&
+          originSegments[origCursor].end <= segStart) {
+        origCursor++;
+      }
+      final seg = originSegments[origCursor];
+
+      if (activeSpans.isNotEmpty) {
+        activeSpans.removeWhere((e) => e.end <= segStart);
+      }
+      var addedSpan = false;
+      while (markCursor < effectiveSpans.length &&
+          effectiveSpans[markCursor].start <= segStart) {
+        final candidate = effectiveSpans[markCursor++];
+        if (candidate.end > segStart) {
+          activeSpans.add(candidate);
+          addedSpan = true;
+        }
+      }
+      if (addedSpan && activeSpans.length > 1) {
+        activeSpans.sort((a, b) => a.order.compareTo(b.order));
+      }
+
+      final atom = segEnd - segStart == 1 ? next.atoms[segStart] : null;
       if (atom != null) {
-        final rewritten = _rewriteSemanticAtom(mapped[i]!, atom);
+        flushPending();
+        final override = atomOverrides?[segStart];
+        final origin = override != null ? override.node : seg.node;
+        final originAtom = override != null ? override.atom : seg.atom;
+        if (origin == null || originAtom == null) {
+          throw const SemanticEditorUnsupported('新增或移动 atom 来源不明确');
+        }
+        if (!textUnchanged && originAtom != atom) {
+          throw const SemanticEditorUnsupported('文本与 atom 同时变化的来源有歧义');
+        }
+        final resolvedMarks = resolveMarks(origin, activeSpans);
+        final marks = resolvedMarks.isEmpty
+            ? <SemanticMark>[]
+            : List<SemanticMark>.of(resolvedMarks);
+        final rewritten = _rewriteSemanticAtom(origin, atom);
         if (atom is LinkRun &&
             rewritten.type != 'hashtag' &&
             rewritten.type != 'onebox_inline') {
           marks.add(rewritten.marks.firstWhere((m) => m.type == 'link'));
         }
-        marks.sort(
-          (a, b) => _semanticMarkOrder
-              .indexOf(a.type)
-              .compareTo(_semanticMarkOrder.indexOf(b.type)),
-        );
+        if (marks.length > 1) {
+          marks.sort(
+            (a, b) => (_semanticMarkRank[a.type] ?? -1).compareTo(
+              _semanticMarkRank[b.type] ?? -1,
+            ),
+          );
+        }
         // 格式集合未变化时保留原来源顺序与实例；新增/删除格式时按 schema 规范顺序排列。
         final sameSet =
             rewritten.marks.length == marks.length &&
@@ -667,87 +1189,197 @@ class SemanticEditorProjection {
         if (_semanticInlineAtom(marked) == null) {
           throw const SemanticEditorUnsupported('atom 格式来源无法无损表达');
         }
-        result.add(marked);
+        result.add(reuseOrKeep(marked));
         continue;
       }
-      final textOrigin = mapped[i];
-      if (next.text[i] == '\n') {
-        final origin = textOrigin != null && _semanticInlineBreak(textOrigin)
-            ? textOrigin
-            : null;
-        final soft = next.softBreaks.contains(i);
+
+      final marks = resolveMarks(seg.node, activeSpans);
+
+      if (segEnd - segStart == 1 && next.text.codeUnitAt(segStart) == 0x0A) {
+        flushPending();
+        final origin = seg.isBreak ? seg.node : null;
+        final soft = next.softBreaks.contains(segStart);
         result.add(
-          SemanticNode(
-            'hard_break',
-            attrs: {
-              ...?origin?.attrs,
-              if (origin == null || (origin.attrs['soft'] == true) != soft)
-                'soft': soft,
-            },
-            marks: marks,
+          reuseOrKeep(
+            SemanticNode(
+              'hard_break',
+              attrs: {
+                ...?origin?.attrs,
+                if (origin == null || (origin.attrs['soft'] == true) != soft)
+                  'soft': soft,
+              },
+              marks: marks,
+            ),
           ),
         );
         continue;
       }
-      final attrs =
-          textOrigin == null ||
-              textOrigin.type != 'text' ||
-              _semanticInlineAtom(textOrigin) != null
-          ? const <String, dynamic>{}
-          : textOrigin.attrs;
-      final sameOrigin = i > 0 && identical(mapped[i], mapped[i - 1]);
+
+      final attrs = seg.isPlainText
+          ? seg.node!.attrs
+          : const <String, dynamic>{};
       final isBareAutoLink = marks.any(
-        (m) =>
-            m.type == 'link' && {'linkify', 'bare'}.contains(m.attrs['markup']),
+        (m) => m.type == 'link' && isAutoMark(m),
       );
-      if (result.isNotEmpty &&
-          result.last.type == 'text' &&
-          _semanticInlineAtom(result.last) == null &&
-          sameSemanticMarks(result.last.marks, marks) &&
-          (sameOrigin || !isBareAutoLink) &&
-          mapEquals(
-            _attrsWithoutLiteralSource(result.last.attrs),
-            _attrsWithoutLiteralSource(attrs),
-          )) {
-        final keepLiteral = sameOrigin && mapEquals(result.last.attrs, attrs);
-        result[result.length - 1] = SemanticNode(
-          'text',
-          text: '${result.last.text}${next.text[i]}',
-          attrs: keepLiteral
-              ? result.last.attrs
-              : _attrsWithoutLiteralSource(result.last.attrs),
-          marks: result.last.marks,
-        );
-      } else {
-        result.add(
-          SemanticNode('text', text: next.text[i], attrs: attrs, marks: marks),
-        );
+      if (hasPending) {
+        final sameOrigin = identical(seg.node, pendingLastOrigin);
+        if (sameSemanticMarks(pendingMarks, marks) &&
+            (sameOrigin || !isBareAutoLink) &&
+            mapEquals(
+              _attrsWithoutLiteralSource(pendingAttrs),
+              _attrsWithoutLiteralSource(attrs),
+            )) {
+          final keepLiteral = sameOrigin && mapEquals(pendingAttrs, attrs);
+          if (!keepLiteral) {
+            pendingAttrs = _attrsWithoutLiteralSource(pendingAttrs);
+          }
+          pendingEnd = segEnd;
+          pendingLastOrigin = seg.node;
+          pendingExactNode = null;
+          continue;
+        }
+        flushPending();
+      }
+
+      hasPending = true;
+      pendingStart = segStart;
+      pendingEnd = segEnd;
+      pendingAttrs = attrs;
+      pendingMarks = marks;
+      pendingLastOrigin = seg.node;
+      pendingExactNode =
+          seg.isWholeUnmodifiedTextNode &&
+              segStart == seg.start &&
+              segEnd == seg.end
+          ? seg.node
+          : null;
+    }
+
+    flushPending();
+    return result;
+  }
+}
+
+class _InPlaceSyncResult {
+  const _InPlaceSyncResult({
+    required this.tree,
+    required this.changedNodesByPath,
+    required this.changedBlockIndices,
+  });
+  final SemanticNode tree;
+  final Map<String, SemanticNode> changedNodesByPath;
+  final List<int> changedBlockIndices;
+}
+
+class _InlineOriginInfo {
+  const _InlineOriginInfo({
+    required this.start,
+    required this.end,
+    required this.node,
+    required this.atom,
+    required this.isBreak,
+    required this.isPlainText,
+  });
+  final int start;
+  final int end;
+  final SemanticNode node;
+  final InlineNode? atom;
+  final bool isBreak;
+  final bool isPlainText;
+}
+
+class _OriginSegment {
+  const _OriginSegment({
+    required this.start,
+    required this.end,
+    required this.node,
+    required this.atom,
+    required this.isBreak,
+    required this.isPlainText,
+    required this.isWholeUnmodifiedTextNode,
+  });
+  final int start;
+  final int end;
+  final SemanticNode? node;
+  final InlineNode? atom;
+  final bool isBreak;
+  final bool isPlainText;
+  final bool isWholeUnmodifiedTextNode;
+}
+
+class _ActiveMarkEntry {
+  const _ActiveMarkEntry({
+    required this.start,
+    required this.end,
+    required this.order,
+    required this.span,
+  });
+  final int start;
+  final int end;
+  final int order;
+  final MarkSpan span;
+}
+
+class _MarkCandidateBucket {
+  _MarkCandidateBucket(this.first);
+  final SemanticMark first;
+  bool ambiguous = false;
+}
+
+class _PathPatch {
+  SemanticNode? replacement;
+  Map<int, _PathPatch>? children;
+}
+
+class _CheckBranch {
+  bool isChangedLeaf = false;
+  bool isExcluded = false;
+  Map<int, _CheckBranch>? children;
+}
+
+List<int> _parseSemanticPath(String path) {
+  if (path.isEmpty) return const [];
+  final parts = path.split('/');
+  return [for (var i = 1; i < parts.length; i++) int.parse(parts[i])];
+}
+
+/// 按变更路径做写时复制替换，未触碰的兄弟子树保持原对象 identical 引用。
+SemanticNode _applyPathChanges(
+  SemanticNode root,
+  Map<String, SemanticNode> changes,
+) {
+  if (changes.isEmpty) return root;
+  final patchRoot = _PathPatch();
+  for (final entry in changes.entries) {
+    final indices = _parseSemanticPath(entry.key);
+    var cur = patchRoot;
+    for (final index in indices) {
+      cur = (cur.children ??= <int, _PathPatch>{}).putIfAbsent(
+        index,
+        _PathPatch.new,
+      );
+    }
+    cur.replacement = entry.value;
+  }
+
+  SemanticNode apply(SemanticNode node, _PathPatch patch) {
+    if (patch.replacement != null) return patch.replacement!;
+    final childPatches = patch.children;
+    if (childPatches == null || childPatches.isEmpty) return node;
+    List<SemanticNode>? updated;
+    for (final entry in childPatches.entries) {
+      final idx = entry.key;
+      final oldChild = node.content[idx];
+      final nextChild = apply(oldChild, entry.value);
+      if (!identical(nextChild, oldChild)) {
+        updated ??= List<SemanticNode>.of(node.content);
+        updated[idx] = nextChild;
       }
     }
-    // 改写或合并后移除失效的 literalSource；完全未改动的 inline 尽量复用原对象。
-    return [
-      for (final rawNode in result)
-        (() {
-          final node =
-              rawNode.type == 'text' &&
-                  rawNode.attrs.containsKey('literalSource') &&
-                  rawNode.attrs['literalSource'] != rawNode.text
-              ? rawNode.copy(attrs: _attrsWithoutLiteralSource(rawNode.attrs))
-              : rawNode;
-          return parent.content
-                  .where(
-                    (oldNode) =>
-                        oldNode.type == node.type &&
-                        listEquals(oldNode.content, node.content) &&
-                        oldNode.text == node.text &&
-                        mapEquals(oldNode.attrs, node.attrs) &&
-                        sameSemanticMarks(oldNode.marks, node.marks),
-                  )
-                  .firstOrNull ??
-              node;
-        })(),
-    ];
+    return updated == null ? node : node.copy(content: updated);
   }
+
+  return apply(root, patchRoot);
 }
 
 Map<String, dynamic> _attrsWithoutLiteralSource(Map<String, dynamic> attrs) {
@@ -775,17 +1407,116 @@ bool _sameEditableContent(EditableTextContent a, EditableTextContent b) {
   return true;
 }
 
+void _collectIdentityNodesInto(SemanticNode root, Set<SemanticNode> target) {
+  if (!target.add(root)) return;
+  for (final child in root.content) {
+    _collectIdentityNodesInto(child, target);
+  }
+}
+
 Set<SemanticNode> _collectIdentityNodes(SemanticNode root) {
   final nodes = Set<SemanticNode>.identity();
-  void visit(SemanticNode node) {
-    if (!nodes.add(node)) return;
-    for (final child in node.content) {
-      visit(child);
-    }
+  _collectIdentityNodesInto(root, nodes);
+  return nodes;
+}
+
+/// 快路径定点 Schema 校验：仅构造受改路径节点及其到根祖先链的裁剪视图，
+/// 正确剥离 `_transients` 并跳过受改块内从旧树复用的未改子节点，
+/// 避免全树收集 `_collectIdentityNodes(previous.source)`。
+void _checkSemanticTreeFastDelta(
+  SemanticEditorProjection previous,
+  SemanticEditorProjection next,
+  Map<String, SemanticNode> changedNodesByPath,
+) {
+  if (changedNodesByPath.isEmpty && next._transients.isEmpty) {
+    return;
   }
 
-  visit(root);
-  return nodes;
+  final branchRoot = _CheckBranch();
+  for (final path in changedNodesByPath.keys) {
+    var cur = branchRoot;
+    for (final index in _parseSemanticPath(path)) {
+      cur = (cur.children ??= <int, _CheckBranch>{}).putIfAbsent(
+        index,
+        _CheckBranch.new,
+      );
+    }
+    cur.isChangedLeaf = true;
+  }
+  for (final ids in next._transients.values) {
+    final path = _transientPath(next, ids);
+    var cur = branchRoot;
+    for (final index in _parseSemanticPath(path)) {
+      cur = (cur.children ??= <int, _CheckBranch>{}).putIfAbsent(
+        index,
+        _CheckBranch.new,
+      );
+    }
+    cur.isExcluded = true;
+  }
+
+  final skipNodes = Set<SemanticNode>.identity();
+
+  SemanticNode? buildView(
+    SemanticNode newNode,
+    SemanticNode oldNode,
+    _CheckBranch branch,
+  ) {
+    if (branch.isExcluded) return null;
+    if (branch.isChangedLeaf) {
+      _collectIdentityNodesInto(oldNode, skipNodes);
+      return newNode;
+    }
+    final childBranches = branch.children;
+    if (childBranches == null || childBranches.isEmpty) {
+      return newNode;
+    }
+
+    final sortedKeys = childBranches.keys.toList()..sort();
+    final prunedChildren = <SemanticNode>[];
+
+    if (newNode.type == 'details') {
+      // details 依赖剥离临时节点后的首子节点校验 summary 约束。
+      var firstKeptIdx = -1;
+      for (var i = 0; i < newNode.content.length; i++) {
+        if (childBranches[i]?.isExcluded == true) continue;
+        firstKeptIdx = i;
+        break;
+      }
+      if (firstKeptIdx >= 0 && !childBranches.containsKey(firstKeptIdx)) {
+        final firstChild = newNode.content[firstKeptIdx];
+        skipNodes.add(firstChild);
+        prunedChildren.add(firstChild);
+      }
+    }
+
+    for (final idx in sortedKeys) {
+      final sub = buildView(
+        newNode.content[idx],
+        oldNode.content[idx],
+        childBranches[idx]!,
+      );
+      if (sub != null) {
+        prunedChildren.add(sub);
+      }
+    }
+
+    return newNode.copy(content: prunedChildren);
+  }
+
+  final prunedRoot =
+      buildView(next.source, previous.source, branchRoot) ??
+      SemanticNode('doc');
+  try {
+    SemanticSchema().check(
+      prunedRoot,
+      strictFootnotes: false,
+      skipNodes: skipNodes,
+      allowOpaqueBlocks: true,
+    );
+  } on SemanticCodecUnsupported catch (error) {
+    throw SemanticEditorUnsupported(error.message);
+  }
 }
 
 /// 按路径剥离未提交的临时节点，同时保持所有未触碰兄弟子树的 identical 身份。

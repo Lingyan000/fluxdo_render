@@ -58,20 +58,23 @@ InputRuleOutcome tryApplyInputRules(
   }
   final block = state.textBlockById(blockId);
   if (block == null) return InputRuleOutcome.none;
+  // IR 活跃块的光标位于源缓冲坐标系；规则层基于 L1 权威块判定，需先折算回 L1 坐标。
+  final caret = (state.isIrActiveBlock(blockId)
+          ? state.toFoldedPosition(sel.extent).offset
+          : sel.extent.offset)
+      .clamp(0, block.content.length);
 
   if (typedChar == ' ') {
-    final blockRes = _tryBlockRules(state, block, sel.extent.offset);
+    final blockRes = _tryBlockRules(state, block, caret);
     if (blockRes != InputRuleOutcome.none) return blockRes;
-    if (sel.extent.offset > 0 &&
-        state.applyAutoLinkifyBeforeOffset(block.id, sel.extent.offset - 1)) {
+    if (caret > 0 && state.applyAutoLinkifyBeforeOffset(block.id, caret - 1)) {
       return InputRuleOutcome.applied;
     }
     return InputRuleOutcome.none;
   }
 
   if (typedChar == '\n') {
-    if (sel.extent.offset > 0 &&
-        state.applyAutoLinkifyBeforeOffset(block.id, sel.extent.offset - 1)) {
+    if (caret > 0 && state.applyAutoLinkifyBeforeOffset(block.id, caret - 1)) {
       return InputRuleOutcome.applied;
     }
     return InputRuleOutcome.none;
@@ -84,10 +87,10 @@ InputRuleOutcome tryApplyInputRules(
   // 字面态没有对应渲染)保留立即转换。wysiwyg 维持全部规则即打即渲染。
   if (state.mode == EditorMode.ir) {
     if (typedChar == ')') {
-      return _tryImageOrLinkRule(state, block, sel.extent.offset);
+      return _tryImageOrLinkRule(state, block, caret);
     }
     if (typedChar == '>') {
-      return _tryAngleAutolinkRule(state, block, sel.extent.offset);
+      return _tryAngleAutolinkRule(state, block, caret);
     }
     return InputRuleOutcome.none;
   }
@@ -183,6 +186,7 @@ InputRuleOutcome _tryBlockRules(
       markerLength: markerLength,
       lineStart: lineStart,
       transform: (b) => b, // 类型不变,仅清标记;岛由视图层插
+      recordInputRuleUndo: false,
     );
     return InputRuleOutcome.hrRequest;
   }
@@ -197,6 +201,7 @@ InputRuleOutcome _tryBlockRules(
       markerLength: markerLength,
       lineStart: lineStart,
       transform: (b) => b, // 类型不变,仅清标记;岛由视图层经 cook 插
+      recordInputRuleUndo: false,
     );
     return InputRuleOutcome.calloutRequest;
   }

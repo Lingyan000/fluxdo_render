@@ -364,10 +364,11 @@ class EditableTextContent {
   ) {
     for (final node in nodes) {
       switch (node) {
-        // 防御:显形虚拟定界符只存在于编辑渲染产物,不该被喂回模型;
-        // 不拦的话会落进下面的 TextRun 分支(子类),把 `**` 字面量写进
-        // 文档 —— 显形泄漏成真字符。
+        // 防御:显形虚拟定界符与 IR 隐藏语法定界符只存在于编辑渲染产物,
+        // 不该被喂回模型;不拦的话会落进下面的 TextRun 分支(子类),把定界符
+        // 字面量写进文档 —— 显形泄漏成真字符。
         case EditingDelimiterRun():
+        case HiddenSyntaxRun():
           break;
         case TextRun(:final text):
           _appendText(buf, marks, activeKinds, sanitizeText(text));
@@ -545,8 +546,12 @@ class EditableTextContent {
   /// 字色 + 下划线。
   ///
   /// [revealMarkdownAt]:显形位置(内容偏移;仅 [forEditing] 生效)。
-  /// 光标命中的 mark 区间(含边界)两端插 [EditingDelimiterRun] 虚拟
-  /// 定界符(零逻辑宽,纯渲染投影);null = 不显形。
+  /// - 普通模式：光标命中的 mark 区间(含边界)两端插 [EditingDelimiterRun]
+  ///   虚拟定界符(零逻辑宽,纯渲染投影);null = 不显形。
+  /// - IR 源视图模式（[syntaxHighlight] 且 [hideUnrevealedDelimiters] 为 true）：
+  ///   扫描源文本语法对，闭区间命中 [revealMarkdownAt] 的定界符渲染为淡色可编辑
+  ///   文本（`renderLen == delim.length`），未命中的定界符发射 [HiddenSyntaxRun]
+  ///   （`renderLen = 0`，不进 TextPainter），内容段统一按对应语法着色渲染。
   /// [editingDelimiterColor]:定界符淡色(主题 outline)。
   List<InlineNode> toInlines({
     bool forEditing = false,
@@ -554,14 +559,23 @@ class EditableTextContent {
     Color? editingDelimiterColor,
     int? revealMarkdownAt,
     bool syntaxHighlight = false,
+    bool hideUnrevealedDelimiters = false,
   }) {
     if (text.isEmpty) return const [];
 
-    // ir 字面语法着色(Vditor「符号可见 + 格式保持」):物化字面
-    // `*123*` 编辑态渲染出斜体内容 + 淡色定界符。实现 = 把语法命中
-    // 合成**临时 marks**(内容段→对应 kind;定界符段→淡色 textColor)
-    // 喂回本函数的既有切段/样式管线 —— 纯展示,文本/坐标零改动
-    // (字面字符全是真实字符;与 EditingDelimiterRun 零宽投影无关)。
+    // IR 源视图按光标显隐模式：未命中语法对定界符走 HiddenSyntaxRun(0px)，
+    // 命中语法对定界符渲染淡色可编辑文本，内容段始终保持富文本样式。
+    if (forEditing && syntaxHighlight && hideUnrevealedDelimiters) {
+      return _toInlinesIrSource(
+        editingLinkColor: editingLinkColor,
+        editingDelimiterColor: editingDelimiterColor,
+        revealMarkdownAt: revealMarkdownAt,
+      );
+    }
+
+    // IR 展开态字面语法着色(符号可见 + 格式保持):把字面语法命中
+    // 合成临时 marks（内容段→对应 kind；定界符段→淡色 textColor）
+    // 喂回本函数的既有切段/样式管线 —— 纯展示,文本/坐标零改动。
     if (forEditing && syntaxHighlight) {
       final hits = scanInlineSyntax(this);
       if (hits.isNotEmpty) {
@@ -570,12 +584,7 @@ class EditableTextContent {
             : _hex(editingDelimiterColor);
         final synthetic = <MarkSpan>[
           for (final h in hits) ...[
-            // 内容样式只罩**内容段**:`<mark>` 的黄底/`~~` 的删除线涂
-            // 到标签字面上是错的(样式只属于内容,Vditor 同款)。斜体
-            // 内容与后随定界符的合成斜体重叠由 flattener 的尾字校正
-            // (italic correction)解决,不再靠把定界符一起斜。
-            // (link 不合成 —— 编辑态 label 蓝色下划线反而掩盖「这是
-            // 待编辑字面」;inlineCode 合成后自带灰底/等宽)
+            // 内容样式只罩内容段（link 不合成，展开态链接在无隐藏模式下维持待编辑字面）。
             if (h.kind != MarkKind.link)
               MarkSpan(
                 start: h.start + h.openLen,
@@ -601,7 +610,7 @@ class EditableTextContent {
           ],
         ];
         if (synthetic.isNotEmpty) {
-          // 合成 marks 是展示专用:递归**不传** revealMarkdownAt ——
+          // 合成 marks 是展示专用:递归不传 revealMarkdownAt ——
           // 否则显形逻辑会把临时着色 mark 再展开成 [color=…] 字面。
           return EditableTextContent(
             text: text,
@@ -617,15 +626,108 @@ class EditableTextContent {
       }
     }
 
+    return _toInlinesCore(
+      forEditing: forEditing,
+      editingLinkColor: editingLinkColor,
+      editingDelimiterColor: editingDelimiterColor,
+      revealMarkdownAt: revealMarkdownAt,
+      styleMarks: marks,
+      revealableSourceMarks: marks,
+    );
+  }
+
+  /// IR 源视图专用渲染入口：将扫描到的行内语法对按 [revealMarkdownAt] 闭区间
+  /// 拆分为「淡色可编辑定界符」「零宽 [HiddenSyntaxRun] 定界符」与「按语法着色的内容段」，
+  /// 同时完整保留 `this.marks` 中的不可往返排除区样式与 `atoms` 原子节点。
+  List<InlineNode> _toInlinesIrSource({
+    Color? editingLinkColor,
+    Color? editingDelimiterColor,
+    int? revealMarkdownAt,
+  }) {
+    final hits = scanInlineSyntax(this);
+    if (hits.isEmpty) {
+      return _toInlinesCore(
+        forEditing: true,
+        editingLinkColor: editingLinkColor,
+        editingDelimiterColor: editingDelimiterColor,
+        revealMarkdownAt: revealMarkdownAt,
+        styleMarks: marks,
+        revealableSourceMarks: marks,
+      );
+    }
+
+    final caret = revealMarkdownAt?.clamp(0, text.length);
+    final hiddenRanges = <(int, int)>[];
+    final dimDelimiterRanges = <(int, int)>[];
+    final syntaxContentMarks = <MarkSpan>[];
+
+    for (final h in hits) {
+      final openStart = h.start;
+      final openEnd = openStart + h.openLen;
+      final contentEnd = openEnd + h.contentLen;
+      final closeEnd = contentEnd + h.closeLen;
+      final revealed = caret != null && openStart <= caret && caret <= closeEnd;
+      if (revealed) {
+        if (openEnd > openStart) dimDelimiterRanges.add((openStart, openEnd));
+        if (closeEnd > contentEnd) {
+          dimDelimiterRanges.add((contentEnd, closeEnd));
+        }
+      } else {
+        if (openEnd > openStart) hiddenRanges.add((openStart, openEnd));
+        if (closeEnd > contentEnd) hiddenRanges.add((contentEnd, closeEnd));
+      }
+      if (contentEnd > openEnd) {
+        syntaxContentMarks.add(
+          MarkSpan(
+            start: openEnd,
+            end: contentEnd,
+            kind: h.kind,
+            attr: h.attr,
+            isAutoLink: h.kind == MarkKind.link ? false : null,
+          ),
+        );
+      }
+    }
+
+    return _toInlinesCore(
+      forEditing: true,
+      editingLinkColor: editingLinkColor,
+      editingDelimiterColor: editingDelimiterColor,
+      revealMarkdownAt: revealMarkdownAt,
+      styleMarks: [...marks, ...syntaxContentMarks],
+      revealableSourceMarks: marks,
+      hiddenRanges: hiddenRanges,
+      dimDelimiterRanges: dimDelimiterRanges,
+    );
+  }
+
+  List<InlineNode> _toInlinesCore({
+    required bool forEditing,
+    Color? editingLinkColor,
+    Color? editingDelimiterColor,
+    int? revealMarkdownAt,
+    required List<MarkSpan> styleMarks,
+    required List<MarkSpan> revealableSourceMarks,
+    List<(int, int)> hiddenRanges = const [],
+    List<(int, int)> dimDelimiterRanges = const [],
+  }) {
     final revealedMarks = forEditing && revealMarkdownAt != null
-        ? revealableMarksAt(revealMarkdownAt)
+        ? _revealableMarksIn(revealableSourceMarks, revealMarkdownAt)
         : const <MarkSpan>[];
 
     // 1. 收集切点
     final cuts = <int>{0, text.length};
-    for (final m in marks) {
+    for (final m in styleMarks) {
       cuts.add(m.start.clamp(0, text.length));
       cuts.add(m.end.clamp(0, text.length));
+    }
+    for (final (s, e) in hiddenRanges) {
+      cuts.add(s.clamp(0, text.length));
+      cuts.add(e.clamp(0, text.length));
+    }
+    for (final (s, e) in dimDelimiterRanges) {
+      cuts.add(s.clamp(0, text.length));
+      cuts.add(e.clamp(0, text.length));
     }
     // '\n' 与原子单独成段
     for (var i = 0; i < text.length; i++) {
@@ -636,6 +738,13 @@ class EditableTextContent {
     }
     final points = cuts.toList()..sort();
 
+    bool coveredBy(List<(int, int)> ranges, int s, int e) {
+      for (final (rs, re) in ranges) {
+        if (rs <= s && e <= re) return true;
+      }
+      return false;
+    }
+
     // 2. 逐片段构建
     final out = <InlineNode>[];
 
@@ -644,8 +753,8 @@ class EditableTextContent {
     // marks 列表序(原 DOM 嵌套方向),硬约束 kind 按 kMarkNestingOrder,
     // 见 compareSameSpanMarkOpen)。
     final markListIndex = <MarkSpan, int>{};
-    for (var i = 0; i < marks.length; i++) {
-      markListIndex.putIfAbsent(marks[i], () => i);
+    for (var i = 0; i < revealableSourceMarks.length; i++) {
+      markListIndex.putIfAbsent(revealableSourceMarks[i], () => i);
     }
     void appendDelimiters(int offset, {required bool opening}) {
       if (revealedMarks.isEmpty) return;
@@ -692,12 +801,28 @@ class EditableTextContent {
       appendDelimiters(s, opening: false);
       appendDelimiters(s, opening: true);
       final piece = text.substring(s, e);
+      if (hiddenRanges.isNotEmpty && coveredBy(hiddenRanges, s, e)) {
+        out.add(HiddenSyntaxRun(piece));
+        continue;
+      }
+      if (dimDelimiterRanges.isNotEmpty &&
+          coveredBy(dimDelimiterRanges, s, e)) {
+        out.add(
+          editingDelimiterColor != null
+              ? ColoredRun(
+                  color: editingDelimiterColor,
+                  children: [TextRun(piece)],
+                )
+              : TextRun(piece),
+        );
+        continue;
+      }
       if (piece == '\n') {
         out.add(LineBreakRun(soft: softBreaks.contains(s)));
         continue;
       }
       final kinds = <MarkKind>{
-        for (final m in marks)
+        for (final m in styleMarks)
           if (m.start <= s && m.end >= e) m.kind,
       };
       // link href:覆盖片段的 link mark 的 attr(同帧唯一)
@@ -711,7 +836,7 @@ class EditableTextContent {
       String? sizePct;
       String? strongSyntax, emSyntax, underlineSyntax, strikeSyntax;
       var fgW = -1, bgW = -1, szW = -1;
-      for (final m in marks) {
+      for (final m in styleMarks) {
         if (m.start > s || m.end < e) continue;
         final w = m.end - m.start;
         switch (m.kind) {
@@ -773,10 +898,13 @@ class EditableTextContent {
   /// 显形探测:光标(collapsed)在 [offset] 时需要展开定界符的 mark
   /// 集合 —— 区间**含边界**命中(`start <= caret <= end`,官方
   /// getMarkRange 的 inclusive 语义:贴着 mark 两端也显形)。
-  List<MarkSpan> revealableMarksAt(int offset) {
+  List<MarkSpan> revealableMarksAt(int offset) =>
+      _revealableMarksIn(marks, offset);
+
+  List<MarkSpan> _revealableMarksIn(List<MarkSpan> source, int offset) {
     final caret = offset.clamp(0, text.length);
     return [
-      for (final mark in marks)
+      for (final mark in source)
         if (mark.start <= caret && caret <= mark.end && !isBareLink(mark)) mark,
     ];
   }
@@ -816,10 +944,10 @@ class EditableTextContent {
           indices.add(i);
           continue;
         }
-        // 显形虚拟定界符不算内容(零逻辑宽,纯渲染投影)—— 否则光标进入
+        // 显形虚拟定界符与隐藏定界符不算内容—— 否则光标进入
         // 覆盖纯 emoji 行的 mark 时,大表情会因定界符出现而突然缩小。
-        // 必须先于 TextRun 判(EditingDelimiterRun 是 TextRun 子类)。
-        if (n is EditingDelimiterRun) continue;
+        // 必须先于 TextRun 判(均为 TextRun 子类)。
+        if (n is EditingDelimiterRun || n is HiddenSyntaxRun) continue;
         // 纯空白不算内容;其余任何节点都让本行不再是"只有表情"
         if (n is TextRun && n.text.trim().isEmpty) continue;
         return;

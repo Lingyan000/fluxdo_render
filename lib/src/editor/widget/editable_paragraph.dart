@@ -12,6 +12,8 @@
 /// 经 projection 转渲染坐标后,在 RenderParagraph 的 selection boxes 底边画线。
 library;
 
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart' show kDebugMode, listEquals;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
@@ -39,6 +41,8 @@ class EditableParagraph extends StatefulWidget {
     this.composing = TextRange.empty,
     this.revealMarkdownAt,
     this.syntaxHighlight = false,
+    this.irActiveBlock = false,
+    this.hideUnrevealedDelimiters = false,
     this.listMarkerOrdinal = 1,
     this.imageContentBuilder,
     this.emojiImageBuilder,
@@ -67,10 +71,15 @@ class EditableParagraph extends StatefulWidget {
   /// 定界符(`**`/`[u]` 等,零逻辑宽投影)。null = 只渲染格式不显形。
   final int? revealMarkdownAt;
 
-  /// ir 字面语法着色:块内完整字面标记对(`*x*` 等物化产物)内容段按
-  /// 语法上样式、定界符段淡色(Vditor「符号可见 + 格式保持」)。
-  /// 纯展示,坐标零改动。wysiwyg 恒 false。
+  /// 即时渲染字面语法着色：块内完整字面标记对内容段按语法上样式、
+  /// 定界符段淡色。纯展示，坐标零改动。WYSIWYG 恒为 false。
   final bool syntaxHighlight;
+
+  /// 当前块是否为即时渲染模式下的光标活跃块（控制标题 `#` 与列表 `-` 等块前缀显形）。
+  final bool irActiveBlock;
+
+  /// 即时渲染活跃块源视图模式：未命中 [revealMarkdownAt] 的定界符以零宽隐藏语法投影输出。
+  final bool hideUnrevealedDelimiters;
 
   /// 有序列表项显示序号(派生渲染态,FluxdoEditor 按连续 run 扫描计算)。
   final int listMarkerOrdinal;
@@ -84,6 +93,8 @@ class _EditableParagraphState extends State<EditableParagraph> {
 
   final GlobalKey _textKey = GlobalKey();
   FlattenResult? _result;
+  double? _headingLeftInset;
+  bool _headingInsetMeasureScheduled = false;
 
   FlattenResult _ensureResult() {
     // block.content 不可变 → 引用相等即缓存有效(linkColor 变化走
@@ -101,6 +112,7 @@ class _EditableParagraphState extends State<EditableParagraph> {
         editingDelimiterColor: _delimiterColor,
         revealMarkdownAt: widget.revealMarkdownAt,
         syntaxHighlight: widget.syntaxHighlight,
+        hideUnrevealedDelimiters: widget.hideUnrevealedDelimiters,
       ),
       _effectiveStyle,
       // 行内图片原子(裸图):走宿主图片管线(upload 解析/解码上限),
@@ -142,21 +154,90 @@ class _EditableParagraphState extends State<EditableParagraph> {
   @override
   void didUpdateWidget(covariant EditableParagraph oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // 显形集合变了才失效(对比新旧 revealed mark 集合:光标在同一
-    // mark 内部移动时集合不变,不重建 flatten 产物)。
-    final revealChanged = !listEquals(
-      _revealedMarks(oldWidget.block, oldWidget.revealMarkdownAt),
-      _revealedMarks(widget.block, widget.revealMarkdownAt),
-    );
+    // 源视图隐藏定界符模式下，显隐由 revealMarkdownAt 命中源语法区间决定；
+    // 非源视图仍按 mark 集合对比避免冗余重建。
+    final revealChanged =
+        (widget.hideUnrevealedDelimiters || oldWidget.hideUnrevealedDelimiters)
+            ? oldWidget.revealMarkdownAt != widget.revealMarkdownAt
+            : !listEquals(
+                _revealedMarks(oldWidget.block, oldWidget.revealMarkdownAt),
+                _revealedMarks(widget.block, widget.revealMarkdownAt),
+              );
     // kind/headingLevel 变了 → 有效样式变 → flatten 缓存失效
     if (oldWidget.block.content != widget.block.content ||
         oldWidget.block.kind != widget.block.kind ||
         oldWidget.block.headingLevel != widget.block.headingLevel ||
         oldWidget.baseStyle != widget.baseStyle ||
         oldWidget.syntaxHighlight != widget.syntaxHighlight ||
+        oldWidget.hideUnrevealedDelimiters != widget.hideUnrevealedDelimiters ||
         revealChanged) {
       _disposeResult();
     }
+    if (oldWidget.irActiveBlock != widget.irActiveBlock ||
+        oldWidget.block.kind != widget.block.kind ||
+        oldWidget.block.headingLevel != widget.block.headingLevel) {
+      _headingLeftInset = null;
+    }
+  }
+
+  /// 测量当前标题块左缘到最近裁剪边界（滚动视口/圆角容器/屏幕左缘）的可用横向留白，
+  /// 确保悬挂 `#` 前缀在左侧空间不足时自动贴边防裁切，同时不改变正文 X 坐标。
+  void _scheduleMeasureHeadingLeftInset() {
+    if (_headingInsetMeasureScheduled) return;
+    _headingInsetMeasureScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _headingInsetMeasureScheduled = false;
+      if (!mounted) return;
+      final ro = context.findRenderObject();
+      if (ro is! RenderBox || !ro.attached || !ro.hasSize) return;
+      final myLeft = ro.localToGlobal(Offset.zero).dx;
+      if (!myLeft.isFinite) return;
+
+      double clipLeft = 0.0;
+      final scrollableRo = Scrollable.maybeOf(context)?.context.findRenderObject();
+      if (scrollableRo is RenderBox &&
+          scrollableRo.attached &&
+          scrollableRo.hasSize) {
+        final vpLeft = scrollableRo.localToGlobal(Offset.zero).dx;
+        if (vpLeft.isFinite && vpLeft > clipLeft) {
+          clipLeft = vpLeft;
+        }
+      }
+      RenderObject? ancestor = ro.parent;
+      while (ancestor != null) {
+        if ((ancestor is RenderClipRect ||
+                ancestor is RenderClipRRect ||
+                ancestor is RenderClipRSuperellipse ||
+                ancestor is RenderClipPath) &&
+            ancestor is RenderBox &&
+            ancestor.attached &&
+            ancestor.hasSize) {
+          final aLeft = ancestor.localToGlobal(Offset.zero).dx;
+          if (aLeft.isFinite && aLeft > clipLeft) {
+            clipLeft = aLeft;
+          }
+          break;
+        }
+        ancestor = ancestor.parent;
+      }
+
+      final available = math.max(0.0, myLeft - clipLeft);
+      if (_headingLeftInset == null ||
+          (available - _headingLeftInset!).abs() > 0.5) {
+        setState(() => _headingLeftInset = available);
+      }
+    });
+  }
+
+  static double _measurePrefixWidth(String text, TextStyle style, TextDirection dir) {
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: dir,
+      maxLines: 1,
+    )..layout();
+    final width = painter.width;
+    painter.dispose();
+    return width;
   }
 
   static List<MarkSpan> _revealedMarks(TextBlock block, int? offset) =>
@@ -330,9 +411,13 @@ class _EditableParagraphState extends State<EditableParagraph> {
     // hardEdge 裁掉(症状:圆点消失)。阅读端 buildList 每层都有
     // padding-left,同理。
     if (block.isListItem) {
-      final markerColor =
-          style.color ?? Theme.of(context).colorScheme.onSurface;
+      final scheme = Theme.of(context).colorScheme;
+      final irActiveList = widget.syntaxHighlight && widget.irActiveBlock;
+      final markerColor = irActiveList
+          ? scheme.outline
+          : (style.color ?? scheme.onSurface);
       final markerStyle = style.copyWith(
+        color: markerColor,
         fontFeatures: const [FontFeature.tabularFigures()],
       );
       boxed = Padding(
@@ -342,15 +427,24 @@ class _EditableParagraphState extends State<EditableParagraph> {
           marker: block.ordered
               ? Text(
                   '${widget.listMarkerOrdinal}.',
+                  key: irActiveList ? const ValueKey('ir-list-marker') : null,
                   style: markerStyle,
                   maxLines: 1,
                   softWrap: false,
                 )
-              : ListMarkerDot(
-                  depth: block.depth,
-                  color: markerColor,
-                  textStyle: markerStyle,
-                ),
+              : irActiveList
+                  ? Text(
+                      '-',
+                      key: const ValueKey('ir-list-marker'),
+                      style: markerStyle,
+                      maxLines: 1,
+                      softWrap: false,
+                    )
+                  : ListMarkerDot(
+                      depth: block.depth,
+                      color: markerColor,
+                      textStyle: markerStyle,
+                    ),
           child: boxed,
         ),
       );
@@ -359,6 +453,54 @@ class _EditableParagraphState extends State<EditableParagraph> {
     // heading 上下 margin(阅读端 buildHeading 同款)。
     if (block.isHeading) {
       final margin = em * kHeadingMargin[block.headingLevel - 1];
+      if (widget.syntaxHighlight && widget.irActiveBlock) {
+        _scheduleMeasureHeadingLeftInset();
+        final scheme = Theme.of(context).colorScheme;
+        final dir = Directionality.of(context);
+        final prefixText = '#' * block.headingLevel;
+        final prefixFontSize = math.min(12.0, (style.fontSize ?? em) * 0.65);
+        final prefixStyle = TextStyle(
+          fontSize: prefixFontSize,
+          fontWeight: FontWeight.w600,
+          height: 1.0,
+          letterSpacing: -0.4,
+          color: scheme.outline,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        );
+        final prefixWidth = _measurePrefixWidth(prefixText, prefixStyle, dir);
+        const gap = 4.0;
+        final desiredLeft = prefixWidth + gap;
+        final inset = _headingLeftInset;
+        final fitsGutter = inset == null || inset >= desiredLeft;
+        final leftOffset = fitsGutter
+            ? -desiredLeft
+            : -math.min(inset, desiredLeft);
+        final headingFontHeight = (style.fontSize ?? em) * (style.height ?? 1.2);
+        // 左侧留白足够时贴齐标题首行垂直中线；空间不足时紧凑挂在左边界并上浮到标题上留白，
+        // 避免裁切也绝不遮挡或推移标题正文（正文 X 坐标严格 0px 偏移）。
+        final topOffset = fitsGutter
+            ? math.max(0.0, (headingFontHeight - prefixFontSize) * 0.5)
+            : -(prefixFontSize + 1.0);
+        boxed = Stack(
+          clipBehavior: Clip.none,
+          children: [
+            boxed,
+            Positioned(
+              left: leftOffset,
+              top: topOffset,
+              child: IgnorePointer(
+                child: Text(
+                  prefixText,
+                  key: const ValueKey('ir-heading-prefix'),
+                  style: prefixStyle,
+                  maxLines: 1,
+                  softWrap: false,
+                ),
+              ),
+            ),
+          ],
+        );
+      }
       boxed = Padding(
         padding: EdgeInsets.symmetric(vertical: margin / 2),
         child: boxed,

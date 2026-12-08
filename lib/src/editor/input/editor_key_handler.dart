@@ -242,7 +242,7 @@ KeyEventResult handleEditorKeyEvent(
       state.splitBlock();
       onEdited();
     case LogicalKeyboardKey.tab when !primary && !alt:
-      // 已拍板对齐 Discourse：列表项缩进/反缩进；普通段落不再硬插 '\t'
+      // 列表项缩进/反缩进；非列表项在 IR 模式下按裸 Tab 尝试一键跃过展开态行内闭定界符
       // （仍返回 handled 防止 Tab 焦点遍历带离编辑区；代码块与表格 Tab 由子组件消费）。
       final sel = state.selection;
       final block =
@@ -254,6 +254,8 @@ KeyEventResult handleEditorKeyEvent(
           state.indentListItem();
         }
         onEdited();
+      } else if (!shift) {
+        state.jumpOutOfIrClosingDelimiter();
       }
     // ---- 格式快捷键 ----
     case LogicalKeyboardKey.keyB when primary && !shift && !alt:
@@ -274,6 +276,9 @@ KeyEventResult handleEditorKeyEvent(
       }
     case LogicalKeyboardKey.keyX when primary && shift && !alt:
       state.toggleMark(MarkKind.lineThrough);
+      onEdited();
+    case LogicalKeyboardKey.backslash when primary && !shift && !alt:
+      state.clearFormatting();
       onEdited();
     case LogicalKeyboardKey.underscore when primary && shift && !alt:
     case LogicalKeyboardKey.minus when primary && shift && !alt:
@@ -396,7 +401,9 @@ void _moveToDocumentBoundaryFallback(
       ? EditorPosition(blockId: blocks.first.id, offset: 0)
       : EditorPosition(
           blockId: blocks.last.id,
-          offset: blocks.last.selectionLength,
+          offset: blocks.last is TextBlock
+              ? state.displayBlockFor(blocks.last as TextBlock).selectionLength
+              : blocks.last.selectionLength,
         );
   state.updateSelection(
     extend && sel != null
@@ -414,7 +421,7 @@ void _moveToBlockBoundaryFallback(
   if (sel == null) return;
   final block = state.textBlockById(sel.extent.blockId);
   if (block == null) return;
-  final text = block.content.text;
+  final text = state.displayBlockFor(block).content.text;
   final off = sel.extent.offset.clamp(0, text.length);
   final int targetOffset;
   if (direction < 0) {
@@ -482,7 +489,7 @@ void _moveByWordFallback(
     state.moveCaretHorizontal(direction, extend: extend);
     return;
   }
-  final text = block.content.text;
+  final text = state.displayBlockFor(block).content.text;
   final nextOff = _wordStepOffset(text, pos.offset, direction);
   if (nextOff != pos.offset) {
     final target = EditorPosition(blockId: block.id, offset: nextOff);

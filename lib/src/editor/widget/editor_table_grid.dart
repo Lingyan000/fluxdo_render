@@ -72,6 +72,7 @@ class EditorTableGrid extends StatefulWidget {
     this.structureControlsBuilder,
     this.onStructureMenuRequested,
     this.onExitTable,
+    this.onExitTableAfter,
   });
 
   final TableNode node;
@@ -103,8 +104,11 @@ class EditorTableGrid extends StatefulWidget {
   final ValueChanged<EditorTableContext?>? onEditingContextChanged;
   final Future<bool> Function(String markdown)? commitEditing;
 
-  /// 首行首列按 Shift+Tab 退出表格时触发（对齐 Discourse，不强留原格）。
+  /// 向上退出表格时触发（首行首列 Shift+Tab 或首行按 ↑）。
   final VoidCallback? onExitTable;
+
+  /// 向下退出表格时触发（末行按 ↓）。
+  final VoidCallback? onExitTableAfter;
 
   @override
   State<EditorTableGrid> createState() => _EditorTableGridState();
@@ -579,6 +583,18 @@ class _EditorTableGridState extends State<EditorTableGrid>
     }
   }
 
+  bool _isAtCellVerticalBoundary({required bool up}) {
+    final value = _cellController.value;
+    final text = value.text;
+    if (!text.contains('\n')) return true;
+    final sel = value.selection;
+    if (!sel.isValid) return false;
+    final offset = sel.extentOffset.clamp(0, text.length);
+    return up
+        ? !text.substring(0, offset).contains('\n')
+        : !text.substring(offset).contains('\n');
+  }
+
   KeyEventResult _handleCellKeyEvent(FocusNode node, KeyEvent event) {
     final e = _editing;
     final isKeyDown = event is KeyDownEvent;
@@ -615,6 +631,41 @@ class _EditorTableGridState extends State<EditorTableGrid>
         _cellFocus.unfocus();
       }
       return KeyEventResult.handled;
+    }
+
+    if (!kb.isShiftPressed &&
+        (key == LogicalKeyboardKey.arrowUp ||
+            key == LogicalKeyboardKey.arrowDown)) {
+      final isUp = key == LogicalKeyboardKey.arrowUp;
+      if (!_isAtCellVerticalBoundary(up: isUp)) {
+        return KeyEventResult.ignored;
+      }
+      final (r, c) = e;
+      if (isUp) {
+        if (r > 0) {
+          _startEdit(r - 1, c);
+          return KeyEventResult.handled;
+        }
+        if (isKeyDown && widget.onExitTable != null) {
+          _commitCell();
+          _cellFocus.unfocus();
+          widget.onExitTable!();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      } else {
+        if (r + 1 < _rows) {
+          _startEdit(r + 1, c);
+          return KeyEventResult.handled;
+        }
+        if (isKeyDown && widget.onExitTableAfter != null) {
+          _commitCell();
+          _cellFocus.unfocus();
+          widget.onExitTableAfter!();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      }
     }
 
     if (key == LogicalKeyboardKey.tab) {

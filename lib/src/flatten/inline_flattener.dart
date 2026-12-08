@@ -273,7 +273,8 @@ class InlineFlattener {
       mount: SpanMountContext(),
     );
     final children = <InlineSpan>[
-      for (final node in inlines) _toSpan(node, pass),
+      for (final node in inlines)
+        if (node is! HiddenSyntaxRun) _toSpan(node, pass),
     ];
     final rootSpan = TextSpan(style: baseStyle, children: children);
     return FlattenResult(
@@ -308,13 +309,17 @@ class InlineFlattener {
     GestureRecognizer? inheritedRecognizer,
     bool italicTrailFix = false,
   }) {
+    final visible = [
+      for (final n in nodes)
+        if (n is! HiddenSyntaxRun) n,
+    ];
     return [
-      for (var i = 0; i < nodes.length; i++)
+      for (var i = 0; i < visible.length; i++)
         _toSpan(
-          nodes[i],
+          visible[i],
           p,
           inheritedRecognizer: inheritedRecognizer,
-          italicTrailFix: italicTrailFix && i == nodes.length - 1,
+          italicTrailFix: italicTrailFix && i == visible.length - 1,
         ),
     ];
   }
@@ -360,7 +365,10 @@ class InlineFlattener {
     bool italicTrailFix = false,
   }) {
     return switch (node) {
-      // 必须排在 TextRun 之前(子类,switch 按序匹配)。淡色字面定界符:
+      // 必须排在 TextRun 之前(子类,switch 按序匹配)。IR 隐藏定界符绝不产出
+      // 任何可见字符(正常路径已在 flatten/_build 跳过，此处仅作穷尽兜底)。
+      HiddenSyntaxRun() => const TextSpan(),
+      // 淡色字面定界符:
       // 清 fontWeight/fontStyle(定界符本身不吃 mark 样式 —— `**` 不加粗、
       // `*` 不斜),颜色用 toInlines 传入的 delimiter color(主题 outline)。
       // 不 insertSoftBreaks:定界符是短字面量,注入 ZWSP 会让渲染长度
@@ -578,6 +586,8 @@ class InlineFlattener {
     void walk(List<InlineNode> nodes) {
       for (final n in nodes) {
         switch (n) {
+          case HiddenSyntaxRun():
+            break;
           case TextRun(:final text):
             buf.write(text);
           case InlineCodeRun(:final text):

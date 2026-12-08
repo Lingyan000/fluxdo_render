@@ -844,26 +844,36 @@ void main() {
       )..mode = EditorMode.ir;
       addTearDown(state.dispose);
 
-      // 进入粗体簇物化编辑
+      // 进入粗体源缓冲编辑：纯移光标不写 L1，插入文字才提交 L1 并保持源缓冲展开
+      final revBefore = state.docRevision;
       state.updateSelection(
         const EditorSelection.collapsed(
           EditorPosition(blockId: 'b0', offset: 1),
         ),
       );
-      expect(state.textBlockById('b0')!.content.text, '**ab** cd');
-      // 在物化态下插入文字，产生带字面 ** 的历史条目
+      expect(state.textBlockById('b0')!.content.text, 'ab cd');
+      expect(state.docRevision, revBefore);
+      expect(
+        state.displayBlockFor(state.textBlockById('b0')!).content.text,
+        '**ab** cd',
+      );
+      // 在展开态插入文字：活跃源缓冲为 '**aXb** cd'，L1 实时同步为折叠态 'aXb cd'
       state.insertText('X');
-      expect(state.textBlockById('b0')!.content.text, '**aXb** cd');
+      expect(
+        state.displayBlockFor(state.textBlockById('b0')!).content.text,
+        '**aXb** cd',
+      );
+      expect(state.textBlockById('b0')!.content.text, 'aXb cd');
       state.sealHistory();
       state.insertText('Y');
       expect(state.lastEditPos, isNotNull);
 
-      // 移出折叠，切回 WYSIWYG
+      // 移出并切回 WYSIWYG
       state.updateSelection(
         EditorSelection.collapsed(
           EditorPosition(
             blockId: 'b0',
-            offset: state.textBlockById('b0')!.content.length,
+            offset: state.displayBlockFor(state.textBlockById('b0')!).content.length,
           ),
         ),
       );
@@ -1137,13 +1147,17 @@ void main() {
       )..mode = EditorMode.ir;
       addTearDown(state.dispose);
 
-      // 进入粗体物化态：文本变成 '**ab** cd'，光标落在 live offset 3（即 'a' 后 -> folded offset 1）
+      // 进入粗体活跃源缓冲：displayBlock 为 '**ab** cd'，L1 保持 'ab cd'，光标落在源偏移 3（对应 folded 1）
       state.updateSelection(
         const EditorSelection.collapsed(
           EditorPosition(blockId: 'b0', offset: 1),
         ),
       );
-      expect(state.textBlockById('b0')!.content.text, '**ab** cd');
+      expect(state.textBlockById('b0')!.content.text, 'ab cd');
+      expect(
+        state.displayBlockFor(state.textBlockById('b0')!).content.text,
+        '**ab** cd',
+      );
       expect(state.selection!.extent.offset, 3);
       binding.intents.clear();
 
@@ -1187,8 +1201,10 @@ void main() {
           ];
       state.remapDocumentHistory('noop');
       expect(state.selection!.extent.blockId, 'e_0');
-      // 折算为 offset 2（落于 'a😀' 的高/低代理中间）→ 对齐回 1
-      expect(state.selection!.extent.offset, 1);
+      // 折叠态坐标折算为 offset 2（落于 'a😀' 的高/低代理中间）→ 对齐回 1；
+      // 重映射后重派生活跃源缓冲 '**a**😀'，源坐标同步对齐到 😀 前（offset 5）。
+      expect(state.toFoldedPosition(state.selection!.extent).offset, 1);
+      expect(state.selection!.extent.offset, 5);
       // idCounter 已推进超过 e_50
       expect(state.nextBlockId(), 'e_51');
 
@@ -1203,8 +1219,12 @@ void main() {
       state.remapDocumentHistory('remove_transient');
       expect(state.selection!.extent.blockId, 'e_0');
       expect(
-        state.selection!.extent.offset,
+        state.toFoldedPosition(state.selection!.extent).offset,
         state.textBlockById('e_0')!.content.length,
+      );
+      expect(
+        state.selection!.extent.offset,
+        state.displayBlockFor(state.textBlockById('e_0')!).content.length,
       );
     });
   });

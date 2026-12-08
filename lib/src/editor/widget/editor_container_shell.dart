@@ -26,6 +26,7 @@ class EditorContainerShell extends StatelessWidget {
     this.onTitleTap,
     this.onContextMenu,
     this.onSelect,
+    this.irActiveQuote = false,
   });
 
   final ContainerFrame frame;
@@ -39,6 +40,10 @@ class EditorContainerShell extends StatelessWidget {
   /// 单击容器标题行选中整卡(如 QuoteCardFrame)；未传时 QuoteCardFrame
   /// 回退复用 [onTitleTap] 或 [onContextMenu]。
   final VoidCallback? onSelect;
+
+  /// 即时渲染模式下，当前光标活跃块位于该 [QuoteFrame] 内时为 true；
+  /// 在既有左侧 12px 内边距槽位内原位淡显 `>`，不改变内边距宽度与正文 X 坐标。
+  final bool irActiveQuote;
 
   @override
   Widget build(BuildContext context) {
@@ -55,11 +60,12 @@ class EditorContainerShell extends StatelessWidget {
     switch (frame) {
       case QuoteFrame():
         // 阅读端 buildBlockquote 视觉:左 4px 竖条 + 浅灰底；
-        // 左侧 12px 内边距兼作零视觉入侵的透明长按/右键热区。
+        // 左侧 12px 内边距兼作零视觉入侵的透明长按/右键热区，并在 IR 激活态原位淡显 `>`。
         final body = Padding(
           padding: const EdgeInsets.only(left: 12, top: 4, bottom: 4),
           child: column,
         );
+        final hasOverlay = onContextMenu != null || irActiveQuote;
         return DecoratedBox(
           decoration: BoxDecoration(
             color: scheme.surfaceContainerHighest.withValues(alpha: 0.3),
@@ -67,21 +73,44 @@ class EditorContainerShell extends StatelessWidget {
               left: BorderSide(color: scheme.outlineVariant, width: 4),
             ),
           ),
-          child: onContextMenu == null
+          child: !hasOverlay
               ? body
               : Stack(
                   children: [
                     body,
-                    Positioned(
-                      left: 0,
-                      top: 0,
-                      bottom: 0,
-                      width: 12,
-                      child: _ShellContextHotspot(
-                        key: const ValueKey('quote-frame-context-hotspot'),
-                        onContextMenu: onContextMenu!,
+                    if (irActiveQuote)
+                      Positioned(
+                        left: 0,
+                        top: 8,
+                        width: 12,
+                        child: IgnorePointer(
+                          child: Center(
+                            child: Text(
+                              '>',
+                              key: const ValueKey('ir-quote-prefix'),
+                              style: TextStyle(
+                                fontSize: 12,
+                                height: 1.2,
+                                fontWeight: FontWeight.w600,
+                                color: scheme.outline,
+                              ),
+                              maxLines: 1,
+                              softWrap: false,
+                            ),
+                          ),
+                        ),
                       ),
-                    ),
+                    if (onContextMenu != null)
+                      Positioned(
+                        left: 0,
+                        top: 0,
+                        bottom: 0,
+                        width: 12,
+                        child: _ShellContextHotspot(
+                          key: const ValueKey('quote-frame-context-hotspot'),
+                          onContextMenu: onContextMenu!,
+                        ),
+                      ),
                   ],
                 ),
         );

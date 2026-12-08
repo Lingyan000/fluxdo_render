@@ -65,6 +65,33 @@ class EditingDelimiterRun extends TextRun {
   String toString() => 'EditingDelimiterRun("$text")';
 }
 
+/// IR 模式下未命中光标的隐藏语法定界符（零渲染宽度，占真实源内容宽度）。
+///
+/// 压平阶段绝不向 [InlineSpan] 输出任何可见字符（`renderLen = 0`），
+/// 仅向投影映射表登记 [ProjectionKind.hiddenSyntax]，使源坐标与渲染坐标在
+/// 折叠/展开切换时保持精准双向换算，且不泄漏进纯文本复制投影。
+/// 继承 [TextRun] 且可见文本恒为空串，确保阅读端与序列化路径无感知。
+@immutable
+class HiddenSyntaxRun extends TextRun {
+  const HiddenSyntaxRun(this.rawText) : super('');
+
+  /// 对应的原始定界符字面串（如 `**`、`` ` ``、`[`、`](/url)`）。
+  final String rawText;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is HiddenSyntaxRun &&
+          runtimeType == other.runtimeType &&
+          rawText == other.rawText;
+
+  @override
+  int get hashCode => rawText.hashCode;
+
+  @override
+  String toString() => 'HiddenSyntaxRun("$rawText")';
+}
+
 /// `<em>` / `<i>` 斜体,可包含嵌套行内子节点。
 @immutable
 class EmRun extends InlineNode {
