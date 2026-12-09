@@ -47,11 +47,13 @@ class EditorCodeBlock extends StatefulWidget {
     required this.onChanged,
     this.selected = false,
     this.autoEdit = false,
+    this.editRequestGeneration = 0,
     this.onSelectRequest,
     this.onContextMenu,
     this.onExitCodeBlock,
     this.onExitCodeBlockBefore,
     this.onEditingRectChanged,
+    this.onUndoExhausted,
     this.highlightBuilder,
   });
 
@@ -66,6 +68,9 @@ class EditorCodeBlock extends StatefulWidget {
   /// 插入后自动进入编辑态并聚焦代码框(``` 回车新建时为 true)。
   final bool autoEdit;
 
+  /// 外部显式请求自动进入代码编辑态的递增代次。
+  final int editRequestGeneration;
+
   /// 左上角选择柄点击 → 编辑器整选本块(选中后退格/Delete 删除)。
   final VoidCallback? onSelectRequest;
   final VoidCallback? onContextMenu;
@@ -78,6 +83,10 @@ class EditorCodeBlock extends StatefulWidget {
 
   /// 当前编辑区（优先当前光标行）的全局矩形；失焦或退出编辑态上报 null。
   final ValueChanged<Rect?>? onEditingRectChanged;
+
+  /// 编辑态按 Cmd/Ctrl+Z 且代码正文与语言均已回到本次进入编辑态时的初始快照时触发，
+  /// 由宿主接回主编辑器焦点并衔接主撤销栈。
+  final VoidCallback? onUndoExhausted;
 
   /// 展示态代码渲染(宿主注入语法高亮;null 用 monospace 纯文本)。
   final Widget Function(BuildContext context, String code, String? language)?
@@ -94,6 +103,8 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
   bool _deactivated = false;
   bool _rectReportScheduled = false;
   String? _preservedFenceOptions;
+  String _initialCode = '';
+  String _initialLang = '';
 
   final GlobalKey _codeFieldKey = GlobalKey();
   final GlobalKey _langFieldKey = GlobalKey();
@@ -169,10 +180,11 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _syncControllersFromNode();
+    // 首次挂载即请求自动编辑时同步建立编辑态，消除首帧非编辑态空窗并让主帧后立即聚焦。
     if (widget.autoEdit) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_deactivated) _startEdit();
-      });
+      _editing = true;
+      _initialCode = _codeController.text;
+      _initialLang = _langController.text;
     }
     // 失焦提交:code 与 lang 两个焦点都离开才算离开编辑态(在两个
     // 输入框之间切换不提交不退出)。
@@ -180,6 +192,14 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
     _langFocus.addListener(_onFocusChange);
     _codeController.addListener(_onFieldValueChanged);
     _langController.addListener(_onFieldValueChanged);
+    if (widget.autoEdit) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_deactivated && _editing) {
+          _codeFocus.requestFocus();
+          _scheduleEditingRectReport();
+        }
+      });
+    }
   }
 
   @override
@@ -200,9 +220,18 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
     if (_editing && (_codeFocus.hasFocus || _langFocus.hasFocus)) {
       _scheduleEditingRectReport();
     }
-    if (widget.autoEdit && !oldWidget.autoEdit) {
+    final requestedAutoEdit =
+        (widget.autoEdit && !oldWidget.autoEdit) ||
+        widget.editRequestGeneration != oldWidget.editRequestGeneration;
+    if (requestedAutoEdit) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_deactivated) _startEdit();
+        if (!mounted || _deactivated) return;
+        if (!_editing) {
+          _startEdit();
+        } else if (!_codeFocus.hasFocus && !_langFocus.hasFocus) {
+          _codeFocus.requestFocus();
+          _scheduleEditingRectReport();
+        }
       });
     }
     if (oldWidget.node != widget.node) {
@@ -331,6 +360,8 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
     setState(() {
       _editing = true;
       _syncControllersFromNode();
+      _initialCode = _codeController.text;
+      _initialLang = _langController.text;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && !_deactivated && _editing) {
@@ -356,16 +387,52 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
     return changed;
   }
 
-  /// Esc = 放弃本次修改退出编辑态。
-  void _cancel() {
+  /// 向上查找最近的宿主主编辑器可获焦节点（遇 FocusScopeNode 即停，避免落入路由作用域黑洞）。
+  static FocusNode? _findHostEditorFocusNode(FocusNode node) {
+    for (final ancestor in node.ancestors) {
+      if (ancestor is FocusScopeNode) break;
+      if (ancestor.canRequestFocus) return ancestor;
+    }
+    return null;
+  }
+
+  /// 将焦点明确归还给主编辑器（优先整选当前块，必要时直接聚焦宿主主编辑器节点）。
+  void _returnFocusToHost(FocusNode? hostFocus) {
+    var delegated = false;
+    if (mounted && !_deactivated && widget.onSelectRequest != null) {
+      widget.onSelectRequest!();
+      delegated = true;
+    }
+    if (hostFocus != null &&
+        hostFocus.canRequestFocus &&
+        hostFocus.context != null) {
+      hostFocus.requestFocus();
+      delegated = true;
+    }
+    if (!delegated) {
+      if (_codeFocus.hasFocus) _codeFocus.unfocus();
+      if (_langFocus.hasFocus) _langFocus.unfocus();
+    }
+  }
+
+  /// Esc = 放弃本次修改退出编辑态；[returnFocus] 为 true 时归还主编辑器焦点。
+  void _cancel({bool returnFocus = true}) {
     if (!_editing) return;
-    _codeFocus.unfocus();
-    _langFocus.unfocus();
+    final hostFocus = returnFocus
+        ? (_findHostEditorFocusNode(_codeFocus) ??
+              _findHostEditorFocusNode(_langFocus))
+        : null;
     widget.onEditingRectChanged?.call(null);
     _safeSetState(() {
       _editing = false;
       _syncControllersFromNode();
     });
+    if (returnFocus) {
+      _returnFocusToHost(hostFocus);
+    } else {
+      if (_codeFocus.hasFocus) _codeFocus.unfocus();
+      if (_langFocus.hasFocus) _langFocus.unfocus();
+    }
   }
 
   bool get _hasActiveComposing {
@@ -439,11 +506,41 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
     );
   }
 
+  /// 检查是否命中内部撤销已耗尽时的 Cmd/Ctrl+Z：
+  /// 若代码正文与语言输入均与本次进入编辑态时的初始快照完全一致，
+  /// 则干净退出编辑态（不产生无效空提交）并回调 [EditorCodeBlock.onUndoExhausted]；
+  /// 若仍有本轮未撤回修改，则放行给内部 TextField 原生撤销栈。
+  bool _tryHandleUndoExhausted(KeyEvent event) {
+    if (event is! KeyDownEvent ||
+        event.logicalKey != LogicalKeyboardKey.keyZ ||
+        widget.onUndoExhausted == null) {
+      return false;
+    }
+    final kb = HardwareKeyboard.instance;
+    final isMac = defaultTargetPlatform == TargetPlatform.macOS;
+    final primary = isMac
+        ? (kb.isMetaPressed && !kb.isControlPressed)
+        : (kb.isControlPressed && !kb.isMetaPressed);
+    if (!primary || kb.isShiftPressed || kb.isAltPressed) {
+      return false;
+    }
+    if (_codeController.text != _initialCode ||
+        _langController.text != _initialLang) {
+      return false;
+    }
+    _cancel(returnFocus: false);
+    widget.onUndoExhausted!();
+    return true;
+  }
+
   KeyEventResult _handleContainerKeyEvent(FocusNode node, KeyEvent event) {
     if (!_editing || _hasActiveComposing) return KeyEventResult.ignored;
     if (event is KeyDownEvent &&
         event.logicalKey == LogicalKeyboardKey.escape) {
       _cancel();
+      return KeyEventResult.handled;
+    }
+    if (_tryHandleUndoExhausted(event)) {
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -487,6 +584,10 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
           ? KeyEventResult.handled
           : KeyEventResult.ignored;
     }
+    if (_tryHandleUndoExhausted(event)) {
+      return KeyEventResult.handled;
+    }
+
     final kb = HardwareKeyboard.instance;
     final hasOtherModifier =
         kb.isControlPressed || kb.isMetaPressed || kb.isAltPressed;
@@ -576,7 +677,7 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
     // 使用 LayoutBuilder 避免窄屏/AI 徽章下 RenderFlex 溢出，仅在窄屏/移动端编辑态
     // 隐藏 'Esc 取消 · 点击外部保存' 提示（宽屏桌面端与非编辑态 0 变化）。
     final topBar = Padding(
-      padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
+      padding: const EdgeInsets.fromLTRB(12, 4, 6, 4),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final showEditHint =
@@ -607,10 +708,10 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
                           ),
                         ],
                         style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w500,
-                          letterSpacing: 0.5,
-                          color: scheme.onSurfaceVariant,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 0.4,
+                          color: scheme.onSurface.withValues(alpha: 0.85),
                         ),
                         decoration: InputDecoration(
                           isDense: true,
@@ -618,7 +719,7 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
                           hintStyle: TextStyle(
                             fontSize: 11,
                             color: scheme.onSurfaceVariant.withValues(
-                              alpha: 0.5,
+                              alpha: 0.55,
                             ),
                           ),
                           contentPadding: const EdgeInsets.symmetric(
@@ -632,7 +733,13 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
                             ),
                           ),
                         ),
-                        onSubmitted: (_) => _commit(),
+                        onSubmitted: (_) {
+                          final hostFocus =
+                              _findHostEditorFocusNode(_langFocus) ??
+                              _findHostEditorFocusNode(_codeFocus);
+                          _commit();
+                          _returnFocusToHost(hostFocus);
+                        },
                       ),
                     ),
                   ),
@@ -644,10 +751,10 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w500,
-                      color: scheme.onSurfaceVariant,
-                      letterSpacing: 0.5,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: scheme.onSurface.withValues(alpha: 0.8),
+                      letterSpacing: 0.4,
                     ),
                   ),
                 ),
@@ -656,15 +763,21 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
               if (widget.onContextMenu != null)
                 IconButton(
                   tooltip: '代码块操作',
+                  visualDensity: VisualDensity.compact,
                   constraints: const BoxConstraints.tightFor(
-                    width: 48,
-                    height: 48,
+                    width: 34,
+                    height: 30,
                   ),
+                  padding: EdgeInsets.zero,
                   onPressed: () {
                     widget.onSelectRequest?.call();
                     widget.onContextMenu!();
                   },
-                  icon: const Icon(Icons.more_horiz_rounded, size: 20),
+                  icon: Icon(
+                    Icons.more_horiz_rounded,
+                    size: 16,
+                    color: scheme.onSurfaceVariant,
+                  ),
                 ),
               if (showEditHint)
                 Flexible(
@@ -710,8 +823,9 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
             style: codeStyle,
             maxLines: null,
             minLines: 3,
-            // 主题的 enabledBorder / focusedBorder 优先于 border，需逐个清掉
+            // 主题的 enabledBorder / focusedBorder 优先于 border，需逐个清掉并关闭默认填充色
             decoration: const InputDecoration(
+              filled: false,
               isDense: true,
               isCollapsed: true,
               border: InputBorder.none,

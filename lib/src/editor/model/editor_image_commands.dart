@@ -30,13 +30,26 @@ bool addImageAtomToGrid(EditorState state, String blockId, int offset) {
   if (i < 0) return false;
   final block = state.blocks[i];
   if (block is! TextBlock) return false;
-  final img = block.content.atoms[offset];
+  var resolvedOffset = offset;
+  var img = block.content.atoms[resolvedOffset];
+  if (img is! ImageRun && state.mode == EditorMode.ir) {
+    final display = state.displayBlockFor(block);
+    if (!identical(display, block) && display.content.atoms[offset] is ImageRun) {
+      resolvedOffset = state
+          .toFoldedPosition(EditorPosition(blockId: blockId, offset: offset))
+          .offset;
+      img = block.content.atoms[resolvedOffset];
+    }
+  }
   if (img is! ImageRun) return false;
 
   final foldedOffset = state
-      .toFoldedPosition(EditorPosition(blockId: blockId, offset: offset))
+      .toFoldedPosition(
+        EditorPosition(blockId: blockId, offset: resolvedOffset),
+        blocks: state.blocks,
+      )
       .offset;
-  final removed = block.content.delete(offset, offset + 1);
+  final removed = block.content.delete(resolvedOffset, resolvedOffset + 1);
   // 删原子后是否还有实际内容（纯空段丢弃；非段落属性如标题/列表项保留块；
   // 同容器邻网格合并时由网格本身保活父容器，不再留下多余空段）。
   final textRemains = removed.length > 0 || !block.isParagraph;
@@ -115,7 +128,7 @@ bool addImageAtomToGrid(EditorState state, String blockId, int offset) {
   }
 
   // ---- 分支 3:原地新建单图 grid 岛,段按原子位切三段 ----
-  final (before, after) = removed.split(offset);
+  final (before, after) = removed.split(resolvedOffset);
   final islandId = state.nextBlockId();
   final newGrid = IslandBlock(
     id: islandId,

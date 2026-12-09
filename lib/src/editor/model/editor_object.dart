@@ -202,10 +202,34 @@ ResolvedEditorObject? resolveEditorObject(
   final block = state.blocks[index];
   switch (target) {
     case EditorImageTarget(:final offset, :final src):
-      final image = block is TextBlock ? block.content.atoms[offset] : null;
+      if (block is! TextBlock) return null;
+      var resolvedOffset = offset;
+      var image = block.content.atoms[resolvedOffset];
+      if ((image is! ImageRun || image.src != src) &&
+          state.mode == EditorMode.ir) {
+        // IR 活跃源缓冲存在时，调用方可能传入 L2 源坐标；先在源缓冲确认图片身份再折算回 L1 坐标。
+        final display = state.displayBlockFor(block);
+        if (!identical(display, block)) {
+          final sourceAtom = display.content.atoms[offset];
+          if (sourceAtom is ImageRun && sourceAtom.src == src) {
+            final foldedOffset = state
+                .toFoldedPosition(
+                  EditorPosition(blockId: block.id, offset: offset),
+                )
+                .offset;
+            final l1Atom = block.content.atoms[foldedOffset];
+            if (l1Atom is ImageRun && l1Atom.src == src) {
+              resolvedOffset = foldedOffset;
+              image = l1Atom;
+            }
+          }
+        }
+      }
       if (image is! ImageRun || image.src != src) return null;
       return ResolvedEditorObject(
-        target: target,
+        target: resolvedOffset == offset
+            ? target
+            : EditorImageTarget(target.blockId, resolvedOffset, src),
         blocks: [block],
         start: index,
         end: index,
@@ -270,8 +294,12 @@ bool deleteEditorObject(EditorState state, EditorObjectTarget target) {
     case EditorGridImageTarget(:final index):
       return removeImageFromGrid(state, target.blockId, index);
     case EditorImageTarget():
-      state.updateSelection(object.selection);
-      state.deleteSelection();
+      // object.selection 恒为 L1 坐标；删除前先退出 IR 活跃源缓冲避免坐标失配。
+      state.runAtomicEdit(() {
+        state.flushIrActiveBlock();
+        state.updateSelection(object.selection);
+        state.deleteSelection();
+      });
     case EditorBlockTarget() || EditorContainerTarget():
       final parents = object.parentFrames;
       final afterBlock = object.end + 1 < state.blocks.length
@@ -325,10 +353,20 @@ bool deleteEditorObject(EditorState state, EditorObjectTarget target) {
         break;
       }
 
-      // 优先落入紧邻文本段；若紧邻无文本段，绝不让折叠光标落入 IslandBlock，
-      // 改为原地整选该紧邻孤岛避免跳屏（P1-35）。
+      // 优先落回同容器上一文本块末尾，其次同容器下一文本块开头，再跨容器回退前/后文本块；
+      // 若紧邻均无文本段，绝不让折叠光标落入 IslandBlock，改为原地整选紧邻孤岛（P1-35）。
+      bool sameExactContainers(EditorBlock? candidate) =>
+          candidate != null && listEquals(candidate.containers, parents);
+
       final EditorSelection nextSelection;
-      if (afterBlock is TextBlock) {
+      if (beforeBlock is TextBlock && sameExactContainers(beforeBlock)) {
+        nextSelection = EditorSelection.collapsed(
+          EditorPosition(
+            blockId: beforeBlock.id,
+            offset: beforeBlock.selectionLength,
+          ),
+        );
+      } else if (afterBlock is TextBlock && sameExactContainers(afterBlock)) {
         nextSelection = EditorSelection.collapsed(
           EditorPosition(blockId: afterBlock.id, offset: 0),
         );
@@ -339,8 +377,12 @@ bool deleteEditorObject(EditorState state, EditorObjectTarget target) {
             offset: beforeBlock.selectionLength,
           ),
         );
+      } else if (afterBlock is TextBlock) {
+        nextSelection = EditorSelection.collapsed(
+          EditorPosition(blockId: afterBlock.id, offset: 0),
+        );
       } else {
-        final neighborIsland = (afterBlock ?? beforeBlock)!;
+        final neighborIsland = (beforeBlock ?? afterBlock)!;
         nextSelection = EditorSelection(
           base: EditorPosition(blockId: neighborIsland.id, offset: 0),
           extent: EditorPosition(
@@ -366,12 +408,15 @@ void placeCaretBesideEditorObject(
 }) {
   final object = resolveEditorObject(state, target);
   if (object == null) return;
-  if (target case EditorImageTarget(:final offset)) {
-    state.placeCaretBesideObject(
-      target.blockId,
-      atomOffset: offset,
-      after: after,
-    );
+  if (object.target case EditorImageTarget(:final offset)) {
+    state.runAtomicEdit(() {
+      state.flushIrActiveBlock();
+      state.placeCaretBesideObject(
+        target.blockId,
+        atomOffset: offset,
+        after: after,
+      );
+    });
     return;
   }
   final edge = after ? object.end : object.start;

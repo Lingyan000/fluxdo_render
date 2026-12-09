@@ -34,6 +34,7 @@ class HtmlListItem extends MultiChildRenderObjectWidget {
     Widget? marker,
     required this.textDirection,
     this.textAlign,
+    this.markerGap = kGapVsMarker,
   }) : super(children: [child, ?marker]);
 
   final TextDirection textDirection;
@@ -44,15 +45,23 @@ class HtmlListItem extends MultiChildRenderObjectWidget {
   /// null/left/justify 保持原有铺满布局。
   final TextAlign? textAlign;
 
+  /// marker 右缘与 content 左缘的间隙；默认沿用阅读态 [kGapVsMarker]。
+  final double markerGap;
+
   @override
   RenderObject createRenderObject(BuildContext context) =>
-      _ListItemRenderObject(textDirection: textDirection, textAlign: textAlign);
+      _ListItemRenderObject(
+        textDirection: textDirection,
+        textAlign: textAlign,
+        markerGap: markerGap,
+      );
 
   @override
   void updateRenderObject(BuildContext context, RenderObject renderObject) {
     (renderObject as _ListItemRenderObject)
       ..textDirection = textDirection
-      ..textAlign = textAlign;
+      ..textAlign = textAlign
+      ..markerGap = markerGap;
   }
 
   @override
@@ -60,6 +69,7 @@ class HtmlListItem extends MultiChildRenderObjectWidget {
     super.debugFillProperties(properties);
     properties.add(DiagnosticsProperty('textDirection', textDirection));
     properties.add(DiagnosticsProperty('textAlign', textAlign));
+    properties.add(DoubleProperty('markerGap', markerGap));
   }
 }
 
@@ -69,9 +79,13 @@ class _ListItemRenderObject extends RenderBox
     with
         ContainerRenderObjectMixin<RenderBox, _ListItemData>,
         RenderBoxContainerDefaultsMixin<RenderBox, _ListItemData> {
-  _ListItemRenderObject({required TextDirection textDirection, TextAlign? textAlign})
-      : _textDirection = textDirection,
-        _textAlign = textAlign;
+  _ListItemRenderObject({
+    required TextDirection textDirection,
+    TextAlign? textAlign,
+    double markerGap = kGapVsMarker,
+  }) : _textDirection = textDirection,
+       _textAlign = textAlign,
+       _markerGap = markerGap;
 
   TextDirection get textDirection => _textDirection;
   TextDirection _textDirection;
@@ -86,6 +100,14 @@ class _ListItemRenderObject extends RenderBox
   set textAlign(TextAlign? value) {
     if (_textAlign == value) return;
     _textAlign = value;
+    markNeedsLayout();
+  }
+
+  double get markerGap => _markerGap;
+  double _markerGap;
+  set markerGap(double value) {
+    if (_markerGap == value) return;
+    _markerGap = value;
     markNeedsLayout();
   }
 
@@ -191,8 +213,8 @@ class _ListItemRenderObject extends RenderBox
         final markerData = marker.parentData! as _ListItemData;
         markerData.offset = Offset(
           textDirection == TextDirection.ltr
-              ? childDx - markerSize.width - kGapVsMarker
-              : childDx + childSize.width + kGapVsMarker,
+              ? childDx - markerSize.width - _markerGap
+              : childDx + childSize.width + _markerGap,
           childDistance - markerDistance,
         );
       }

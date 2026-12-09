@@ -13,6 +13,7 @@
 library;
 
 import 'dart:math' as math;
+import 'dart:ui' as ui show BoxHeightStyle, LineMetrics;
 
 import 'package:flutter/foundation.dart' show kDebugMode, listEquals;
 import 'package:material_ui/material_ui.dart';
@@ -42,8 +43,10 @@ class EditableParagraph extends StatefulWidget {
     this.revealMarkdownAt,
     this.syntaxHighlight = false,
     this.irActiveBlock = false,
+    this.showIrHeadingPrefix = true,
     this.hideUnrevealedDelimiters = false,
     this.listMarkerOrdinal = 1,
+    this.selectedImageOffset,
     this.imageContentBuilder,
     this.emojiImageBuilder,
   });
@@ -78,11 +81,17 @@ class EditableParagraph extends StatefulWidget {
   /// 当前块是否为即时渲染模式下的光标活跃块（控制标题 `#` 与列表 `-` 等块前缀显形）。
   final bool irActiveBlock;
 
+  /// 是否在即时渲染活跃标题左侧悬挂 `#` 前缀。宿主桌面端左侧已有块类型胶囊时可设为 false 避免重叠。
+  final bool showIrHeadingPrefix;
+
   /// 即时渲染活跃块源视图模式：未命中 [revealMarkdownAt] 的定界符以零宽隐藏语法投影输出。
   final bool hideUnrevealedDelimiters;
 
   /// 有序列表项显示序号(派生渲染态,FluxdoEditor 按连续 run 扫描计算)。
   final int listMarkerOrdinal;
+
+  /// 当前单选中的行内图片原子内容偏移（null 表示无单图原子选中）。
+  final int? selectedImageOffset;
 
   @override
   State<EditableParagraph> createState() => _EditableParagraphState();
@@ -341,6 +350,20 @@ class _EditableParagraphState extends State<EditableParagraph> {
       );
     }
 
+    if (widget.selectedImageOffset != null) {
+      final scheme = Theme.of(context).colorScheme;
+      text = CustomPaint(
+        foregroundPainter: _ImageAtomSelectionPainter(
+          paragraphGetter: _findParagraph,
+          projectionGetter: () => _result?.projection,
+          imageOffset: widget.selectedImageOffset!,
+          borderColor: scheme.primary,
+          borderRadius: context.renderShapes.radius(8),
+        ),
+        child: text,
+      );
+    }
+
     // 行内剧透编辑态标识:底纹 + 虚线框(阅读端是粒子遮罩;编辑态要
     // "看得出是剧透"而非"遮住"——对齐官方 blurred decoration 意图)。
     // 物化字面态(光标驻留,mark 已摘除)从语法扫描补:`[spoiler]x[/…]`
@@ -424,6 +447,8 @@ class _EditableParagraphState extends State<EditableParagraph> {
         padding: EdgeInsets.only(left: em * 1.5 * (block.depth + 1)),
         child: HtmlListItem(
           textDirection: Directionality.of(context),
+          // 编辑态无序列表圆点/破折号与正文留 8px 呼吸间隙，避免紧贴首字（阅读态保持 kGapVsMarker）。
+          markerGap: block.ordered ? kGapVsMarker : 8.0,
           marker: block.ordered
               ? Text(
                   '${widget.listMarkerOrdinal}.',
@@ -433,12 +458,25 @@ class _EditableParagraphState extends State<EditableParagraph> {
                   softWrap: false,
                 )
               : irActiveList
-                  ? Text(
-                      '-',
-                      key: const ValueKey('ir-list-marker'),
-                      style: markerStyle,
-                      maxLines: 1,
-                      softWrap: false,
+                  ? _ListDashMarkerSlot(
+                      referenceStyle: markerStyle,
+                      child: Text(
+                        '-',
+                        key: const ValueKey('ir-list-marker'),
+                        style: markerStyle.copyWith(
+                          color:
+                              Color.lerp(
+                                scheme.outline,
+                                scheme.onSurfaceVariant,
+                                0.35,
+                              ) ??
+                              markerColor,
+                          fontWeight: FontWeight.w600,
+                          height: 1.0,
+                        ),
+                        maxLines: 1,
+                        softWrap: false,
+                      ),
                     )
                   : ListMarkerDot(
                       depth: block.depth,
@@ -453,7 +491,9 @@ class _EditableParagraphState extends State<EditableParagraph> {
     // heading 上下 margin(阅读端 buildHeading 同款)。
     if (block.isHeading) {
       final margin = em * kHeadingMargin[block.headingLevel - 1];
-      if (widget.syntaxHighlight && widget.irActiveBlock) {
+      if (widget.syntaxHighlight &&
+          widget.irActiveBlock &&
+          widget.showIrHeadingPrefix) {
         _scheduleMeasureHeadingLeftInset();
         final scheme = Theme.of(context).colorScheme;
         final dir = Directionality.of(context);
@@ -468,19 +508,19 @@ class _EditableParagraphState extends State<EditableParagraph> {
           fontFeatures: const [FontFeature.tabularFigures()],
         );
         final prefixWidth = _measurePrefixWidth(prefixText, prefixStyle, dir);
-        const gap = 4.0;
+        const gap = 3.0;
+        const minLeadingEdgeMargin = 4.0;
         final desiredLeft = prefixWidth + gap;
         final inset = _headingLeftInset;
-        final fitsGutter = inset == null || inset >= desiredLeft;
-        final leftOffset = fitsGutter
-            ? -desiredLeft
-            : -math.min(inset, desiredLeft);
+        final fitsGutter =
+            inset == null || inset >= desiredLeft + minLeadingEdgeMargin;
+        final leftOffset = fitsGutter ? -desiredLeft : 0.0;
         final headingFontHeight = (style.fontSize ?? em) * (style.height ?? 1.2);
-        // 左侧留白足够时贴齐标题首行垂直中线；空间不足时紧凑挂在左边界并上浮到标题上留白，
-        // 避免裁切也绝不遮挡或推移标题正文（正文 X 坐标严格 0px 偏移）。
+        // 左侧留白满足安全边距时贴齐标题首行垂直中线；空间不足时稳定上浮至标题上方对齐正文左缘，
+        // 避免贴死屏幕左缘或遮挡/推移标题正文（正文 X 坐标严格 0px 偏移）。
         final topOffset = fitsGutter
             ? math.max(0.0, (headingFontHeight - prefixFontSize) * 0.5)
-            : -(prefixFontSize + 1.0);
+            : -(prefixFontSize + 2.0);
         boxed = Stack(
           clipBehavior: Clip.none,
           children: [
@@ -644,4 +684,161 @@ class _SpoilerDecorPainter extends CustomPainter {
       oldDelegate.fillColor != fillColor ||
       oldDelegate.borderColor != borderColor ||
       oldDelegate.dashed != dashed;
+}
+
+/// 行内图片原子选中态描边：在单图渲染盒外绘清晰的 2px 主题主色圆角边框。
+class _ImageAtomSelectionPainter extends CustomPainter {
+  _ImageAtomSelectionPainter({
+    required this.paragraphGetter,
+    required this.projectionGetter,
+    required this.imageOffset,
+    required this.borderColor,
+    required this.borderRadius,
+  });
+
+  final RenderParagraph? Function() paragraphGetter;
+  final RenderTextProjection? Function() projectionGetter;
+  final int imageOffset;
+  final Color borderColor;
+  final Radius borderRadius;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (imageOffset < 0) return;
+    final p = paragraphGetter();
+    final proj = projectionGetter();
+    if (p == null || proj == null || !p.attached || !p.hasSize) return;
+
+    final rs = proj.renderOffsetForContent(imageOffset);
+    final re = proj.renderOffsetForContent(imageOffset + 1);
+    if (rs >= re) return;
+
+    final boxes = p.getBoxesForSelection(
+      TextSelection(baseOffset: rs, extentOffset: re),
+      boxHeightStyle: ui.BoxHeightStyle.tight,
+    );
+    Rect? rect;
+    for (final b in boxes) {
+      final r = b.toRect();
+      if (r.isEmpty) continue;
+      rect = rect == null ? r : rect.expandToInclude(r);
+    }
+    if (rect == null || rect.width <= 2 || rect.height <= 2) return;
+
+    final stroke = Paint()
+      ..color = borderColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.0;
+    canvas.drawRSuperellipse(
+      RSuperellipse.fromRectAndRadius(rect.deflate(1.0), borderRadius),
+      stroke,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _ImageAtomSelectionPainter oldDelegate) =>
+      oldDelegate.imageOffset != imageOffset ||
+      oldDelegate.borderColor != borderColor ||
+      oldDelegate.borderRadius != borderRadius;
+}
+
+/// IR 激活态无序列表 `-` 基线对齐槽：复用与 [ListMarkerDot] 相同的基线与圆心度量，
+/// 将 `-` 视觉中线精确对准静默态圆点圆心，消除光标进出列表项时的垂直跳动。
+class _ListDashMarkerSlot extends SingleChildRenderObjectWidget {
+  const _ListDashMarkerSlot({
+    required this.referenceStyle,
+    required super.child,
+  });
+
+  final TextStyle referenceStyle;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _ListDashMarkerSlotRender(referenceStyle);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    covariant _ListDashMarkerSlotRender renderObject,
+  ) {
+    renderObject.referenceStyle = referenceStyle;
+  }
+}
+
+class _ListDashMarkerSlotRender extends RenderShiftedBox {
+  _ListDashMarkerSlotRender(this._referenceStyle) : super(null);
+
+  static const double _minSlotWidth = 6.0;
+
+  TextStyle _referenceStyle;
+  set referenceStyle(TextStyle value) {
+    if (_referenceStyle == value) return;
+    _referenceStyle = value;
+    _refPainter?.dispose();
+    _refPainter = null;
+    markNeedsLayout();
+  }
+
+  TextPainter? _refPainter;
+  final _lineMetrics = <ui.LineMetrics>[];
+
+  TextPainter get _painter {
+    final existing = _refPainter;
+    if (existing != null) return existing;
+    final painter = _refPainter = TextPainter(
+      text: TextSpan(style: _referenceStyle, text: '1.'),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    _lineMetrics
+      ..clear()
+      ..addAll(painter.computeLineMetrics());
+    return painter;
+  }
+
+  double get _dotCenterY {
+    final p = _painter;
+    final m = _lineMetrics.isNotEmpty ? _lineMetrics.first : null;
+    if (m != null && m.descent.isFinite && m.unscaledAscent.isFinite) {
+      return p.height - m.descent - m.unscaledAscent + m.unscaledAscent * 0.7;
+    }
+    return p.height / 2;
+  }
+
+  @override
+  double computeDistanceToActualBaseline(TextBaseline baseline) =>
+      _painter.computeDistanceToActualBaseline(baseline);
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) {
+    final childSize = child?.getDryLayout(constraints.loosen()) ?? Size.zero;
+    return constraints.constrain(
+      Size(math.max(_minSlotWidth, childSize.width), _painter.height),
+    );
+  }
+
+  @override
+  void performLayout() {
+    final p = _painter;
+    final c = child;
+    if (c == null) {
+      size = constraints.constrain(Size(_minSlotWidth, p.height));
+      return;
+    }
+    c.layout(constraints.loosen(), parentUsesSize: true);
+    size = constraints.constrain(
+      Size(math.max(_minSlotWidth, c.size.width), p.height),
+    );
+    final childParentData = c.parentData! as BoxParentData;
+    childParentData.offset = Offset(
+      (size.width - c.size.width) / 2,
+      _dotCenterY - c.size.height * 0.52,
+    );
+  }
+
+  @override
+  void dispose() {
+    _refPainter?.dispose();
+    _refPainter = null;
+    super.dispose();
+  }
 }

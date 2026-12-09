@@ -77,6 +77,18 @@ KeyEventResult handleEditorKeyEvent(
       (!_producedPrintable(event) && _isSyntheticModifiedKey(event));
   final shift = _shiftHeld(pressed);
 
+  // 扩展点按键责任链：按优先级优先运行，命中即拦截，ignored 透传至默认快捷键。
+  if (state.extensions.hasKeyHandlers) {
+    final extResult = state.extensions.dispatchKeyEvent(
+      state,
+      event,
+      onEdited: onEdited,
+    );
+    if (extResult != KeyEventResult.ignored) {
+      return extResult;
+    }
+  }
+
   bool handled = true;
   switch (event.logicalKey) {
     case LogicalKeyboardKey.arrowLeft:
@@ -122,6 +134,8 @@ KeyEventResult handleEditorKeyEvent(
         } else {
           _moveToDocumentBoundaryFallback(state, -1, extend: shift);
         }
+      } else if (alt && !primary && !shift) {
+        if (state.moveCurrentBlock(delta: -1)) onEdited();
       } else if (!primary && !alt) {
         onMoveVertical?.call(-1, extend: shift);
       } else {
@@ -134,6 +148,8 @@ KeyEventResult handleEditorKeyEvent(
         } else {
           _moveToDocumentBoundaryFallback(state, 1, extend: shift);
         }
+      } else if (alt && !primary && !shift) {
+        if (state.moveCurrentBlock(delta: 1)) onEdited();
       } else if (!primary && !alt) {
         onMoveVertical?.call(1, extend: shift);
       } else {
@@ -397,6 +413,17 @@ void _moveToDocumentBoundaryFallback(
   final blocks = state.blocks;
   if (blocks.isEmpty) return;
   final sel = state.selection;
+  final boundaryBlock = direction < 0 ? blocks.first : blocks.last;
+  if (!extend && boundaryBlock is IslandBlock) {
+    // 孤岛禁止折叠落岛，非扩选跳至文档首/尾孤岛时统一整选 0..1。
+    state.updateSelection(
+      EditorSelection(
+        base: EditorPosition(blockId: boundaryBlock.id, offset: 0),
+        extent: EditorPosition(blockId: boundaryBlock.id, offset: 1),
+      ),
+    );
+    return;
+  }
   final target = direction < 0
       ? EditorPosition(blockId: blocks.first.id, offset: 0)
       : EditorPosition(
@@ -405,11 +432,19 @@ void _moveToDocumentBoundaryFallback(
               ? state.displayBlockFor(blocks.last as TextBlock).selectionLength
               : blocks.last.selectionLength,
         );
-  state.updateSelection(
-    extend && sel != null
-        ? EditorSelection(base: sel.base, extent: target)
-        : EditorSelection.collapsed(target),
-  );
+  final nextSel = extend && sel != null
+      ? EditorSelection(base: sel.base, extent: target)
+      : EditorSelection.collapsed(target);
+  if (nextSel.isCollapsed && boundaryBlock is IslandBlock) {
+    state.updateSelection(
+      EditorSelection(
+        base: EditorPosition(blockId: boundaryBlock.id, offset: 0),
+        extent: EditorPosition(blockId: boundaryBlock.id, offset: 1),
+      ),
+    );
+    return;
+  }
+  state.updateSelection(nextSel);
 }
 
 void _moveToBlockBoundaryFallback(
@@ -480,6 +515,11 @@ void _moveByWordFallback(
   if (!extend && !sel.isCollapsed) {
     final norm = state.normalizedSelection()!;
     final collapsed = direction < 0 ? norm.$1 : norm.$2;
+    if (state.blockById(collapsed.blockId) is IslandBlock) {
+      // 选区端点在孤岛上时禁止折叠落岛，交由水平导航离开孤岛或保持整选。
+      state.moveCaretHorizontal(direction, extend: false);
+      return;
+    }
     state.updateSelection(EditorSelection.collapsed(collapsed));
     return;
   }
@@ -505,17 +545,35 @@ void _moveByWordFallback(
   final neighborIdx = direction < 0 ? idx - 1 : idx + 1;
   if (neighborIdx < 0 || neighborIdx >= state.blocks.length) return;
   final neighbor = state.blocks[neighborIdx];
+  if (!extend && neighbor is IslandBlock) {
+    // 非扩选按词跨入孤岛时统一整选 0..1，禁止生成折叠落岛选区。
+    state.updateSelection(
+      EditorSelection(
+        base: EditorPosition(blockId: neighbor.id, offset: 0),
+        extent: EditorPosition(blockId: neighbor.id, offset: 1),
+      ),
+    );
+    return;
+  }
   final target = neighbor is IslandBlock
       ? EditorPosition(blockId: neighbor.id, offset: direction < 0 ? 0 : 1)
       : EditorPosition(
           blockId: neighbor.id,
           offset: direction < 0 ? (neighbor as TextBlock).content.length : 0,
         );
-  state.updateSelection(
-    extend
-        ? EditorSelection(base: sel.base, extent: target)
-        : EditorSelection.collapsed(target),
-  );
+  final nextSel = extend
+      ? EditorSelection(base: sel.base, extent: target)
+      : EditorSelection.collapsed(target);
+  if (nextSel.isCollapsed && neighbor is IslandBlock) {
+    state.updateSelection(
+      EditorSelection(
+        base: EditorPosition(blockId: neighbor.id, offset: 0),
+        extent: EditorPosition(blockId: neighbor.id, offset: 1),
+      ),
+    );
+    return;
+  }
+  state.updateSelection(nextSel);
 }
 
 void _deleteWordFallback(EditorState state, int direction) {

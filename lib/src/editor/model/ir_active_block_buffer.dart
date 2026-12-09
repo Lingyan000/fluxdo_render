@@ -289,12 +289,40 @@ class IrActiveBlockBuffer {
       if (_roundTripMatches(base, cluster)) {
         acceptedClusters.add(cluster);
       } else if (cluster.length > 1) {
-        // 组合簇无法整体往返时，尝试逐个独立 mark 安全物化（如外层不可往返但内层 code 可往返）。
+        // 组合簇无法整体往返时，先按严格区间重叠拆分子簇（避免仅端点相接的相邻 mark 互相牵连），
+        // 优先整子簇合入，仍失败的多 mark 子簇再降级逐个试探。
+        final subVisited = <MarkSpan>{};
+        final overlapGroups = <Set<MarkSpan>>[];
+        for (final s in cluster) {
+          if (subVisited.contains(s)) continue;
+          final group = <MarkSpan>{s};
+          subVisited.add(s);
+          var subGrew = true;
+          while (subGrew) {
+            subGrew = false;
+            for (final m in cluster) {
+              if (subVisited.contains(m)) continue;
+              if (group.any((x) => m.start < x.end && x.start < m.end)) {
+                group.add(m);
+                subVisited.add(m);
+                subGrew = true;
+              }
+            }
+          }
+          overlapGroups.add(group);
+        }
         final safeSubset = <MarkSpan>{};
-        for (final m in cluster) {
-          final trial = {...safeSubset, m};
-          if (_roundTripMatches(base, trial)) {
-            safeSubset.add(m);
+        for (final group in overlapGroups) {
+          final trialGroup = {...safeSubset, ...group};
+          if (_roundTripMatches(base, trialGroup)) {
+            safeSubset.addAll(group);
+            continue;
+          }
+          for (final m in group) {
+            final trial = {...safeSubset, m};
+            if (_roundTripMatches(base, trial)) {
+              safeSubset.add(m);
+            }
           }
         }
         if (safeSubset.isNotEmpty) {

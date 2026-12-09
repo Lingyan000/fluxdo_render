@@ -111,6 +111,36 @@ ContainerFrame _fragmentFrameId(ContainerFrame frame, String id) =>
 
 int _fragmentId = 0;
 
+/// 若 [node] 为标题、列表或普通引用且最末落点是可直接续写的可编辑文本叶节点，
+/// 返回该叶子节点供粘贴后直接落光标；孤岛及卡片容器（details/quote/spoiler/callout）
+/// 返回 null 以保留尾随逃生空段。
+SemanticNode? _lastDirectTextLeafForPaste(SemanticNode node) {
+  if (node.type == 'heading') {
+    return SemanticEditorProjection._inline(node) == null ? null : node;
+  }
+  if (node.type == 'bullet_list' ||
+      node.type == 'ordered_list' ||
+      node.type == 'blockquote') {
+    return _lastEditableLeafInside(node);
+  }
+  return null;
+}
+
+SemanticNode? _lastEditableLeafInside(SemanticNode node) {
+  if (node.content.isEmpty) return null;
+  final last = node.content.last;
+  if (last.type == 'paragraph' || last.type == 'heading') {
+    return SemanticEditorProjection._inline(last) == null ? null : last;
+  }
+  if (last.type == 'list_item' ||
+      last.type == 'bullet_list' ||
+      last.type == 'ordered_list' ||
+      last.type == 'blockquote') {
+    return _lastEditableLeafInside(last);
+  }
+  return null;
+}
+
 /// 由明确的节点替换范围产生来源映射，而不是从任意新扁平块推测来源。
 SemanticEditorProjection _fragmentPlan(
   SemanticEditorProjection previous,
@@ -255,8 +285,25 @@ extension SemanticFragmentOperations on SemanticEditorSession {
           caretNode = tail.copy(content: [...last.content, ...tail.content]);
           inserted[inserted.length - 1] = caretNode;
         } else {
-          caretNode = tail;
-          inserted.add(tail);
+          // 顶层无残余普通段粘贴标题/列表/普通引用时，不额外制造无谓空段，
+          // 直接将光标落在目标片段的末文本叶末尾；孤岛与卡片容器仍保留逃生空段。
+          final tailLeaf = mergeParagraphs &&
+                  tail.content.isEmpty &&
+                  block.isParagraph &&
+                  block.containers.isEmpty &&
+                  base.type == 'paragraph' &&
+                  base.attrs.isEmpty &&
+                  base.marks.isEmpty
+              ? _lastDirectTextLeafForPaste(last)
+              : null;
+          if (tailLeaf != null) {
+            caretNode = tailLeaf;
+            caretOffset =
+                SemanticEditorProjection._inline(tailLeaf)?.length ?? 0;
+          } else {
+            caretNode = tail;
+            inserted.add(tail);
+          }
         }
       }
     } else {

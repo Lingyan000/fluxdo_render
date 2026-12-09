@@ -294,6 +294,86 @@ List<int> mapLiveOffsetsToFolded(
 /// 行内代码扫描正则（单行、非空、不含反引号；用于代码区间隔离保护）。
 final RegExp _inlineCodeSpanRe = RegExp(r'`([^`\n]+)`');
 
+/// 单 `*` 斜体扫描正则（去除尾部静态前瞻，改由 [_isValidSingleStarClose] 结合
+/// 左侧未闭合开 `**` 判定尾部 `*` 串归属，兼容 `**粗*斜***`c`` 等嵌套紧贴场景）。
+final RegExp _singleStarEmRe = RegExp(
+  r'(?<!\*)\*([^*\s](?:[^*]*[^*\s])?)\*',
+  unicode: true,
+);
+
+/// 校验单 `*` 斜体命中 `[start, matchEnd)` 的闭合是否合法：
+/// - 闭 `*` 后未紧跟 `*`，或后随 `*` 串紧接行尾/空白 → 合法；
+/// - 闭 `*` 后紧跟 `**` + 非空白（如 `**粗*斜***`c`` / `**粗*斜***x`）：
+///   仅当同段左侧存在紧邻未闭合开 `**`（构成外层嵌套 `**...*...***`）时放行，
+///   仍拒绝孤立的 `*a**b`。
+bool _isValidSingleStarClose(
+  String text,
+  int start,
+  int matchEnd,
+  List<(int, int)> codeSpans,
+) {
+  if (matchEnd >= text.length || text.codeUnitAt(matchEnd) != 0x2A) {
+    return true;
+  }
+  var afterStars = matchEnd;
+  while (afterStars < text.length && text.codeUnitAt(afterStars) == 0x2A) {
+    afterStars++;
+  }
+  final trailingStars = afterStars - matchEnd;
+  if (afterStars >= text.length) return true;
+  final nextCu = text.codeUnitAt(afterStars);
+  if (nextCu == 0x20 ||
+      nextCu == 0x09 ||
+      nextCu == 0x0A ||
+      nextCu == 0x0D ||
+      nextCu == 0x0B ||
+      nextCu == 0x0C) {
+    return true;
+  }
+  if (trailingStars != 2) return false;
+
+  var doubleStarCount = 0;
+  var lastRunStart = -1;
+  var lastRunLen = 0;
+  var idx = 0;
+  while (idx < start) {
+    var skipped = false;
+    for (final (cs, ce) in codeSpans) {
+      if (idx >= cs && idx < ce) {
+        idx = ce;
+        skipped = true;
+        break;
+      }
+    }
+    if (skipped) continue;
+    if (text.codeUnitAt(idx) == 0x2A) {
+      final runStart = idx;
+      while (idx < start && text.codeUnitAt(idx) == 0x2A) {
+        idx++;
+      }
+      final runLen = idx - runStart;
+      lastRunStart = runStart;
+      lastRunLen = runLen;
+      if (runLen == 2) {
+        doubleStarCount++;
+      }
+    } else {
+      idx++;
+    }
+  }
+  if (lastRunLen != 2 || !doubleStarCount.isOdd) return false;
+  final openEnd = lastRunStart + 2;
+  if (openEnd >= start) return false;
+  final openNext = text.codeUnitAt(openEnd);
+  if (openNext == 0x20 ||
+      openNext == 0x09 ||
+      openNext == 0x0A ||
+      openNext == 0x0D) {
+    return false;
+  }
+  return true;
+}
+
 /// [m] 能否安全物化:字面形态 `open+content+close` 经折叠规则**原样折
 /// 回同 kind/attr/区间**(探针实折)。放开单行无反引号的 `inlineCode`
 /// 安全往返；自动裸链、含原子哨兵链接及无法无损折回的特殊属性/交错形态
@@ -809,9 +889,15 @@ final RegExp _paragraphBoundary = RegExp(r'\r?\n[ \t\r]*\n');
 
   // markdown 对称定界符
   for (final (re, kind, delim) in kInlineScanRules) {
-    for (final m in re.allMatches(text)) {
+    final scanRe = kind == MarkKind.em && delim == '*' ? _singleStarEmRe : re;
+    for (final m in scanRe.allMatches(text)) {
       if (best != null && m.start >= best!.start) break;
       final inner = m.group(1)!;
+      if (kind == MarkKind.em &&
+          delim == '*' &&
+          !_isValidSingleStarClose(text, m.start, m.end, codeSpans)) {
+        continue;
+      }
       // 行内代码仍遵守原有单行契约，且不含原子哨兵。
       if (kind == MarkKind.inlineCode &&
           (inner.contains('\n') || inner.contains(kAtomChar))) {

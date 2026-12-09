@@ -239,11 +239,20 @@ SemanticNode _applyStructureIntent(
         ) {
           assembled.add(leaf(paste[i]));
         }
-        assembled.add(
-          (lastPlain ? leaf(last) : host).copy(
-            content: [if (lastPlain) ...leaf(last).content, ...tail],
-          ),
-        );
+        final canLandOnLast =
+            !lastPlain &&
+            tail.isEmpty &&
+            start.isParagraph &&
+            start.containers.isEmpty &&
+            last is TextBlock &&
+            last.containers.every((f) => f is QuoteFrame);
+        if (!canLandOnLast) {
+          assembled.add(
+            (lastPlain ? leaf(last) : host).copy(
+              content: [if (lastPlain) ...leaf(last).content, ...tail],
+            ),
+          );
+        }
       }
       final startIndex = p._blocks.indexOf(start);
       for (

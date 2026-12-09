@@ -9,13 +9,14 @@
 /// 不遮蔽 —— 编辑时内容必须可见,对齐官方 rich editor 行为)。
 library;
 
-import '../../render/ai_content_badge.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../config/render_palette.dart';
+import '../../config/render_shapes.dart';
+import '../../node/node.dart' show CalloutKind;
+import '../../render/ai_content_badge.dart';
 import '../model/editor_block.dart';
 import 'editor_table_grid.dart' show kEditorSelfManagedRegion;
-import '../../node/node.dart' show CalloutKind;
-import '../../config/render_shapes.dart';
 
 /// 把一组同容器子块包上对应装饰壳。
 class EditorContainerShell extends StatelessWidget {
@@ -47,12 +48,18 @@ class EditorContainerShell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final column = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: switch (frame) {
-        QuoteFrame(aiGenerated: true) || QuoteCardFrame(aiGenerated: true) =>
-          [const AiContentBadge(), ...children],
+        QuoteFrame(aiGenerated: true) || QuoteCardFrame(aiGenerated: true) => [
+          const Padding(
+            padding: EdgeInsets.only(bottom: 4),
+            child: AiContentBadge(framed: true),
+          ),
+          ...children,
+        ],
         _ => children,
       },
     );
@@ -60,47 +67,25 @@ class EditorContainerShell extends StatelessWidget {
     switch (frame) {
       case QuoteFrame():
         // 阅读端 buildBlockquote 视觉:左 4px 竖条 + 浅灰底；
-        // 左侧 12px 内边距兼作零视觉入侵的透明长按/右键热区，并在 IR 激活态原位淡显 `>`。
+        // 统一 6px 容器圆角语言并补右边距，左侧 12px 内边距兼作透明长按/右键热区。
         final body = Padding(
-          padding: const EdgeInsets.only(left: 12, top: 4, bottom: 4),
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
           child: column,
         );
-        final hasOverlay = onContextMenu != null || irActiveQuote;
-        return DecoratedBox(
-          decoration: BoxDecoration(
-            color: scheme.surfaceContainerHighest.withValues(alpha: 0.3),
-            border: Border(
-              left: BorderSide(color: scheme.outlineVariant, width: 4),
+        return ClipRSuperellipse(
+          borderRadius: context.renderShapes.borderRadius(6),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainerHighest.withValues(alpha: 0.3),
+              border: Border(
+                left: BorderSide(color: scheme.outlineVariant, width: 4),
+              ),
             ),
-          ),
-          child: !hasOverlay
-              ? body
-              : Stack(
-                  children: [
-                    body,
-                    if (irActiveQuote)
-                      Positioned(
-                        left: 0,
-                        top: 8,
-                        width: 12,
-                        child: IgnorePointer(
-                          child: Center(
-                            child: Text(
-                              '>',
-                              key: const ValueKey('ir-quote-prefix'),
-                              style: TextStyle(
-                                fontSize: 12,
-                                height: 1.2,
-                                fontWeight: FontWeight.w600,
-                                color: scheme.outline,
-                              ),
-                              maxLines: 1,
-                              softWrap: false,
-                            ),
-                          ),
-                        ),
-                      ),
-                    if (onContextMenu != null)
+            child: onContextMenu == null
+                ? body
+                : Stack(
+                    children: [
+                      body,
                       Positioned(
                         left: 0,
                         top: 0,
@@ -111,8 +96,9 @@ class EditorContainerShell extends StatelessWidget {
                           onContextMenu: onContextMenu!,
                         ),
                       ),
-                  ],
-                ),
+                    ],
+                  ),
+          ),
         );
 
       case QuoteCardFrame(:final username, :final displayName):
@@ -120,7 +106,7 @@ class EditorContainerShell extends StatelessWidget {
         // (头像/徽章是服务端注入的展示字段,编辑态不渲染)
         final name = displayName ?? username;
         final cardBody = Padding(
-          padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
+          padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -144,10 +130,7 @@ class EditorContainerShell extends StatelessWidget {
           ),
         );
         return ClipRSuperellipse(
-          borderRadius: BorderRadius.only(
-            topRight: context.renderShapes.radius(4),
-            bottomRight: context.renderShapes.radius(4),
-          ),
+          borderRadius: context.renderShapes.borderRadius(6),
           child: DecoratedBox(
             decoration: BoxDecoration(
               color: scheme.surfaceContainerHighest.withValues(alpha: 0.35),
@@ -178,11 +161,17 @@ class EditorContainerShell extends StatelessWidget {
       case SpoilerFrame():
         // 编辑态剧透壳:淡遮罩底纹 + 顶部小标签(内容可见可编辑)
         return DecoratedBox(
-          decoration: ShapeDecoration(color: scheme.onSurface.withValues(alpha: 0.06),shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(6), side: BorderSide(
-              color: scheme.outlineVariant.withValues(alpha: 0.6),
-            ),),),
+          decoration: ShapeDecoration(
+            color: scheme.onSurface.withValues(alpha: 0.06),
+            shape: RoundedSuperellipseBorder(
+              borderRadius: context.renderShapes.borderRadius(6),
+              side: BorderSide(
+                color: scheme.outlineVariant.withValues(alpha: 0.6),
+              ),
+            ),
+          ),
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
+            padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -190,7 +179,7 @@ class EditorContainerShell extends StatelessWidget {
                   key: const ValueKey('spoiler-frame-title-row'),
                   onTap: onSelect,
                   onContextMenu: onContextMenu,
-                  padding: EdgeInsets.zero,
+                  padding: const EdgeInsets.only(bottom: 4),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -219,7 +208,12 @@ class EditorContainerShell extends StatelessWidget {
       case DetailsFrame(:final summary):
         // 编辑态 details:边框 + summary 标题行(恒展开;点标题改文案)
         return DecoratedBox(
-          decoration: ShapeDecoration(shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(6), side: BorderSide(color: scheme.outlineVariant),),),
+          decoration: ShapeDecoration(
+            shape: RoundedSuperellipseBorder(
+              borderRadius: context.renderShapes.borderRadius(6),
+              side: BorderSide(color: scheme.outlineVariant),
+            ),
+          ),
           child: Padding(
             padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
             child: Column(
@@ -247,7 +241,11 @@ class EditorContainerShell extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                      if ((frame as DetailsFrame).aiGenerated) const AiContentBadge(),
+                      if ((frame as DetailsFrame).aiGenerated)
+                        const Padding(
+                          padding: EdgeInsets.only(left: 6, right: 4),
+                          child: AiContentBadge(framed: true),
+                        ),
                       if (onTitleTap != null)
                         Icon(
                           Icons.edit_outlined,
@@ -266,76 +264,84 @@ class EditorContainerShell extends StatelessWidget {
 
       case CalloutFrame(:final kind, :final typeRaw, :final title):
         // 阅读端 callout 视觉:主色底 10% + 左 4px 彩条 + 图标标题行
-        // (色/图标映射对齐 node_factory._calloutConfigFor)
-        final (calloutColor, calloutIcon) = _calloutStyle(kind);
+        // (色/图标映射走 FluxdoRenderPalette，与 node_factory._calloutConfigFor 同源)
+        final (calloutColor, calloutIcon) = _calloutStyle(
+          kind,
+          FluxdoRenderPalette.of(theme),
+        );
         final displayTitle = (title ?? '').isEmpty
             ? (typeRaw.isEmpty
                   ? ''
                   : typeRaw[0].toUpperCase() + typeRaw.substring(1))
             : title!;
-        return ClipRSuperellipse(borderRadius: BorderRadius.only(
-              topRight: context.renderShapes.radius(4),
-              bottomRight: context.renderShapes.radius(4),
-            ), child: DecoratedBox(
-          decoration: BoxDecoration(color: calloutColor.withValues(alpha: 0.1),border: Border(left: BorderSide(color: calloutColor, width: 4))),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 6, 8, 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _TitleRow(
-                  onTap: onTitleTap,
-                  onContextMenu: onContextMenu,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(calloutIcon, size: 16, color: calloutColor),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          displayTitle,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: calloutColor,
+        return ClipRSuperellipse(
+          borderRadius: context.renderShapes.borderRadius(6),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: calloutColor.withValues(alpha: 0.1),
+              border: Border(left: BorderSide(color: calloutColor, width: 4)),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _TitleRow(
+                    onTap: onTitleTap,
+                    onContextMenu: onContextMenu,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(calloutIcon, size: 16, color: calloutColor),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            displayTitle,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: calloutColor,
+                            ),
+                            overflow: TextOverflow.ellipsis,
                           ),
-                          overflow: TextOverflow.ellipsis,
                         ),
-                      ),
-                      if (onTitleTap != null)
-                        Icon(
-                          Icons.edit_outlined,
-                          size: 13,
-                          color: calloutColor.withValues(alpha: 0.6),
-                        ),
-                    ],
+                        if (onTitleTap != null)
+                          Icon(
+                            Icons.edit_outlined,
+                            size: 13,
+                            color: calloutColor.withValues(alpha: 0.6),
+                          ),
+                      ],
+                    ),
                   ),
-                ),
-                column,
-              ],
+                  column,
+                ],
+              ),
             ),
           ),
-        ));
+        );
     }
   }
 
-  /// callout kind → (主色, 图标)。对齐 node_factory._calloutConfigFor
-  /// 的映射(那边是私有配置,这里编辑壳只需要色 + 图标两项)。
-  static (Color, IconData) _calloutStyle(CalloutKind kind) => switch (kind) {
-    CalloutKind.note => (Colors.blue, Icons.edit_note_rounded),
-    CalloutKind.summary => (Colors.cyan, Icons.subject_rounded),
-    CalloutKind.info => (Colors.blue, Icons.info_rounded),
-    CalloutKind.todo => (Colors.blue, Icons.check_circle_rounded),
-    CalloutKind.tip => (Colors.teal, Icons.tips_and_updates_rounded),
-    CalloutKind.success => (Colors.green, Icons.check_circle_rounded),
-    CalloutKind.question => (Colors.orange, Icons.help_rounded),
-    CalloutKind.warning => (Colors.orange, Icons.warning_amber_rounded),
-    CalloutKind.failure => (Colors.red, Icons.close_rounded),
-    CalloutKind.danger => (Colors.red, Icons.dangerous_rounded),
-    CalloutKind.bug => (Colors.red, Icons.bug_report_rounded),
-    CalloutKind.example => (Colors.purple, Icons.list_rounded),
-    CalloutKind.quote => (Colors.grey, Icons.format_quote_rounded),
-    CalloutKind.unknown => (Colors.grey, Icons.format_quote_rounded),
+  /// callout kind → (主题调色板语义色, 图标)，与 node_factory._calloutConfigFor 同源。
+  static (Color, IconData) _calloutStyle(
+    CalloutKind kind,
+    FluxdoRenderPalette palette,
+  ) => switch (kind) {
+    CalloutKind.note => (palette.blue, Icons.edit_note_rounded),
+    CalloutKind.summary => (palette.cyan, Icons.subject_rounded),
+    CalloutKind.info => (palette.blue, Icons.info_rounded),
+    CalloutKind.todo => (palette.blue, Icons.check_circle_rounded),
+    CalloutKind.tip => (palette.teal, Icons.tips_and_updates_rounded),
+    CalloutKind.success => (palette.green, Icons.check_circle_rounded),
+    CalloutKind.question => (palette.orange, Icons.help_rounded),
+    CalloutKind.warning => (palette.orange, Icons.warning_amber_rounded),
+    CalloutKind.failure => (palette.red, Icons.close_rounded),
+    CalloutKind.danger => (palette.red, Icons.dangerous_rounded),
+    CalloutKind.bug => (palette.red, Icons.bug_report_rounded),
+    CalloutKind.example => (palette.purple, Icons.list_rounded),
+    CalloutKind.quote => (palette.grey, Icons.format_quote_rounded),
+    CalloutKind.unknown => (palette.grey, Icons.format_quote_rounded),
   };
 }
 

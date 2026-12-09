@@ -65,6 +65,7 @@ void main() {
             baseTextStyle: _kTestStyle,
             autofocus: true,
           ),
+          padding: const EdgeInsets.all(36),
         ),
       );
       await tester.pump();
@@ -170,6 +171,48 @@ void main() {
       expect(tester.getTopLeft(headingRichFinder.first).dx, beforeDx);
     });
 
+    testWidgets('showIrHeadingPrefix=false 时隐藏左挂 # 前缀避免与宿主块类型胶囊重叠', (
+      tester,
+    ) async {
+      final focus = FocusNode(debugLabel: 'heading-suppress');
+      final state = EditorState(
+        blocks: [
+          TextBlock(
+            id: 'h1',
+            kind: TextBlockKind.heading,
+            headingLevel: 1,
+            content: EditableTextContent(text: '123'),
+          ),
+        ],
+      )..mode = EditorMode.ir;
+      addTearDown(() {
+        focus.dispose();
+        state.dispose();
+      });
+
+      await tester.pumpWidget(
+        _wrapEditor(
+          FluxdoEditor(
+            state: state,
+            focusNode: focus,
+            baseTextStyle: _kTestStyle,
+            autofocus: true,
+            showIrHeadingPrefix: false,
+          ),
+        ),
+      );
+      await tester.pump();
+      state.updateSelection(
+        const EditorSelection.collapsed(
+          EditorPosition(blockId: 'h1', offset: 1),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.byKey(const ValueKey('ir-heading-prefix')), findsNothing);
+    });
+
     testWidgets('列表项 - / 1. 仅在 IR 激活态切为淡色语法态，正文 X 坐标 0px 偏移', (
       tester,
     ) async {
@@ -264,11 +307,11 @@ void main() {
       expect(tester.getTopLeft(olRich.first).dx, olBaseDx);
     });
 
-    testWidgets('引用 QuoteFrame 仅在 IR 激活态淡显 >，且正文 X 坐标 0px 偏移', (
+    testWidgets('引用 QuoteFrame（含 AI 引用块）在 IR 激活态不叠绘装饰 >，避免与 AI 徽标粘连且正文 0px 位移', (
       tester,
     ) async {
       final focus = FocusNode(debugLabel: 'quote-prefix');
-      const quoteFrame = QuoteFrame(groupId: 'q_1');
+      const quoteFrame = QuoteFrame(groupId: 'q_1', aiGenerated: true);
       final state = EditorState(
         blocks: [
           TextBlock(
@@ -302,7 +345,7 @@ void main() {
       );
       final baseDx = tester.getTopLeft(quoteRich.first).dx;
 
-      // WYSIWYG 光标在引用内：不显 `>`
+      // WYSIWYG 与 IR 模式下光标进出引用内均不叠绘 `>` 装饰，正文 X 坐标 0px 位移
       state.updateSelection(
         const EditorSelection.collapsed(
           EditorPosition(blockId: 'q_p0', offset: 1),
@@ -311,7 +354,6 @@ void main() {
       await tester.pump();
       expect(find.byKey(const ValueKey('ir-quote-prefix')), findsNothing);
 
-      // IR 模式光标在引用外：不显 `>`
       state.mode = EditorMode.ir;
       state.updateSelection(
         const EditorSelection.collapsed(
@@ -322,7 +364,6 @@ void main() {
       expect(find.byKey(const ValueKey('ir-quote-prefix')), findsNothing);
       expect(tester.getTopLeft(quoteRich.first).dx, baseDx);
 
-      // IR 模式光标移入引用内：左侧 12px 槽位原位淡显 `>`，正文 X 严格 0px 偏移
       state.updateSelection(
         const EditorSelection.collapsed(
           EditorPosition(blockId: 'q_p0', offset: 1),
@@ -331,23 +372,135 @@ void main() {
       await tester.pump();
       await tester.pump();
 
-      final quotePrefix = find.byKey(const ValueKey('ir-quote-prefix'));
-      expect(quotePrefix, findsOneWidget);
-      expect(tester.widget<Text>(quotePrefix).data, '>');
-      expect(
-        tester.widget<EditorContainerShell>(find.byType(EditorContainerShell)).irActiveQuote,
-        isTrue,
-      );
+      expect(find.byKey(const ValueKey('ir-quote-prefix')), findsNothing);
       expect(tester.getTopLeft(quoteRich.first).dx, baseDx);
+    });
 
-      // 移出引用后 `>` 立即消失
-      state.updateSelection(
-        const EditorSelection.collapsed(
-          EditorPosition(blockId: 'out_p', offset: 0),
+    testWidgets('垂直方向键可平滑跨过表格孤岛与 AI 引用块，绝不卡死在表格上方或产生折叠落岛', (
+      tester,
+    ) async {
+      final focus = FocusNode(debugLabel: 'vertical-table-nav');
+      const aiQuote = QuoteFrame(groupId: 'q_ai', aiGenerated: true);
+      final state = EditorState(
+        blocks: [
+          TextBlock(id: 'p_top', content: EditableTextContent.empty),
+          const IslandBlock(
+            id: 'tbl_1',
+            node: TableNode(
+              id: 't1',
+              columnCount: 2,
+              hasHeader: true,
+              rows: [
+                [
+                  TableCellData(
+                    isHeader: true,
+                    children: [ParagraphNode(id: 'c00', inlines: [TextRun('123')])],
+                  ),
+                  TableCellData(
+                    isHeader: true,
+                    children: [ParagraphNode(id: 'c01', inlines: [TextRun('123')])],
+                  ),
+                ],
+                [
+                  TableCellData(
+                    children: [ParagraphNode(id: 'c10', inlines: [TextRun('123')])],
+                  ),
+                  TableCellData(
+                    children: [ParagraphNode(id: 'c11', inlines: [TextRun('123')])],
+                  ),
+                ],
+              ],
+            ),
+          ),
+          TextBlock(
+            id: 'q_body',
+            containers: const [aiQuote],
+            content: EditableTextContent(text: '内容'),
+          ),
+          TextBlock(id: 'p_bottom', content: EditableTextContent(text: '123')),
+        ],
+      );
+      addTearDown(() {
+        focus.dispose();
+        state.dispose();
+      });
+
+      await tester.pumpWidget(
+        _wrapEditor(
+          FluxdoEditor(
+            state: state,
+            focusNode: focus,
+            baseTextStyle: _kTestStyle,
+            autofocus: true,
+            onTableEdited: (_, _) {},
+          ),
         ),
       );
       await tester.pump();
-      expect(find.byKey(const ValueKey('ir-quote-prefix')), findsNothing);
+
+      // 光标停在表格上方空行
+      state.updateSelection(
+        const EditorSelection.collapsed(
+          EditorPosition(blockId: 'p_top', offset: 0),
+        ),
+      );
+      await tester.pump();
+
+      // 1. 按 ↓：整选表格孤岛（禁止非法折叠落岛）
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(
+        state.selection,
+        const EditorSelection(
+          base: EditorPosition(blockId: 'tbl_1', offset: 0),
+          extent: EditorPosition(blockId: 'tbl_1', offset: 1),
+        ),
+      );
+
+      // 2. 再按 ↓：平滑跨过表格与 AI 徽标，落入引用正文段落
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(state.selection!.isCollapsed, isTrue);
+      expect(state.selection!.extent.blockId, 'q_body');
+
+      // 3. 再按 ↓：落入最下方普通段落
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(state.selection!.isCollapsed, isTrue);
+      expect(state.selection!.extent.blockId, 'p_bottom');
+
+      // 4. 连续按 ↑：逆向依次回到引用正文 → 选中表格 → 表格上方空行
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      expect(state.selection!.isCollapsed, isTrue);
+      expect(state.selection!.extent.blockId, 'q_body');
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      expect(
+        state.selection,
+        const EditorSelection(
+          base: EditorPosition(blockId: 'tbl_1', offset: 0),
+          extent: EditorPosition(blockId: 'tbl_1', offset: 1),
+        ),
+      );
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      expect(state.selection!.isCollapsed, isTrue);
+      expect(state.selection!.extent.blockId, 'p_top');
+
+      // 5. 即便外部意外产生折叠落岛选区，按 ↓ 仍可顺畅移出而不卡死
+      state.updateSelection(
+        const EditorSelection.collapsed(
+          EditorPosition(blockId: 'tbl_1', offset: 0),
+        ),
+      );
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(state.selection!.isCollapsed, isTrue);
+      expect(state.selection!.extent.blockId, 'q_body');
     });
 
     testWidgets('IR 纯移动光标只刷新新旧活跃 1~2 块，不修改 docRevision 且不整树 rebuild', (

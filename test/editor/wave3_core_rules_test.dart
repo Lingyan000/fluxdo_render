@@ -143,7 +143,7 @@ void main() {
   });
 
   group('P1-09: 删岛与删块后光标落最近邻可编辑块', () {
-    test('长文档中部删除单岛/双岛：光标落最近邻段而非飞到文尾', () {
+    test('长文档中部删除单岛/双岛：优先落回上一文本块末尾，无前邻时落后邻段首而非飞到文尾', () {
       final s = makeState([
         tb('e_0', '首段'),
         hrIsland('e_1'),
@@ -151,16 +151,32 @@ void main() {
         tb('e_3', '中段'),
         tb('e_4', '尾段很长很长'),
       ]);
-      // 整选 e_1 删除 -> 光标应落到紧随其后的最近文本块 e_3@0
+      // 整选 e_1 删除 -> 光标应落回上一文本块 e_0 末尾
       s.updateSelection(const EditorSelection(
         base: EditorPosition(blockId: 'e_1', offset: 0),
         extent: EditorPosition(blockId: 'e_1', offset: 1),
       ));
       s.deleteSelection();
       expect(s.selection,
-          const EditorSelection.collapsed(EditorPosition(blockId: 'e_3', offset: 0)));
+          const EditorSelection.collapsed(EditorPosition(blockId: 'e_0', offset: 2)));
 
-      // 删掉 e_2 与紧随 e_3 的岛-岛场景：若文末无文本块则回落前邻 e_0 尾
+      // 文档首块为岛、无前邻文本块时：删岛后落到紧随后邻 e_1@0
+      final sHead = makeState([
+        hrIsland('e_0'),
+        tb('e_1', '次段'),
+        tb('e_2', '尾段'),
+      ]);
+      sHead.updateSelection(const EditorSelection(
+        base: EditorPosition(blockId: 'e_0', offset: 0),
+        extent: EditorPosition(blockId: 'e_0', offset: 1),
+      ));
+      sHead.deleteSelection();
+      expect(
+        sHead.selection,
+        const EditorSelection.collapsed(EditorPosition(blockId: 'e_1', offset: 0)),
+      );
+
+      // 删掉 e_2 与紧随 e_3 的岛-岛场景：落回前邻 e_1 尾
       final s2 = makeState([
         tb('e_0', '首段'),
         tb('e_1', '中段'),
@@ -178,7 +194,7 @@ void main() {
       );
     });
 
-    test('replaceBlockRange 与 replaceIsland(空片段) 删当前块后落最近邻段', () {
+    test('replaceBlockRange 与 replaceIsland(空片段) 删当前块后优先落回前邻段尾', () {
       final s = makeState([
         tb('e_0', '首段'),
         hrIsland('e_1'),
@@ -192,7 +208,7 @@ void main() {
       s.replaceBlockRange(1, 1, const []);
       expect(
         s.selection,
-        const EditorSelection.collapsed(EditorPosition(blockId: 'e_2', offset: 0)),
+        const EditorSelection.collapsed(EditorPosition(blockId: 'e_0', offset: 2)),
       );
 
       final s2 = makeState([
@@ -204,7 +220,7 @@ void main() {
       s2.replaceIsland('e_1', const []);
       expect(
         s2.selection,
-        const EditorSelection.collapsed(EditorPosition(blockId: 'e_2', offset: 0)),
+        const EditorSelection.collapsed(EditorPosition(blockId: 'e_0', offset: 2)),
       );
     });
   });
@@ -345,13 +361,8 @@ void main() {
         tb('e_1', '二', containers: const [det]),
         tb('e_2', '三', containers: const [det]),
       ]);
-      // 将中间块退壳（先置空再回车退壳）
-      s.updateSelection(const EditorSelection(
-        base: EditorPosition(blockId: 'e_1', offset: 0),
-        extent: EditorPosition(blockId: 'e_1', offset: 1),
-      ));
-      s.deleteSelection();
-      s.splitBlock(); // 空段回车弹出容器
+      // 通过替换将中间块迁出容器，使同一 groupId 被劈成前后两段不连续 run
+      s.replaceBlockRange(1, 1, [tb('e_1', '')]);
 
       final topGroup = s.blocks[0].containers.single.groupId;
       final bottomGroup = s.blocks[2].containers.single.groupId;
@@ -513,8 +524,8 @@ void main() {
     });
   });
 
-  group('Discourse 交互对齐: 容器内非首段退格优先合并 & 选中图片打字保护', () {
-    test('容器内非首段有内容段首 Backspace 优先合并；首段或空段弹出容器', () {
+  group('容器内非首段退格优先合并 & 选中图片打字保护', () {
+    test('容器内非首段（含删空后空段）段首 Backspace 优先合并回上一段；仅首段弹出容器', () {
       const q = QuoteFrame(groupId: 'gq');
       final s = makeState([
         tb('e_0', '第一段', containers: const [q]),
@@ -527,18 +538,40 @@ void main() {
       expect(s.blocks, hasLength(1));
       expect((s.blocks[0] as TextBlock).content.text, '第一段第二段');
       expect(s.blocks[0].containers, const [q]);
+      expect(
+        s.selection,
+        const EditorSelection.collapsed(EditorPosition(blockId: 'e_0', offset: 3)),
+      );
 
-      // 空段在非首段按退格弹出容器
+      // 非首段删完文字变空后再按 Backspace：合并回同容器上一段末尾，不弹出容器掉到下一行
       final s2 = makeState([
         tb('e_0', '第一段', containers: const [q]),
         tb('e_1', '', containers: const [q]),
+        tb('e_2', '第三段', containers: const [q]),
       ]);
       s2.updateSelection(const EditorSelection.collapsed(
         EditorPosition(blockId: 'e_1', offset: 0),
       ));
       s2.backspace();
       expect(s2.blocks, hasLength(2));
-      expect(s2.blocks[1].containers, isEmpty);
+      expect((s2.blocks[0] as TextBlock).content.text, '第一段');
+      expect(s2.blocks[0].containers, const [q]);
+      expect(s2.blocks[1].containers, const [q]);
+      expect(
+        s2.selection,
+        const EditorSelection.collapsed(EditorPosition(blockId: 'e_0', offset: 3)),
+      );
+
+      // 容器首段在段首按 Backspace：弹出最内层容器
+      s2.updateSelection(const EditorSelection.collapsed(
+        EditorPosition(blockId: 'e_0', offset: 0),
+      ));
+      s2.backspace();
+      expect(s2.blocks[0].containers, isEmpty);
+      expect(
+        s2.selection,
+        const EditorSelection.collapsed(EditorPosition(blockId: 'e_0', offset: 0)),
+      );
     });
 
     test('选中单张行内 ImageRun 直接打字/IME 输入落图旁不删图，仅退格删图', () {

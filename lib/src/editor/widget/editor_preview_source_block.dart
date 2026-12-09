@@ -116,6 +116,7 @@ class EditorPreviewSourceBlock extends StatefulWidget {
     this.onExitBefore,
     this.onExitAfter,
     this.onEditingRectChanged,
+    this.onUndoExhausted,
     this.highlightBuilder,
   });
 
@@ -162,6 +163,10 @@ class EditorPreviewSourceBlock extends StatefulWidget {
   /// 当前编辑光标行的全局矩形；退出编辑态或销毁时上报 null，供视口防遮挡追踪。
   final ValueChanged<Rect?>? onEditingRectChanged;
 
+  /// 编辑态按 Cmd/Ctrl+Z 且源码已回到本次进入编辑态时的初始快照时触发，
+  /// 由宿主接回主编辑器焦点并衔接主撤销栈。
+  final VoidCallback? onUndoExhausted;
+
   /// 外部源码高亮构建器（用于无预览子树时的源码高亮渲染）。
   final Widget Function(BuildContext context, String code, String? language)?
   highlightBuilder;
@@ -180,7 +185,11 @@ class _EditorPreviewSourceBlockState extends State<EditorPreviewSourceBlock>
   bool _deactivated = false;
   bool _rectReportScheduled = false;
   bool _ignoreNextBlurCommit = false;
+  bool _pendingReturnFocus = false;
   int _commitGeneration = 0;
+
+  /// 本次进入源码编辑态时的初始快照，用于判断内部撤销是否已耗尽。
+  String _initialSource = '';
 
   /// 进入编辑态时锁定的冻结预览子树，避免打字期间触发预览重建或高度跳动。
   Widget? _frozenPreview;
@@ -234,11 +243,22 @@ class _EditorPreviewSourceBlockState extends State<EditorPreviewSourceBlock>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _controller.text = widget.source;
+    if (widget.autoEdit) {
+      _editing = true;
+      _initialSource = widget.source;
+      _frozenPreview = widget.previewChild;
+      _controller.selection = TextSelection.collapsed(
+        offset: _controller.text.length,
+      );
+    }
     _focusNode.addListener(_onFocusChange);
     _controller.addListener(_onFieldValueChanged);
     if (widget.autoEdit) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_deactivated) _startEdit();
+        if (mounted && !_deactivated && _editing) {
+          _focusNode.requestFocus();
+          _scheduleEditingRectReport();
+        }
       });
     }
   }
@@ -380,6 +400,33 @@ class _EditorPreviewSourceBlockState extends State<EditorPreviewSourceBlock>
     });
   }
 
+  /// 向上查找最近的宿主主编辑器可获焦节点（遇 FocusScopeNode 即停，避免落入路由作用域黑洞）。
+  static FocusNode? _findHostEditorFocusNode(FocusNode node) {
+    for (final ancestor in node.ancestors) {
+      if (ancestor is FocusScopeNode) break;
+      if (ancestor.canRequestFocus) return ancestor;
+    }
+    return null;
+  }
+
+  /// 将焦点明确归还给主编辑器（优先选中当前岛，必要时直接聚焦宿主主编辑器节点）。
+  void _returnFocusToHost(FocusNode? hostFocus) {
+    var delegated = false;
+    if (mounted && !_deactivated && widget.onSelectRequest != null) {
+      widget.onSelectRequest!();
+      delegated = true;
+    }
+    if (hostFocus != null &&
+        hostFocus.canRequestFocus &&
+        hostFocus.context != null) {
+      hostFocus.requestFocus();
+      delegated = true;
+    }
+    if (!delegated && _focusNode.hasFocus) {
+      _focusNode.unfocus();
+    }
+  }
+
   void _startEdit() {
     if (_deactivated) return;
     if (_editing) {
@@ -390,6 +437,7 @@ class _EditorPreviewSourceBlockState extends State<EditorPreviewSourceBlock>
       return;
     }
     _ignoreNextBlurCommit = false;
+    _initialSource = widget.source;
     _controller.text = widget.source;
     _controller.selection = TextSelection.collapsed(
       offset: _controller.text.length,
@@ -406,23 +454,29 @@ class _EditorPreviewSourceBlockState extends State<EditorPreviewSourceBlock>
     });
   }
 
-  void _exitWithoutCommit() {
+  void _exitWithoutCommit({bool returnFocus = false}) {
+    final hostFocus = returnFocus ? _findHostEditorFocusNode(_focusNode) : null;
     _ignoreNextBlurCommit = true;
-    _focusNode.unfocus();
     widget.onEditingRectChanged?.call(null);
     _safeSetState(() {
       _editing = false;
       _committing = false;
       _frozenPreview = null;
     });
+    if (returnFocus) {
+      _returnFocusToHost(hostFocus);
+    } else if (_focusNode.hasFocus) {
+      _focusNode.unfocus();
+    }
   }
 
-  /// `Esc` 或点击「取消」：放弃当前修改并切回预览态。
-  void _cancel() {
+  /// `Esc` 或点击「取消」：放弃当前修改并切回预览态；[returnFocus] 为 true 时归还主编辑器焦点。
+  void _cancel({bool returnFocus = true}) {
     if (!_editing) return;
+    final hostFocus = returnFocus ? _findHostEditorFocusNode(_focusNode) : null;
     _commitGeneration++;
+    _pendingReturnFocus = false;
     _ignoreNextBlurCommit = true;
-    _focusNode.unfocus();
     widget.onEditingRectChanged?.call(null);
     _controller.text = widget.source;
     _safeSetState(() {
@@ -430,24 +484,34 @@ class _EditorPreviewSourceBlockState extends State<EditorPreviewSourceBlock>
       _committing = false;
       _frozenPreview = null;
     });
+    if (returnFocus) {
+      _returnFocusToHost(hostFocus);
+    } else if (_focusNode.hasFocus) {
+      _focusNode.unfocus();
+    }
   }
 
   /// 异步提交当前源码：未改动直接回预览态；若已有在途提交则直接复等同一 Future
   /// 避免失焦提交与主动落盘并发时提前返回导致丢稿；仅在返回 true 时切回预览态。
-  Future<bool> _commitAsync() {
+  Future<bool> _commitAsync({bool returnFocus = false}) {
     final inFlight = _inFlightCommit;
-    if (inFlight != null) return inFlight;
+    if (inFlight != null) {
+      if (returnFocus) _pendingReturnFocus = true;
+      return inFlight;
+    }
     if (!_editing) return Future<bool>.value(false);
     final next = _controller.text;
     if (next == widget.source) {
-      _exitWithoutCommit();
+      _exitWithoutCommit(returnFocus: returnFocus);
       return Future<bool>.value(true);
     }
     final gen = ++_commitGeneration;
+    final hostFocus = _findHostEditorFocusNode(_focusNode);
+    _pendingReturnFocus = returnFocus;
     _ignoreNextBlurCommit = true;
     _safeSetState(() => _committing = true);
     late final Future<bool> future;
-    future = _executeCommit(next, gen).whenComplete(() {
+    future = _executeCommit(next, gen, hostFocus).whenComplete(() {
       if (identical(_inFlightCommit, future)) {
         _inFlightCommit = null;
       }
@@ -456,7 +520,11 @@ class _EditorPreviewSourceBlockState extends State<EditorPreviewSourceBlock>
     return future;
   }
 
-  Future<bool> _executeCommit(String next, int gen) async {
+  Future<bool> _executeCommit(
+    String next,
+    int gen,
+    FocusNode? hostFocus,
+  ) async {
     bool accepted = false;
     try {
       // 使用 Future.sync 包装，免疫非 async 回调同步抛异常绕过首个 await 的时序风险。
@@ -464,17 +532,39 @@ class _EditorPreviewSourceBlockState extends State<EditorPreviewSourceBlock>
     } catch (_) {
       accepted = false;
     }
+    final shouldReturnFocus = _pendingReturnFocus;
+    if (gen == _commitGeneration) {
+      _pendingReturnFocus = false;
+    }
     if (!mounted || _deactivated || gen != _commitGeneration) {
+      // 空源码提交触发原子删块卸载组件时，若焦点掉入路由 FocusScope，立刻归还宿主主编辑器。
+      if (accepted &&
+          shouldReturnFocus &&
+          gen == _commitGeneration &&
+          hostFocus != null &&
+          hostFocus.canRequestFocus &&
+          hostFocus.context != null) {
+        final primary = FocusManager.instance.primaryFocus;
+        if (primary == null ||
+            primary is FocusScopeNode ||
+            primary == _focusNode) {
+          hostFocus.requestFocus();
+        }
+      }
       return accepted;
     }
     if (accepted) {
-      _focusNode.unfocus();
       widget.onEditingRectChanged?.call(null);
       _safeSetState(() {
         _editing = false;
         _committing = false;
         _frozenPreview = null;
       });
+      if (shouldReturnFocus) {
+        _returnFocusToHost(hostFocus);
+      } else if (_focusNode.hasFocus) {
+        _focusNode.unfocus();
+      }
     } else {
       _ignoreNextBlurCommit = false;
       _safeSetState(() => _committing = false);
@@ -600,11 +690,39 @@ class _EditorPreviewSourceBlockState extends State<EditorPreviewSourceBlock>
         : !text.substring(offset).contains('\n');
   }
 
+  /// 检查是否命中内部撤销已耗尽时的 Cmd/Ctrl+Z：
+  /// 若源码与本次进入编辑态时的初始快照一致，干净退出编辑态并回调 [EditorPreviewSourceBlock.onUndoExhausted]；
+  /// 若仍有本轮未撤回改动，则放行给内部 TextField 原生撤销栈。
+  bool _tryHandleUndoExhausted(KeyEvent event) {
+    if (event is! KeyDownEvent ||
+        event.logicalKey != LogicalKeyboardKey.keyZ ||
+        widget.onUndoExhausted == null) {
+      return false;
+    }
+    final kb = HardwareKeyboard.instance;
+    final isMac = defaultTargetPlatform == TargetPlatform.macOS;
+    final primary = isMac
+        ? (kb.isMetaPressed && !kb.isControlPressed)
+        : (kb.isControlPressed && !kb.isMetaPressed);
+    if (!primary || kb.isShiftPressed || kb.isAltPressed) {
+      return false;
+    }
+    if (_controller.text != _initialSource) {
+      return false;
+    }
+    _cancel(returnFocus: false);
+    widget.onUndoExhausted!();
+    return true;
+  }
+
   KeyEventResult _handleContainerKeyEvent(FocusNode node, KeyEvent event) {
     if (!_editing || _hasActiveComposing) return KeyEventResult.ignored;
     if (event is KeyDownEvent &&
         event.logicalKey == LogicalKeyboardKey.escape) {
       _cancel();
+      return KeyEventResult.handled;
+    }
+    if (_tryHandleUndoExhausted(event)) {
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -618,12 +736,15 @@ class _EditorPreviewSourceBlockState extends State<EditorPreviewSourceBlock>
           ? KeyEventResult.handled
           : KeyEventResult.ignored;
     }
+    if (_tryHandleUndoExhausted(event)) {
+      return KeyEventResult.handled;
+    }
     final kb = HardwareKeyboard.instance;
     final isEnter =
         event.logicalKey == LogicalKeyboardKey.enter ||
         event.logicalKey == LogicalKeyboardKey.numpadEnter;
 
-    // Cmd/Ctrl + Enter 立即提交并切回预览态。
+    // Cmd/Ctrl + Enter 立即提交并切回预览态，同时归还主编辑器焦点。
     final primaryHeld = defaultTargetPlatform == TargetPlatform.macOS
         ? kb.isMetaPressed
         : kb.isControlPressed;
@@ -632,7 +753,7 @@ class _EditorPreviewSourceBlockState extends State<EditorPreviewSourceBlock>
         primaryHeld &&
         !kb.isAltPressed &&
         !kb.isShiftPressed) {
-      unawaited(_commitAsync());
+      unawaited(_commitAsync(returnFocus: true));
       return KeyEventResult.handled;
     }
 
@@ -868,8 +989,9 @@ class _EditorPreviewSourceBlockState extends State<EditorPreviewSourceBlock>
         canRequestFocus: false,
         onKeyEvent: _handleContainerKeyEvent,
         child: DecoratedBox(
+          key: const ValueKey('preview-source-editing-card'),
+          position: DecorationPosition.foreground,
           decoration: ShapeDecoration(
-            color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
             shape: RoundedSuperellipseBorder(
               borderRadius: context.renderShapes.borderRadius(8),
               side: BorderSide(
@@ -878,140 +1000,174 @@ class _EditorPreviewSourceBlockState extends State<EditorPreviewSourceBlock>
               ),
             ),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // 编辑态顶栏：语义标签 + 取消/应用按钮
-              Padding(
-                padding: const EdgeInsets.fromLTRB(10, 4, 6, 4),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        '$label · 源码',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+          child: DecoratedBox(
+            decoration: ShapeDecoration(
+              color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
+              shape: RoundedSuperellipseBorder(
+                borderRadius: context.renderShapes.borderRadius(8),
+              ),
+            ),
+            child: ClipRSuperellipse(
+              borderRadius: context.renderShapes.borderRadius(8),
+              child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // 编辑态顶栏：语义标签 + 取消/应用按钮
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 4, 6, 4),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '$label · 源码',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: scheme.primary,
+                          ),
+                        ),
+                      ),
+                      Listener(
+                        onPointerDown: (_) => _ignoreNextBlurCommit = true,
+                        child: TextButton(
+                          key: kPreviewSourceCancelButtonKey,
+                          onPressed: _committing ? null : _cancel,
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          child: const Text('取消', style: TextStyle(fontSize: 12)),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Listener(
+                        onPointerDown: (_) => _ignoreNextBlurCommit = true,
+                        child: FilledButton(
+                          key: kPreviewSourceApplyButtonKey,
+                          onPressed: _committing
+                              ? null
+                              : () => unawaited(_commitAsync(returnFocus: true)),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: scheme.primary,
+                            foregroundColor: scheme.onPrimary,
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            shape: RoundedSuperellipseBorder(
+                              borderRadius: context.renderShapes.borderRadius(6),
+                            ),
+                          ),
+                          child: Text(
+                            _committing ? '应用中…' : '应用',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  height: 1,
+                  color: scheme.outlineVariant.withValues(alpha: 0.35),
+                ),
+                // 源码输入框（柔和圆角底面融入卡片，禁用主题默认直角填充）
+                Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: DecoratedBox(
+                    key: const ValueKey('preview-source-input-surface'),
+                    decoration: ShapeDecoration(
+                      color: scheme.surfaceContainerLow.withValues(alpha: 0.65),
+                      shape: RoundedSuperellipseBorder(
+                        borderRadius: context.renderShapes.borderRadius(6),
+                        side: BorderSide(
+                          color: scheme.outlineVariant.withValues(alpha: 0.3),
+                        ),
+                      ),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      child: Focus(
+                        skipTraversal: true,
+                        canRequestFocus: false,
+                        onKeyEvent: _handleSourceKeyEvent,
+                        child: KeyedSubtree(
+                          key: kPreviewSourceTextFieldKey,
+                          child: TextField(
+                            key: _fieldKey,
+                            controller: _controller,
+                            focusNode: _focusNode,
+                            enabled: !_committing,
+                            style: codeStyle,
+                            maxLines: null,
+                            minLines: 3,
+                            decoration: const InputDecoration(
+                              filled: false,
+                              isDense: true,
+                              isCollapsed: true,
+                              border: InputBorder.none,
+                              enabledBorder: InputBorder.none,
+                              focusedBorder: InputBorder.none,
+                              errorBorder: InputBorder.none,
+                              focusedErrorBorder: InputBorder.none,
+                              disabledBorder: InputBorder.none,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                // 下方冻结态预览（不随每击键重算高度）
+                Container(
+                  key: kPreviewSourceFrozenPreviewKey,
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerLow.withValues(alpha: 0.75),
+                    border: Border(
+                      top: BorderSide(
+                        color: scheme.outlineVariant.withValues(alpha: 0.35),
+                      ),
+                    ),
+                  ),
+                  padding: const EdgeInsets.fromLTRB(10, 6, 10, 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '当前预览（应用后更新）',
                         style: TextStyle(
                           fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: scheme.primary,
-                        ),
-                      ),
-                    ),
-                    Listener(
-                      onPointerDown: (_) => _ignoreNextBlurCommit = true,
-                      child: TextButton(
-                        key: kPreviewSourceCancelButtonKey,
-                        onPressed: _committing ? null : _cancel,
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          minimumSize: Size.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        child: const Text('取消', style: TextStyle(fontSize: 12)),
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    Listener(
-                      onPointerDown: (_) => _ignoreNextBlurCommit = true,
-                      child: FilledButton.tonal(
-                        key: kPreviewSourceApplyButtonKey,
-                        onPressed: _committing
-                            ? null
-                            : () => unawaited(_commitAsync()),
-                        style: FilledButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 4,
-                          ),
-                          minimumSize: Size.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          shape: RoundedSuperellipseBorder(
-                            borderRadius: context.renderShapes.borderRadius(6),
+                          color: scheme.onSurfaceVariant.withValues(
+                            alpha: 0.85,
                           ),
                         ),
-                        child: Text(
-                          _committing ? '应用中…' : '应用',
-                          style: const TextStyle(fontSize: 12),
-                        ),
                       ),
-                    ),
-                  ],
-                ),
-              ),
-              Container(
-                height: 1,
-                color: scheme.outlineVariant.withValues(alpha: 0.35),
-              ),
-              // 源码输入框
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-                child: Focus(
-                  skipTraversal: true,
-                  canRequestFocus: false,
-                  onKeyEvent: _handleSourceKeyEvent,
-                  child: KeyedSubtree(
-                    key: kPreviewSourceTextFieldKey,
-                    child: TextField(
-                      key: _fieldKey,
-                      controller: _controller,
-                      focusNode: _focusNode,
-                      enabled: !_committing,
-                      style: codeStyle,
-                      maxLines: null,
-                      minLines: 3,
-                      decoration: const InputDecoration(
-                        isDense: true,
-                        isCollapsed: true,
-                        border: InputBorder.none,
-                        enabledBorder: InputBorder.none,
-                        focusedBorder: InputBorder.none,
-                        errorBorder: InputBorder.none,
-                        focusedErrorBorder: InputBorder.none,
-                        disabledBorder: InputBorder.none,
+                      const SizedBox(height: 4),
+                      RepaintBoundary(
+                        child: Opacity(opacity: 0.78, child: frozen),
                       ),
-                    ),
+                    ],
                   ),
                 ),
-              ),
-              // 下方冻结态预览（不随每击键重算高度）
-              Container(
-                key: kPreviewSourceFrozenPreviewKey,
-                decoration: BoxDecoration(
-                  color: scheme.surfaceContainerLow.withValues(alpha: 0.75),
-                  border: Border(
-                    top: BorderSide(
-                      color: scheme.outlineVariant.withValues(alpha: 0.35),
-                    ),
-                  ),
-                ),
-                padding: const EdgeInsets.fromLTRB(10, 6, 10, 8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      '当前预览（应用后更新）',
-                      style: TextStyle(
-                        fontSize: 10,
-                        color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    RepaintBoundary(
-                      child: Opacity(opacity: 0.78, child: frozen),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
+        ),
         ),
       ),
     );

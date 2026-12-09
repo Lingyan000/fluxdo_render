@@ -8,6 +8,7 @@
 /// src/editor/ 各文件头注释。
 library;
 
+export 'src/editor/extension/editor_extension.dart';
 export 'src/editor/input/editor_ime_client.dart' show EditorImeClient;
 export 'src/editor/input/editor_key_handler.dart' show
         observeModifierKeyEvent,
