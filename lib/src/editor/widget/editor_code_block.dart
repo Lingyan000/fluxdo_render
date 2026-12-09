@@ -690,77 +690,126 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
                         widget.node.language!.trim().isEmpty)
                     ? 'TEXT'
                     : widget.node.language!.toUpperCase());
+          final langFieldWidth = math.min(
+            120.0,
+            math.max(60.0, constraints.maxWidth * 0.35),
+          );
+          final isEditableLang =
+              _editing && !widget.node.rawHtml && !widget.node.rawMarkdown;
           return Row(
             children: [
-              if (_editing && !widget.node.rawHtml && !widget.node.rawMarkdown)
-                Expanded(
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 120),
-                      child: TextField(
-                        key: _langFieldKey,
-                        controller: _langController,
-                        focusNode: _langFocus,
-                        inputFormatters: [
-                          FilteringTextInputFormatter.deny(
-                            _kForbiddenLangChars,
-                          ),
-                        ],
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: 0.4,
-                          color: scheme.onSurface.withValues(alpha: 0.85),
-                        ),
-                        decoration: InputDecoration(
-                          isDense: true,
-                          hintText: '语言(如 dart)',
-                          hintStyle: TextStyle(
-                            fontSize: 11,
-                            color: scheme.onSurfaceVariant.withValues(
-                              alpha: 0.55,
-                            ),
-                          ),
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 4,
-                          ),
-                          border: OutlineInputBorder(
-                            borderRadius: context.renderShapes.borderRadius(4),
-                            borderSide: BorderSide(
-                              color: scheme.outlineVariant,
-                            ),
-                          ),
-                        ),
-                        onSubmitted: (_) {
-                          final hostFocus =
-                              _findHostEditorFocusNode(_langFocus) ??
-                              _findHostEditorFocusNode(_codeFocus);
-                          _commit();
-                          _returnFocusToHost(hostFocus);
-                        },
-                      ),
-                    ),
-                  ),
-                )
-              else
-                Expanded(
-                  child: Text(
-                    langDisplay,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+              if (isEditableLang) ...[
+                SizedBox(
+                  width: langFieldWidth,
+                  child: TextField(
+                    key: _langFieldKey,
+                    controller: _langController,
+                    focusNode: _langFocus,
+                    inputFormatters: [
+                      FilteringTextInputFormatter.deny(_kForbiddenLangChars),
+                    ],
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
-                      color: scheme.onSurface.withValues(alpha: 0.8),
                       letterSpacing: 0.4,
+                      color: scheme.onSurface.withValues(alpha: 0.85),
                     ),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      hintText: '语言(如 dart)',
+                      hintStyle: TextStyle(
+                        fontSize: 11,
+                        color: scheme.onSurfaceVariant.withValues(alpha: 0.55),
+                      ),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 4,
+                      ),
+                      border: OutlineInputBorder(
+                        borderRadius: context.renderShapes.borderRadius(4),
+                        borderSide: BorderSide(color: scheme.outlineVariant),
+                      ),
+                    ),
+                    onSubmitted: (_) {
+                      final hostFocus =
+                          _findHostEditorFocusNode(_langFocus) ??
+                          _findHostEditorFocusNode(_codeFocus);
+                      _commit();
+                      _returnFocusToHost(hostFocus);
+                    },
                   ),
                 ),
-              const SizedBox(width: 8),
-              if (widget.node.aiGenerated) const AiContentBadge(),
-              if (widget.onContextMenu != null)
+                if (widget.node.aiGenerated) ...[
+                  const SizedBox(width: 8),
+                  const AiContentBadge(),
+                ],
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: showEditHint
+                        ? Text(
+                            'Esc 取消 · 点击外部保存',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 10,
+                              color: scheme.onSurfaceVariant.withValues(
+                                alpha: 0.6,
+                              ),
+                            ),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                ),
+              ] else ...[
+                Expanded(
+                  child: Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          langDisplay,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: scheme.onSurface.withValues(alpha: 0.8),
+                            letterSpacing: 0.4,
+                          ),
+                        ),
+                      ),
+                      if (widget.node.aiGenerated) ...[
+                        const SizedBox(width: 8),
+                        const AiContentBadge(),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                if (showEditHint)
+                  Text(
+                    'Esc 取消 · 点击外部保存',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 10,
+                      color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
+                    ),
+                  )
+                else if (!_editing && _hover)
+                  Text(
+                    '点击编辑',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 10,
+                      color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
+                    ),
+                  ),
+              ],
+              if (widget.onContextMenu != null) ...[
+                const SizedBox(width: 2),
                 IconButton(
                   tooltip: '代码块操作',
                   visualDensity: VisualDensity.compact,
@@ -779,28 +828,7 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
                     color: scheme.onSurfaceVariant,
                   ),
                 ),
-              if (showEditHint)
-                Flexible(
-                  child: Text(
-                    'Esc 取消 · 点击外部保存',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 10,
-                      color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
-                    ),
-                  ),
-                )
-              else if (!_editing && _hover)
-                Text(
-                  '点击编辑',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 10,
-                    color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
-                  ),
-                ),
+              ],
             ],
           );
         },

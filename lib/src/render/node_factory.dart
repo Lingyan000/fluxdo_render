@@ -63,6 +63,7 @@ class NodeFactory {
     this.imageContentBuilder,
     this.codeBlockHighlighter,
     this.codeBlockBuilder,
+    this.codeBlockCardBuilder,
     this.quoteAvatarBuilder,
     this.quoteCardBuilder,
     this.oneboxBuilder,
@@ -148,6 +149,10 @@ class NodeFactory {
   /// 代码块整块 override,主项目注入(mermaid 等语言整块换成图表容器)。
   /// 返回 null / 不传时走默认代码块外壳 + [codeBlockHighlighter]。
   final CodeBlockBuilder? codeBlockBuilder;
+
+  /// 代码块自定义卡片外壳(保留字符级选区),由宿主注入自定义顶栏/底色/交互。
+  /// 返回 null / 不传时走子包默认代码块外壳。
+  final CodeBlockCardBuilder? codeBlockCardBuilder;
 
   /// 引用卡头像 builder,主项目注入(主项目用 SmartAvatar 走鉴权 +
   /// CDN 重写)。不传时用 [defaultQuoteAvatarBuilder](首字母 chip)。
@@ -249,6 +254,7 @@ class NodeFactory {
       imageContentBuilder: imageContentBuilder,
       codeBlockHighlighter: codeBlockHighlighter,
       codeBlockBuilder: codeBlockBuilder,
+      codeBlockCardBuilder: codeBlockCardBuilder,
       quoteAvatarBuilder: quoteAvatarBuilder,
       quoteCardBuilder: quoteCardBuilder,
       oneboxBuilder: oneboxBuilder,
@@ -886,9 +892,35 @@ class NodeFactory {
             : custom,
       );
     }
+    final highlighter = codeBlockHighlighter ?? defaultCodeBlockHighlighter;
+    if (codeBlockCardBuilder != null) {
+      final docOrder = docOrderOf(node);
+      final card = codeBlockCardBuilder!(
+        context,
+        node,
+        ({GlobalKey? clipBoundsKey, required Widget child}) =>
+            SelectableTextBox(
+              projectionGetter: () => RenderTextProjection([
+                ProjectionEntry(
+                  renderStart: 0,
+                  renderLen: node.code.length,
+                  logicalText: node.code,
+                  kind: ProjectionKind.text,
+                ),
+              ]),
+              documentOrder: docOrder,
+              chunkIndex: chunkIndex,
+              codeLanguage: node.language,
+              clipBoundsKey: clipBoundsKey,
+              debugLabel: 'codeBlock',
+              child: child,
+            ),
+        highlighter,
+      );
+      if (card != null) return card;
+    }
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final highlighter = codeBlockHighlighter ?? defaultCodeBlockHighlighter;
     final langLabel = (node.language ?? 'TEXT').toUpperCase();
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 8),
