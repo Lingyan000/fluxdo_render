@@ -83,6 +83,7 @@ class FluxdoRender extends StatefulWidget {
     this.footnotesHtml,
     this.selectionScopeId,
     this.chunkIndex = 0,
+    this.chunkCount,
     this.trimTopMargin = false,
     this.trimBottomMargin = false,
     this.shrinkWrapWidth = false,
@@ -252,6 +253,10 @@ class FluxdoRender extends StatefulWidget {
   /// 整帖渲染(不分 chunk)时为 0。
   final int chunkIndex;
 
+  /// 所属选区作用域的总分块数(长帖分块时传 `chunks.length`;整帖单段渲染时可省,
+  /// 内部按 1 处理)。用于边缘自动滚精准识别是否已到本帖末尾。
+  final int? chunkCount;
+
   /// 把首/末块的上/下外边距裁成 0。长帖分块时,若本 chunk 是「被切断的单段落」
   /// 的延续(首块接上一片)或前段(末块接下一片),裁掉接缝侧边距 → 拼接处与
   /// 连续渲染一致(无缝)。真正块边界(如 `<p>` 之间)的 chunk 不设,保留间距。
@@ -317,6 +322,17 @@ class _FluxdoRenderState extends State<FluxdoRender> {
       _selectionController = SelectionController(SelectionRegistry());
       _ownsController = true;
     }
+    _syncChunkCount();
+  }
+
+  void _syncChunkCount() {
+    final registry = _selectionController?.registry;
+    if (registry == null) return;
+    if (widget.chunkCount != null) {
+      registry.chunkCount = widget.chunkCount;
+    } else if (widget.selectionScopeId == null) {
+      registry.chunkCount = 1;
+    }
   }
 
   void _releaseController() {
@@ -348,6 +364,8 @@ class _FluxdoRenderState extends State<FluxdoRender> {
         oldWidget.selectionScopeId != widget.selectionScopeId) {
       _releaseController();
       _acquireController();
+    } else if (oldWidget.chunkCount != widget.chunkCount) {
+      _syncChunkCount();
     }
   }
 

@@ -10,6 +10,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 
+import 'block_text_geometry.dart';
 import 'selectable_block_handle.dart';
 import 'projection.dart';
 import 'selection_geometry.dart';
@@ -180,16 +181,65 @@ class SelectionHitTester {
     return (start: wb.start, end: wb.end);
   }
 
+  /// 原子占位(图片/块级对象/高行内组件)边缘处用于手柄半行补偿与放大镜定位的
+  /// 最大行高，避免高图片撑爆拖拽补偿导致手柄命中点倒退回图片内部。
+  static const double maxObjectCaretHeight = 32.0;
+
   /// 位置处 caret 的**全局矩形**(宽 0)。手柄拖拽的半行补偿、放大镜焦点
   /// 「指文字所在行」都用它(对齐 SDK _buildInfoForMagnifier 的 caretRect)。
   /// 块不可见(回收/离屏 NaN)时返回 null。
   Rect? caretRectAt(DocumentPosition pos) {
-    final g = registry.byId(pos.blockId)?.geometry;
-    if (g == null || !g.isLive) return null;
-    final local = g.caretRectAt(pos.renderOffset);
+    final handle = registry.byId(pos.blockId);
+    final g = handle?.geometry;
+    if (handle == null || g == null || !g.isLive) return null;
+    final local = _caretRectInBlock(handle, g, pos.renderOffset);
     final topLeft = g.renderBox.localToGlobal(local.topLeft);
     if (!topLeft.dx.isFinite || !topLeft.dy.isFinite) return null;
     return topLeft & local.size;
+  }
+
+  /// 计算块内 caret 局部矩形；当 [offset] 落在超高原子占位(如独立或行内大图)
+  /// 边缘且底层 caret 被撑高或底边溢出占位盒时，对齐到占位底边并夹紧高度。
+  static Rect _caretRectInBlock(
+    SelectableBlockHandle handle,
+    BlockTextGeometry g,
+    int offset,
+  ) {
+    final raw = g.caretRectAt(offset);
+    if (g.isAtomic) return raw;
+
+    ProjectionEntry? leadingAtom;
+    ProjectionEntry? trailingAtom;
+    for (final entry in handle.projection.entries) {
+      if (!entry.isAtomic || entry.renderLen <= 0) continue;
+      if (offset == entry.renderEnd) {
+        trailingAtom = entry;
+      } else if (offset >= entry.renderStart && offset < entry.renderEnd) {
+        leadingAtom = entry;
+      }
+    }
+    final target = trailingAtom ?? leadingAtom;
+    if (target == null) return raw;
+
+    final boxes = g.getBoxesForSelection(
+      TextSelection(
+        baseOffset: target.renderStart,
+        extentOffset: target.renderEnd,
+      ),
+    );
+    if (boxes.isEmpty) return raw;
+
+    final isTrailing = identical(target, trailingAtom);
+    final box = (isTrailing ? boxes.last : boxes.first).toRect();
+    final overflowsBox = raw.bottom > box.bottom + 4.0;
+    if (raw.height <= maxObjectCaretHeight && !overflowsBox) {
+      return raw;
+    }
+
+    final height = box.height.clamp(0.0, maxObjectCaretHeight);
+    final x = isTrailing ? box.right : box.left;
+    final top = (box.bottom - height).clamp(box.top, box.bottom);
+    return Rect.fromLTWH(x, top, 0, height);
   }
 
   /// 编辑光标的**全局矩形**(宽 0)—— 与 [caretRectAt] 的区别:高度是

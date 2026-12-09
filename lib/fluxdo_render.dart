@@ -62,6 +62,8 @@ export 'src/selection/block_text_geometry.dart' show BlockTextGeometry;
 export 'src/selection/selection_coordinator.dart' show SelectionCoordinator;
 export 'src/selection/selection_data.dart';
 export 'src/selection/selection_scope.dart' show SelectionScope;
+export 'src/selection/selection_viewport_insets.dart'
+    show SelectionViewportInsetsScope;
 export 'src/widget/fluxdo_render.dart';
 export 'src/widget/heading_anchor.dart';
 export 'src/widget/screenshot_mode.dart';

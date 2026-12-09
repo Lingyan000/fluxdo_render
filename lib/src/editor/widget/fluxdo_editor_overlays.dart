@@ -240,6 +240,7 @@ extension _FluxdoEditorOverlays on _FluxdoEditorState {
       (_handles ??= SelectionHandlesController(
         context: context,
         controller: _controller,
+        tapRegionGroupId: EditableText,
         viewportRect: _handleViewportRect,
         onDragStart: () {
           _handleDragging = true;

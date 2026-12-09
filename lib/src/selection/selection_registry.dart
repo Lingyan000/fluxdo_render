@@ -47,6 +47,10 @@ class SelectionRegistry {
   /// 逻辑块表(整帖常驻,unregister 不删)。复制/区间走它。
   final Map<SelectableBlockId, LogicalBlock> _logical = {};
 
+  /// 本选区作用域的总分块数(单帖整段渲染为 1,长帖分块时由宿主传入 chunks.length;
+  /// 未显式声明时为 null)。用于边缘自动滚判断是否已到达整帖首/末分块。
+  int? chunkCount;
+
   /// 块 mount → 登记可见句柄。
   void register(SelectableBlockHandle handle) {
     final list = _live.putIfAbsent(handle.id, () => []);

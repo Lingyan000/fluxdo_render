@@ -26,6 +26,7 @@ class SelectionHandlesController {
   SelectionHandlesController({
     required this.context,
     required this.controller,
+    this.tapRegionGroupId,
     this.viewportRect,
     this.onDragStart,
     this.onDragMove,
@@ -37,6 +38,10 @@ class SelectionHandlesController {
   final BuildContext context;
   final SelectionController controller;
 
+  /// 手柄所属的 TapRegion groupId；未传时默认与 [controller] 同组，
+  /// 编辑器场景传入 `EditableText` 以避免按住手柄触发外部失焦。
+  final Object? tapRegionGroupId;
+
   /// 可选可见视口矩形（全局坐标，含软键盘扣减与滚动容器边界）。
   /// 提供后，滚出视口的单个手柄将通过 [Offstage] 隐藏并停止命中，
   /// 正在拖拽中的手柄始终保持可见，避免拖拽断流或覆盖键盘/导航栏。
@@ -45,8 +50,9 @@ class SelectionHandlesController {
   /// 手柄开始拖动 —— 上层据此隐藏 toolbar(拖动中不挡视线)。
   final VoidCallback? onDragStart;
 
-  /// 拖拽点移动上报(全局坐标,已含「端点锚起步 + 手势 delta 累加」)。
-  /// 上层驱动边缘自动滚用;不接不影响既有行为。
+  /// 拖拽中手指实时全局坐标上报。
+  /// 上层驱动边缘自动滚用(按真实手指位置判边缘,避免被手柄图形偏移与起拖
+  /// touchSlop 吞噬导致贴边触发不了滚屏);不接不影响既有行为。
   final ValueChanged<Offset>? onDragMove;
 
   /// 手柄结束拖动 —— 上层据此按新选区重新定位显示 toolbar。
@@ -55,6 +61,10 @@ class SelectionHandlesController {
   final SelectionHitTester _hit;
   final SelectionExporter _exporter;
   final SelectionMagnifier _magnifier;
+  final GlobalKey _startHandleKey = GlobalKey();
+  final GlobalKey _endHandleKey = GlobalKey();
+  bool _startVisible = false;
+  bool _endVisible = false;
 
   OverlayEntry? _entry;
   // 拖动中:被拖的是哪个端(视觉 start / end),拖动期间固定另一端。
@@ -70,6 +80,9 @@ class SelectionHandlesController {
   /// 手指坐标。手指按在手柄图形上、低于文本行一整行,直接 hit-test 手指位置会
   /// 命中下一行 → extent 永远落在固定端之后,无法向回反选。
   Offset _dragPosition = Offset.zero;
+
+  /// 手指真实全局坐标(驱动边缘自动滚用;与用于文本命中的 [_dragPosition] 分离)。
+  Offset? _pointerGlobal;
 
   /// 被拖端点所在行高。命中点 = _dragPosition 上移半行(行中心),
   /// 对齐 SDK 的 `- Offset(0, lineHeight / 2)` 补偿;跨行时随 extent 刷新。
@@ -88,6 +101,22 @@ class SelectionHandlesController {
   double _yComp = 0;
 
   bool get isShowing => _entry != null;
+  bool get isDragging => _dragging != null;
+
+  /// 全局坐标是否落在当前可见的任一选区手柄热区内。
+  bool containsGlobalPoint(Offset global) {
+    if (!isShowing) return false;
+    return (_startVisible && _boxContains(_startHandleKey, global)) ||
+        (_endVisible && _boxContains(_endHandleKey, global));
+  }
+
+  static bool _boxContains(GlobalKey key, Offset global) {
+    final ro = key.currentContext?.findRenderObject();
+    if (ro is! RenderBox || !ro.attached || !ro.hasSize) return false;
+    final tl = ro.localToGlobal(Offset.zero);
+    if (!tl.dx.isFinite || !tl.dy.isFinite) return false;
+    return (tl & ro.size).contains(global);
+  }
 
   /// 显示手柄(选区存在时)。重复调 = 刷新位置。
   void show() {
@@ -120,7 +149,10 @@ class SelectionHandlesController {
     }
     _dragging = null;
     _fixedAnchor = null;
+    _pointerGlobal = null;
     _lastBuiltAnchors = null;
+    _startVisible = false;
+    _endVisible = false;
   }
 
   Widget _build(BuildContext ctx) {
@@ -134,6 +166,8 @@ class SelectionHandlesController {
       // GestureDetector,onPanEnd/onPanCancel 都不会再来 → 拖拽死亡 +
       // 放大镜永久残留(SDK 手柄 overlay 拖动期同样常驻,collapsed 只换类型)。
       if (_dragging == null || _lastBuiltAnchors == null) {
+        _startVisible = false;
+        _endVisible = false;
         return const SizedBox.shrink();
       }
       anchors = _lastBuiltAnchors!;
@@ -195,6 +229,11 @@ class SelectionHandlesController {
             compensatedY <= viewport.bottom &&
             anchorGlobal.dx >= viewport.left &&
             anchorGlobal.dx <= viewport.right);
+    if (side == _DragSide.start) {
+      _startVisible = visible;
+    } else {
+      _endVisible = visible;
+    }
 
     // overlay 局部坐标(overlay 通常铺满屏 → 全局即局部)。
     final overlayBox =
@@ -208,6 +247,7 @@ class SelectionHandlesController {
     const touch = 44.0;
     final left = local.dx - handleAnchor.dx - (touch - size.width) / 2;
     final top = local.dy - handleAnchor.dy - (touch - size.height) / 2 - _yComp;
+    final handleKey = side == _DragSide.start ? _startHandleKey : _endHandleKey;
 
     return Positioned(
       key: ValueKey(side),
@@ -218,7 +258,8 @@ class SelectionHandlesController {
       child: Offstage(
         offstage: !visible,
         child: TapRegion(
-          groupId: controller,
+          key: handleKey,
+          groupId: tapRegionGroupId ?? controller,
           behavior: HitTestBehavior.translucent,
           child: RawGestureDetector(
             behavior: HitTestBehavior.translucent,
@@ -231,7 +272,10 @@ class SelectionHandlesController {
                         MediaQuery.maybeGestureSettingsOf(ctx);
                     recognizer.onStart = (d) =>
                         _onDragStart(side, d.globalPosition);
-                    recognizer.onUpdate = (d) => _onDragUpdate(d.delta);
+                    recognizer.onUpdate = (d) => _onDragUpdate(
+                      d.delta,
+                      pointerGlobal: d.globalPosition,
+                    );
                     recognizer.onEnd = (_) => _onDragEnd(side);
                     recognizer.onCancel = () => _onDragEnd(side);
                   }),
@@ -254,6 +298,7 @@ class SelectionHandlesController {
 
   void _onDragStart(_DragSide side, Offset global) {
     _dragging = side;
+    _pointerGlobal = global;
     // 锁定另一端为固定锚点(拖 start → 固定 visualEnd,拖 end → 固定 visualStart),
     // 整个拖动期间不变 → 支持向回选(拖过另一端)时固定端不漂移。
     final sel = controller.selection;
@@ -282,7 +327,7 @@ class SelectionHandlesController {
     HapticFeedback.selectionClick();
     _showMagnifierAtDragPosition();
     onDragStart?.call();
-    onDragMove?.call(_dragPosition);
+    onDragMove?.call(global);
   }
 
   /// 用当前拖拽点重新命中一次。边缘自动滚每帧滚动后调:拖拽点全局
@@ -293,13 +338,16 @@ class SelectionHandlesController {
     _onDragUpdate(Offset.zero);
   }
 
-  void _onDragUpdate(Offset delta) {
+  void _onDragUpdate(Offset delta, {Offset? pointerGlobal}) {
     final fixed = _fixedAnchor;
     if (_dragging == null || fixed == null) return;
+    if (pointerGlobal != null) {
+      _pointerGlobal = pointerGlobal;
+    }
     // 累加手势 delta(对齐 SDK:dragPosition += details.delta),命中点上移
     // 半行指向**行中心** → 拖到哪行选到哪行,且可越过固定端向回反选。
     _dragPosition += delta;
-    onDragMove?.call(_dragPosition);
+    onDragMove?.call(_pointerGlobal ?? _dragPosition);
     final hitPoint = _dragPosition - Offset(0, _dragLineHeight / 2);
     final pos = _hit.positionAt(hitPoint, selectionBase: fixed);
     if (pos == null) return;
@@ -397,6 +445,7 @@ class SelectionHandlesController {
     if (_dragging != side) return;
     _dragging = null;
     _fixedAnchor = null;
+    _pointerGlobal = null;
     _dragDocPosition = null;
     _magnifier.hide();
     _entry?.markNeedsBuild();

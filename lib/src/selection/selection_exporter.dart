@@ -7,8 +7,8 @@ library;
 import 'package:flutter/rendering.dart';
 
 import '../flatten/soft_break.dart';
+import 'hit_tester.dart';
 import 'selection_data.dart';
-import 'projection.dart';
 import 'selection_geometry.dart';
 import 'selection_range.dart';
 import 'selection_registry.dart';
@@ -95,13 +95,15 @@ class SelectionExporter {
     final offset = start ? range.start : range.end - 1;
     final objectEdge = range.projection.entries.any(
       (e) =>
-          (e.kind == ProjectionKind.image ||
-              e.kind == ProjectionKind.blockObject) &&
+          e.isAtomic &&
+          e.renderLen > 0 &&
           offset >= e.renderStart &&
           offset < e.renderEnd,
     );
-    // Drag handles compensate by half a text line, never half an image height.
-    return objectEdge ? height.clamp(0, 32) : height;
+    // 拖拽手柄的半行补偿按普通文字行高计算，不被图片或块级对象高度撑大。
+    return objectEdge
+        ? height.clamp(0, SelectionHitTester.maxObjectCaretHeight)
+        : height;
   }
 
   /// 按文档序返回选区两端点的 DocumentPosition(拖手柄时固定一端、动另一端)。
