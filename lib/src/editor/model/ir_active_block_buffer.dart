@@ -47,9 +47,6 @@ class IrActiveBlockBuffer {
   TextBlock? _cachedInputBlock;
   TextBlock? _cachedDisplayBlock;
 
-  EditableTextContent? _cachedHitsSource;
-  List<InlineSyntaxHit>? _cachedHits;
-
   /// 从 L1 权威 [block] 派生活跃源缓冲，并同步将 [foldedCarets]（L1 折叠坐标）
   /// 映射到源缓冲坐标。
   ///
@@ -148,20 +145,11 @@ class IrActiveBlockBuffer {
     }
     dirty = isDirty;
     _cachedDisplayBlock = null;
-    _cachedHitsSource = null;
-    _cachedHits = null;
   }
 
-  /// 当前源视图中的行内语法对列表（按 `sourceContent` 引用缓存，纯移光标零重扫）。
-  List<InlineSyntaxHit> get syntaxHits {
-    if (identical(_cachedHitsSource, sourceContent) && _cachedHits != null) {
-      return _cachedHits!;
-    }
-    final hits = scanInlineSyntax(sourceContent);
-    _cachedHitsSource = sourceContent;
-    _cachedHits = hits;
-    return hits;
-  }
+  /// 当前源视图中的行内语法对列表（共享 [scanInlineSyntax] 不可变内容身份缓存，
+  /// 与视图层 `EditableParagraph` / `toInlines` 零重复扫描）。
+  List<InlineSyntaxHit> get syntaxHits => scanInlineSyntax(sourceContent);
 
   /// 判断源坐标 [sourceOffset] 当前是否命中任意可展开的行内语法或残留可显形 mark。
   bool hasRevealedSyntaxAt(int? sourceOffset) {

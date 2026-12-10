@@ -105,6 +105,10 @@ part 'fluxdo_editor_gestures.dart';
 part 'fluxdo_editor_navigation.dart';
 part 'fluxdo_editor_overlays.dart';
 
+/// 供单测观测 [FluxdoEditor] 整树 `build` 执行次数。
+@visibleForTesting
+int debugFluxdoEditorBuildCount = 0;
+
 class FluxdoEditor extends StatefulWidget {
   const FluxdoEditor({
     super.key,
@@ -320,6 +324,24 @@ class _FluxdoEditorState extends State<FluxdoEditor>
   /// 按 block.id 粒度的视图切片通知器：长文档打字仅刷新脏块，跳过整树 rebuild。
   final Map<String, _BlockSliceNotifier> _blockSlices = {};
 
+  /// 父级 `build` 轮次号：外部重建（上传进度/失败重试/主题或参数变化）时递增；
+  /// 编辑器内部走块切片时不递增，供 `_BlockSlot` 复用未变普通块子树。
+  int _parentBuildEpoch = 0;
+
+  /// `transientBlockBuilder != null` 且走块切片同步时，通知已挂载槽位轻量复核
+  /// transient 命中态（未变普通块通过缓存子 Widget 直接短路，零子树重建）。
+  final _TransientCheckNotifier _transientCheckNotifier =
+      _TransientCheckNotifier();
+
+  /// `buildViewportTopLevelEntries` 精确元数据缓存：
+  /// 以 `(state 身份, state.blocks 不可变快照身份, 有效宽度, fontSize, lineHeight)` 为键。
+  EditorState? _cachedEntriesState;
+  List<EditorBlock>? _cachedEntriesBlocks;
+  double? _cachedEntriesEffectiveWidth;
+  double? _cachedEntriesFontSize;
+  double? _cachedEntriesLineHeight;
+  List<ViewportTopLevelEntry>? _cachedTopLevelEntries;
+
   /// 即时渲染模式下当前光标活跃块所属的 QuoteFrame groupId 集合。
   final _ActiveIrQuoteGroupsNotifier _activeIrQuoteGroups =
       _ActiveIrQuoteGroupsNotifier();
@@ -353,6 +375,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
   bool _deferredSliceSyncScheduled = false;
   bool _stateAfterFrameScheduled = false;
   TextStyle? _lastBaseStyle;
+  double? _lastViewportWidth;
   EditorSelection? _lastObservedSelection;
 
   EditorObjectTarget? _explicitObjectTarget;
@@ -380,6 +403,9 @@ class _FluxdoEditorState extends State<FluxdoEditor>
   CollapsedHandleController? _collapsedHandle;
   EditorContextBar? _contextBar;
   bool _handleDragging = false;
+  bool _pendingIrReconcileOnActivate = false;
+  bool _deferredIrReconcileScheduled = false;
+  int _deferredIrCancelGen = 0;
   bool _floatingCursor = false;
   Offset _floatingLastOffset = Offset.zero;
   Offset _floatingPos = Offset.zero;
@@ -685,13 +711,31 @@ class _FluxdoEditorState extends State<FluxdoEditor>
       _codeEditingRect = null;
       _codeReveal.reset();
       _viewportVirtualizer.reset();
+      _clearTopLevelEntriesCache();
+      _controller.registry.resetLogical();
       _disposeBlockSlices();
       _lastObservedSelection = widget.state.selection;
       _caretInfo.value = (null, widget.state.docRevision, false);
+      final oldNeedsIrReconcile =
+          _handleDragging ||
+          _pendingIrReconcileOnActivate ||
+          _deferredIrReconcileScheduled;
+      _deferredIrCancelGen++;
+      _handleDragging = false;
+      _handleDragPoint = null;
+      _pendingIrReconcileOnActivate = false;
+      _deferredIrReconcileScheduled = false;
       _handles?.hide();
       _collapsedHandle?.hide();
       _contextBar?.hide();
       _magnifier?.hide();
+      // hide() 期间触发的 onDragCancel 可能尝试向新 widget.state 排队，递增代际将其作废。
+      _deferredIrCancelGen++;
+      _pendingIrReconcileOnActivate = false;
+      _deferredIrReconcileScheduled = false;
+      if (oldNeedsIrReconcile) {
+        oldWidget.state.commitDeferredIrReconcile();
+      }
       _removeFloatingGhost();
       _stopAutoScroll();
       _islandKeys.clear();
@@ -774,9 +818,49 @@ class _FluxdoEditorState extends State<FluxdoEditor>
     setState(() {});
   }
 
+  /// 手柄拖动被普通 `hide()` 或 `deactivate()` 中断时的统一延迟 IR 收敛入口：
+  /// - 宿主处于停用态时标记 `_pendingIrReconcileOnActivate`，留待 `activate()` 帧后提交；
+  /// - 宿主处于活跃挂载态时带代际与目标 `EditorState` 身份合并调度帧后提交，换文档时自动失效。
+  void _scheduleDeferredIrReconcileOnCancel() {
+    if (_deactivated) {
+      _pendingIrReconcileOnActivate = true;
+      return;
+    }
+    if (!mounted || _deferredIrReconcileScheduled) return;
+    _deferredIrReconcileScheduled = true;
+    final targetState = widget.state;
+    final gen = ++_deferredIrCancelGen;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (gen != _deferredIrCancelGen) return;
+      _deferredIrReconcileScheduled = false;
+      if (!mounted || _deactivated || !identical(widget.state, targetState)) {
+        return;
+      }
+      final before = targetState.docRevision;
+      targetState.commitDeferredIrReconcile();
+      _syncImeIfFocused(
+        show: false,
+        force: targetState.docRevision != before,
+      );
+      _afterFrame();
+    });
+    SchedulerBinding.instance.scheduleFrame();
+  }
+
   @override
   void deactivate() {
     _deactivated = true;
+    final wasHandleDragging = _handleDragging;
+    _handleDragging = false;
+    _handleDragPoint = null;
+    _stopAutoScroll();
+    _handles?.hide();
+    _collapsedHandle?.hide();
+    _contextBar?.hide();
+    _magnifier?.hide();
+    if (wasHandleDragging) {
+      _pendingIrReconcileOnActivate = true;
+    }
     super.deactivate();
   }
 
@@ -784,6 +868,16 @@ class _FluxdoEditorState extends State<FluxdoEditor>
   void activate() {
     super.activate();
     _deactivated = false;
+    final recoverIr = _pendingIrReconcileOnActivate;
+    _pendingIrReconcileOnActivate = false;
+    if (recoverIr) {
+      _scheduleDeferredIrReconcileOnCancel();
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _deactivated) return;
+      _afterFrame();
+    });
   }
 
   @override
@@ -804,17 +898,29 @@ class _FluxdoEditorState extends State<FluxdoEditor>
     if (widget.contentActions?._state == this) {
       widget.contentActions!._state = null;
     }
-    _handles?.hide();
+    _deferredIrCancelGen++;
+    _handleDragging = false;
+    _handleDragPoint = null;
+    _pendingIrReconcileOnActivate = false;
+    _deferredIrReconcileScheduled = false;
+    _handles?.dispose();
+    _handles = null;
     _collapsedHandle?.hide();
+    _deferredIrCancelGen++;
+    _pendingIrReconcileOnActivate = false;
+    _deferredIrReconcileScheduled = false;
     _contextBar?.hide();
-    _magnifier?.hide();
+    _magnifier?.dispose();
+    _magnifier = null;
     _removeFloatingGhost();
     _autoScrollTicker?.dispose();
     _scrollPosition?.removeListener(_onScrolled);
     _scrollPosition = null;
     _viewportVirtualizer.dispose();
+    _clearTopLevelEntriesCache();
     _clearIrClickFreeze();
     _activeIrQuoteGroups.dispose();
+    _transientCheckNotifier.dispose();
     _disposeBlockSlices();
     _caretInfo.dispose();
     widget.state.removeListener(_onStateChanged);
@@ -968,46 +1074,137 @@ class _FluxdoEditorState extends State<FluxdoEditor>
     return out;
   }
 
-  void _syncBlockSlices({required bool notify}) {
+  void _clearTopLevelEntriesCache() {
+    _cachedEntriesState = null;
+    _cachedEntriesBlocks = null;
+    _cachedEntriesEffectiveWidth = null;
+    _cachedEntriesFontSize = null;
+    _cachedEntriesLineHeight = null;
+    _cachedTopLevelEntries = null;
+  }
+
+  List<ViewportTopLevelEntry> _getViewportTopLevelEntries(
+    EditorState state, {
+    required TextStyle baseStyle,
+    required double? viewportWidth,
+  }) {
+    final blocks = state.blocks;
+    final effectiveWidth = effectiveViewportContentWidth(viewportWidth);
+    final fontSize = baseStyle.fontSize;
+    final lineHeight = baseStyle.height;
+    final cached = _cachedTopLevelEntries;
+    if (cached != null &&
+        identical(_cachedEntriesState, state) &&
+        identical(_cachedEntriesBlocks, blocks) &&
+        _cachedEntriesEffectiveWidth == effectiveWidth &&
+        _cachedEntriesFontSize == fontSize &&
+        _cachedEntriesLineHeight == lineHeight) {
+      return cached;
+    }
+    final built = buildViewportTopLevelEntries(
+      blocks,
+      baseStyle: baseStyle,
+      viewportWidth: viewportWidth,
+    );
+    _cachedEntriesState = state;
+    _cachedEntriesBlocks = blocks;
+    _cachedEntriesEffectiveWidth = effectiveWidth;
+    _cachedEntriesFontSize = fontSize;
+    _cachedEntriesLineHeight = lineHeight;
+    _cachedTopLevelEntries = built;
+    return built;
+  }
+
+  Set<String> _syncBlockSlices({required bool notify}) {
     _syncActiveIrQuoteGroups(notify: notify);
     final slices = _computeBlockSlices();
     final liveIds = <String>{};
+    final modifiedBlockIds = <String>{};
     for (final slice in slices) {
       final id = slice.block.id;
       liveIds.add(id);
       final existing = _blockSlices[id];
       if (existing != null) {
+        if (existing.value.block != slice.block) {
+          modifiedBlockIds.add(id);
+        }
         existing.update(slice, notify: notify);
       } else {
         _blockSlices[id] = _BlockSliceNotifier(slice);
       }
     }
-    if (!notify) {
-      final removed = _blockSlices.keys
-          .where((id) => !liveIds.contains(id))
-          .toList();
-      for (final id in removed) {
-        _blockSlices.remove(id)?.dispose();
-        _pendingAutoEditBlockIds.remove(id);
-        _autoEditGenerations.remove(id);
-        _blockKeys.remove(id);
-        _islandKeys.remove(id);
-        _gridKeys.remove(id);
+    if (notify) {
+      if (modifiedBlockIds.isNotEmpty &&
+          _viewportVirtualizer.isActive &&
+          _lastBaseStyle != null) {
+        final pinned = _collectPinnedViewportTargets();
+        final viewportChanged = _viewportVirtualizer.refreshModifiedBlocks(
+          blocks: widget.state.blocks,
+          modifiedBlockIds: modifiedBlockIds,
+          baseStyle: _lastBaseStyle!,
+          viewportWidth: _lastViewportWidth,
+          pinnedBlockIds: pinned.blockIds,
+          pinnedContainerGroupIds: pinned.containerGroupIds,
+          notify: true,
+        );
+        if (viewportChanged && !_stateAfterFrameScheduled) {
+          _stateAfterFrameScheduled = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            _stateAfterFrameScheduled = false;
+            _afterFrame();
+          });
+          SchedulerBinding.instance.scheduleFrame();
+        }
       }
-      final state = widget.state;
-      _builtBlockIds = [for (final b in state.blocks) b.id];
-      _builtBlockContainers = [for (final b in state.blocks) b.containers];
-      _builtShowTrailingParagraph =
-          widget.showTrailingParagraph && !state.endsWithBlankLine;
-      _builtExplicitObjectTarget = _explicitObjectTarget;
-      _builtGridImageSel = _gridImageSel;
-      _builtMode = state.mode;
-      _hasBuiltOnce = true;
+      if (widget.transientBlockBuilder != null) {
+        _transientCheckNotifier.notify();
+      }
+      return modifiedBlockIds;
     }
+    final removed = _blockSlices.keys
+        .where((id) => !liveIds.contains(id))
+        .toList();
+    for (final id in removed) {
+      _blockSlices.remove(id)?.dispose();
+      _pendingAutoEditBlockIds.remove(id);
+      _autoEditGenerations.remove(id);
+      _blockKeys.remove(id);
+      _islandKeys.remove(id);
+      _gridKeys.remove(id);
+    }
+    final state = widget.state;
+    final nextBlocks = state.blocks;
+    // 对照旧新稳定 block.id 识别块数缩减与被换占的槽位，同步裁剪编辑器 chunk 0 逻辑块表。
+    if (_hasBuiltOnce) {
+      final prevIds = _builtBlockIds;
+      final minLen = math.min(prevIds.length, nextBlocks.length);
+      Set<int>? invalidatedOrders;
+      for (var i = 0; i < minLen; i++) {
+        if (prevIds[i] != nextBlocks[i].id) {
+          (invalidatedOrders ??= <int>{}).add(i);
+        }
+      }
+      if (nextBlocks.length < prevIds.length || invalidatedOrders != null) {
+        _controller.registry.pruneChunkLogical(
+          0,
+          nextBlocks.length,
+          invalidatedOrders: invalidatedOrders,
+        );
+      }
+    }
+    _builtBlockIds = [for (final b in nextBlocks) b.id];
+    _builtBlockContainers = [for (final b in nextBlocks) b.containers];
+    _builtShowTrailingParagraph =
+        widget.showTrailingParagraph && !state.endsWithBlankLine;
+    _builtExplicitObjectTarget = _explicitObjectTarget;
+    _builtGridImageSel = _gridImageSel;
+    _builtMode = state.mode;
+    _hasBuiltOnce = true;
+    return modifiedBlockIds;
   }
 
   bool _needsFullRebuildForStateChange() {
-    if (!_hasBuiltOnce || widget.transientBlockBuilder != null) return true;
+    if (!_hasBuiltOnce) return true;
     final state = widget.state;
     final blocks = state.blocks;
     if (blocks.length != _builtBlockIds.length) return true;
@@ -1322,7 +1519,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
   // 块与编辑器视图构建
   // -----------------------------------------------------------------
 
-  Widget _buildBlockFromSlice(
+  Widget _buildNormalBlockContent(
     BuildContext context,
     _BlockSlice slice,
     TextStyle baseStyle,
@@ -1595,21 +1792,25 @@ class _FluxdoEditorState extends State<FluxdoEditor>
       );
     }
 
-    Widget buildBlockContent() {
-      final transient = widget.transientBlockBuilder?.call(context, block);
-      if (transient != null) return transient;
-      final content = buildBlockBody();
-      if (block is! IslandBlock) return content;
-      return SelectableObjectBlock(
-        key: ValueKey('blk_${block.id}'),
-        documentOrder: i,
-        text: '\uFFFC',
-        isolateChildren: true,
-        paintSelection: !slice.isSingleIslandSelected,
-        child: content,
-      );
-    }
+    final content = buildBlockBody();
+    if (block is! IslandBlock) return content;
+    return SelectableObjectBlock(
+      key: ValueKey('blk_${block.id}'),
+      documentOrder: i,
+      text: '\uFFFC',
+      isolateChildren: true,
+      paintSelection: !slice.isSingleIslandSelected,
+      child: content,
+    );
+  }
 
+  Widget _buildBlockFrame(
+    BuildContext context,
+    _BlockSlice slice,
+    TextStyle baseStyle,
+    Widget content,
+  ) {
+    final block = slice.block;
     return EditorObjectFrame(
       onLayout: _scheduleLayoutGeometry,
       key: _blockKeys.putIfAbsent(block.id, GlobalKey.new),
@@ -1618,7 +1819,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
         fit: StackFit.passthrough,
         clipBehavior: Clip.none,
         children: [
-          buildBlockContent(),
+          content,
           if (slice.showEmptyHint && block is TextBlock)
             Positioned.fill(
               child: IgnorePointer(
@@ -1667,6 +1868,11 @@ class _FluxdoEditorState extends State<FluxdoEditor>
 
   @override
   Widget build(BuildContext context) {
+    assert(() {
+      debugFluxdoEditorBuildCount++;
+      return true;
+    }());
+    _parentBuildEpoch++;
     final state = widget.state;
     final baseStyle =
         widget.baseTextStyle ??
@@ -1674,16 +1880,23 @@ class _FluxdoEditorState extends State<FluxdoEditor>
         const TextStyle(fontSize: 14);
     _lastBaseStyle = baseStyle;
     _ensureCaretLineHeight(baseStyle);
-    _syncBlockSlices(notify: false);
+    final modifiedBlockIds = _syncBlockSlices(notify: false);
 
+    final buildEpoch = _parentBuildEpoch;
     Widget buildBlock(int i) {
       final block = state.blocks[i];
       final notifier = _blockSlices[block.id]!;
-      return ListenableBuilder(
+      return _BlockSlot(
         key: ValueKey('blk_slot_${block.id}'),
-        listenable: notifier,
-        builder: (context, _) =>
-            _buildBlockFromSlice(context, notifier.value, baseStyle),
+        sliceNotifier: notifier,
+        transientCheckNotifier: _transientCheckNotifier,
+        transientBlockBuilder: widget.transientBlockBuilder,
+        baseStyle: baseStyle,
+        parentBuildEpoch: buildEpoch,
+        normalContentBuilder: (context, slice) =>
+            _buildNormalBlockContent(context, slice, baseStyle),
+        frameBuilder: (context, slice, content) =>
+            _buildBlockFrame(context, slice, baseStyle, content),
       );
     }
 
@@ -1774,8 +1987,9 @@ class _FluxdoEditorState extends State<FluxdoEditor>
 
     // 顶层项数量未超阈值时零开销直通构建；超阈值时启用长文视口级惰性虚拟化。
     final mqSize = MediaQuery.maybeSizeOf(context);
-    final topLevelEntries = buildViewportTopLevelEntries(
-      state.blocks,
+    _lastViewportWidth = mqSize?.width;
+    final topLevelEntries = _getViewportTopLevelEntries(
+      state,
       baseStyle: baseStyle,
       viewportWidth: mqSize?.width,
     );
@@ -1800,6 +2014,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
         pinnedContainerGroupIds: pinned.containerGroupIds,
         fallbackViewportHeight: fallbackViewportHeight,
         currentScrollPixels: currentScrollPixels,
+        invalidatedBlockIds: modifiedBlockIds,
         notify: false,
       );
       children = [
@@ -2013,5 +2228,149 @@ class _BlockSliceNotifier extends ChangeNotifier {
     if (_value == next) return;
     _value = next;
     if (notify) notifyListeners();
+  }
+}
+
+/// 编辑器内部走块切片路径时的 transient 复核通知器。
+class _TransientCheckNotifier extends ChangeNotifier {
+  void notify() => notifyListeners();
+}
+
+/// 单块视图槽位：
+/// - `transientBlockBuilder == null` 时仅订阅本块切片通知；
+/// - `transientBlockBuilder != null` 时在合法的 `build` 周期复核 transient 状态：
+///   - 命中 transient 时直接返回 transient 包装，绝不预建正常岛体或提前消费 `autoEdit`；
+///   - 未命中 transient 且切片/样式/父级轮次均未变化时直接返回缓存的正常块 Widget 引用，
+///     使未改动普通块零子树重建。
+class _BlockSlot extends StatefulWidget {
+  const _BlockSlot({
+    super.key,
+    required this.sliceNotifier,
+    required this.transientCheckNotifier,
+    required this.transientBlockBuilder,
+    required this.baseStyle,
+    required this.parentBuildEpoch,
+    required this.normalContentBuilder,
+    required this.frameBuilder,
+  });
+
+  final _BlockSliceNotifier sliceNotifier;
+  final _TransientCheckNotifier transientCheckNotifier;
+  final Widget? Function(BuildContext, EditorBlock)? transientBlockBuilder;
+  final TextStyle baseStyle;
+  final int parentBuildEpoch;
+  final Widget Function(BuildContext, _BlockSlice) normalContentBuilder;
+  final Widget Function(BuildContext, _BlockSlice, Widget) frameBuilder;
+
+  @override
+  State<_BlockSlot> createState() => _BlockSlotState();
+}
+
+class _BlockSlotState extends State<_BlockSlot> {
+  Widget? _cachedNormalChild;
+  _BlockSlice? _cachedNormalSlice;
+  TextStyle? _cachedNormalBaseStyle;
+  int _cachedNormalBuildEpoch = -1;
+
+  void _invalidateNormalCache() {
+    _cachedNormalChild = null;
+    _cachedNormalSlice = null;
+    _cachedNormalBaseStyle = null;
+    _cachedNormalBuildEpoch = -1;
+  }
+
+  void _onChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.sliceNotifier.addListener(_onChanged);
+    if (widget.transientBlockBuilder != null) {
+      widget.transientCheckNotifier.addListener(_onChanged);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _BlockSlot oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.sliceNotifier, widget.sliceNotifier)) {
+      oldWidget.sliceNotifier.removeListener(_onChanged);
+      widget.sliceNotifier.addListener(_onChanged);
+      _invalidateNormalCache();
+    }
+    final hadTransient = oldWidget.transientBlockBuilder != null;
+    final hasTransient = widget.transientBlockBuilder != null;
+    if (hadTransient &&
+        (!hasTransient ||
+            !identical(
+              oldWidget.transientCheckNotifier,
+              widget.transientCheckNotifier,
+            ))) {
+      oldWidget.transientCheckNotifier.removeListener(_onChanged);
+    }
+    if (hasTransient &&
+        (!hadTransient ||
+            !identical(
+              oldWidget.transientCheckNotifier,
+              widget.transientCheckNotifier,
+            ))) {
+      widget.transientCheckNotifier.addListener(_onChanged);
+    }
+    if (hadTransient && !hasTransient) {
+      _invalidateNormalCache();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _invalidateNormalCache();
+  }
+
+  @override
+  void dispose() {
+    widget.sliceNotifier.removeListener(_onChanged);
+    if (widget.transientBlockBuilder != null) {
+      widget.transientCheckNotifier.removeListener(_onChanged);
+    }
+    _invalidateNormalCache();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final slice = widget.sliceNotifier.value;
+    final transientBuilder = widget.transientBlockBuilder;
+    if (transientBuilder != null) {
+      final transient = transientBuilder(context, slice.block);
+      if (transient != null) {
+        _invalidateNormalCache();
+        return widget.frameBuilder(context, slice, transient);
+      }
+      final cached = _cachedNormalChild;
+      if (cached != null &&
+          _cachedNormalSlice == slice &&
+          _cachedNormalBaseStyle == widget.baseStyle &&
+          _cachedNormalBuildEpoch == widget.parentBuildEpoch) {
+        return cached;
+      }
+      final built = widget.frameBuilder(
+        context,
+        slice,
+        widget.normalContentBuilder(context, slice),
+      );
+      _cachedNormalChild = built;
+      _cachedNormalSlice = slice;
+      _cachedNormalBaseStyle = widget.baseStyle;
+      _cachedNormalBuildEpoch = widget.parentBuildEpoch;
+      return built;
+    }
+    return widget.frameBuilder(
+      context,
+      slice,
+      widget.normalContentBuilder(context, slice),
+    );
   }
 }

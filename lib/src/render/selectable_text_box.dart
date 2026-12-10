@@ -219,6 +219,8 @@ class _SelectableTextBoxState extends State<SelectableTextBox> {
     _register();
   }
 
+  SelectableBlockHandle? _currentHandle() => _handle;
+
   @override
   void dispose() {
     _unregister();
@@ -269,7 +271,7 @@ class _SelectableTextBoxState extends State<SelectableTextBox> {
     if (handle != null) {
       controller.registry.updateLogical(
         handle.id,
-        widget.projectionGetter(),
+        projection,
         codeLanguage: widget.codeLanguage,
       );
     }
@@ -282,7 +284,7 @@ class _SelectableTextBoxState extends State<SelectableTextBox> {
     if (!widget.paintSelection) return keyedChild;
     return SelectionHighlight(
       controller: controller,
-      blockHandleGetter: () => _handle,
+      blockHandleGetter: _currentHandle,
       color: highlightColor,
       child: keyedChild,
     );

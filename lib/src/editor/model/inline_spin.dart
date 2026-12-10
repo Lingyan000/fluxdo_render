@@ -33,7 +33,8 @@
 /// 既有事务 _commit 前对新 content 施加 = 同一 undo 步。
 library;
 
-import 'package:flutter/foundation.dart' show listEquals, mapEquals;
+import 'package:flutter/foundation.dart'
+    show listEquals, mapEquals, visibleForTesting;
 
 import '../input/inline_pair_defs.dart';
 import 'editable_text_content.dart';
@@ -191,18 +192,158 @@ SpinMultiResult spinInlineMarksWithCarets(
   return (content: cur, carets: positions);
 }
 
+/// 按不可变 [EditableTextContent] 对象身份弱引用缓存无光标守卫全量折叠结果。
+///
+/// 仅缓存纯内容变换；调用方负责保留块顺序、块级属性并逐次执行文档绑定校验。
+final Expando<EditableTextContent> _exportFoldCache =
+    Expando<EditableTextContent>('foldInlineMarksForExport');
+
+/// 供单测观测 [foldInlineMarksForExport] 实际进入折叠计算的次数（缓存命中不计）。
+@visibleForTesting
+int debugFoldInlineMarksForExportCount = 0;
+
+const int _kDelimStar = 1 << 0;
+const int _kDelimTilde = 1 << 1;
+const int _kDelimBacktick = 1 << 2;
+const int _kDelimUnderscore = 1 << 3;
+const int _kDelimBracket = 1 << 4;
+const int _kDelimAngle = 1 << 5;
+const int _kDelimUnknown = 1 << 6;
+
+int _delimiterFamilyBit(int codeUnit) => switch (codeUnit) {
+      0x2A => _kDelimStar, // *
+      0x7E => _kDelimTilde, // ~
+      0x60 => _kDelimBacktick, // `
+      0x5F => _kDelimUnderscore, // _
+      0x5B => _kDelimBracket, // [
+      0x3C => _kDelimAngle, // <
+      _ => 0,
+    };
+
+/// 阶段一自动物化可能吐出的定界符族位掩码（与 [_refoldableMark] 及
+/// [markOpeningDelimiter] 同源；`link` / `inlineCode` 不参与自动物化，返回 0）。
+int _markMaterializeDelimMask(MarkSpan mark) {
+  if (mark.kind == MarkKind.link || mark.kind == MarkKind.inlineCode) return 0;
+  final open = markOpeningDelimiter(mark);
+  if (open.isEmpty) return 0;
+  final firstBit = _delimiterFamilyBit(open.codeUnitAt(0));
+  if (firstBit == 0) return _kDelimUnknown;
+  var mask = firstBit;
+  for (var i = 1; i < open.length; i++) {
+    mask |= _delimiterFamilyBit(open.codeUnitAt(i));
+  }
+  return mask;
+}
+
+/// 判断 [folded] 作为 [source] 全量折叠产物时，再次执行无守卫全量折叠是否
+/// 数学等价于自身（可安全登记自映射，消除活跃块提交时的二次折叠）。
+///
+/// 采用单趟 O(n + m) 零正则充分条件，覆盖 `**ok** x_y`、`[b]ok[/b] x_y` 等
+/// 稳定混合内容，同时严格排除 `*__a__` 等同族标准化碰撞、BBCode `[` 与 `(`
+/// 跨族链接交互、`>= 2` 反引号以及 `_` 紧邻可物化 mark 的词边界变化风险。
+bool _canRegisterExportFoldSelfMapping(
+  EditableTextContent source,
+  EditableTextContent folded,
+) {
+  if (identical(folded, source)) return true;
+  final text = folded.text;
+  var textMask = 0;
+  var backtickCount = 0;
+  var underscoreCount = 0;
+  var hasOpenParen = false;
+  for (var i = 0; i < text.length; i++) {
+    switch (text.codeUnitAt(i)) {
+      case 0x2A: // *
+        textMask |= _kDelimStar;
+      case 0x7E: // ~
+        textMask |= _kDelimTilde;
+      case 0x60: // `
+        textMask |= _kDelimBacktick;
+        backtickCount++;
+      case 0x5F: // _
+        textMask |= _kDelimUnderscore;
+        underscoreCount++;
+      case 0x5B: // [
+        textMask |= _kDelimBracket;
+      case 0x3C: // <
+        textMask |= _kDelimAngle;
+      case 0x28: // (
+        hasOpenParen = true;
+    }
+  }
+  if (textMask == 0 || folded.marks.isEmpty) return true;
+
+  // marks 按 (start, end) 升序且均非空：单趟 O(M) 同步检测同区间重复以及
+  // 保留/不可物化 mark 与可物化 mark 之间的任意区间相交，消除 O(M²) 退化。
+  var markMask = 0;
+  var prevStart = -1;
+  var prevEnd = -1;
+  var maxPreservedEnd = -1;
+  var maxMaterializableEnd = -1;
+  for (final m in folded.marks) {
+    if (m.start == prevStart && m.end == prevEnd) return false;
+    prevStart = m.start;
+    prevEnd = m.end;
+
+    final bits = _markMaterializeDelimMask(m);
+    if ((bits & _kDelimUnknown) != 0) return false;
+    if (bits == 0) {
+      if (m.start < maxMaterializableEnd) return false;
+      if (m.end > maxPreservedEnd) maxPreservedEnd = m.end;
+    } else {
+      if (m.start < maxPreservedEnd) return false;
+      if (m.end > maxMaterializableEnd) maxMaterializableEnd = m.end;
+      markMask |= bits;
+    }
+  }
+  if (markMask == 0) return true;
+  if (backtickCount >= 2) return false;
+  if ((textMask & markMask) != 0) return false;
+  if ((markMask & _kDelimBracket) != 0 && hasOpenParen) return false;
+  if (underscoreCount >= 2) {
+    for (final m in folded.marks) {
+      if (_markMaterializeDelimMask(m) == 0) continue;
+      final scanStart = m.start > 0 ? m.start - 1 : 0;
+      final scanEnd = m.end < text.length ? m.end + 1 : text.length;
+      for (var i = scanStart; i < scanEnd; i++) {
+        if (text.codeUnitAt(i) == 0x5F) return false;
+      }
+    }
+  }
+  return true;
+}
+
 /// 全量折叠统一入口（无光标守卫、`maxPasses: content.length + 1` 不截断长段）：
 /// 供 `exportBlocks`、live→folded 偏移折算与 IR 历史栈收口共用，保证单一真相。
 SpinMultiResult foldInlineMarksForExport(
   EditableTextContent content, {
   List<int> carets = const [],
-}) =>
-    spinInlineMarksWithCarets(
-      content,
-      carets: carets,
-      guardAtCaret: false,
-      maxPasses: content.length + 1,
-    );
+}) {
+  final cached = _exportFoldCache[content];
+  if (cached != null) {
+    if (carets.isEmpty) {
+      return (content: cached, carets: carets);
+    }
+    if (identical(cached, content)) {
+      return (content: content, carets: carets);
+    }
+  }
+  assert(() {
+    debugFoldInlineMarksForExportCount++;
+    return true;
+  }());
+  final result = spinInlineMarksWithCarets(
+    content,
+    carets: carets,
+    guardAtCaret: false,
+    maxPasses: content.length + 1,
+  );
+  _exportFoldCache[content] = result.content;
+  if (_canRegisterExportFoldSelfMapping(content, result.content)) {
+    _exportFoldCache[result.content] = result.content;
+  }
+  return result;
+}
 
 /// 将 IR 展开态 [content] 中的单个偏移折算为与 [foldInlineMarksForExport]
 /// 同源的折叠态偏移。无定界符时 O(1) 快退。
@@ -998,6 +1139,17 @@ typedef InlineSyntaxHit = ({
   String? attr,
 });
 
+/// 按不可变 [EditableTextContent] 对象身份弱引用缓存行内语法扫描结果。
+///
+/// 扫描器依赖原始 marks 作为排除区，因此必须按整个不可变 [EditableTextContent]
+/// 实例缓存，供 `EditableParagraph`、`toInlines`、剧透边框与 `IrActiveBlockBuffer` 共用。
+final Expando<List<InlineSyntaxHit>> _inlineSyntaxScanCache =
+    Expando<List<InlineSyntaxHit>>('scanInlineSyntax');
+
+/// 供单测观测 [scanInlineSyntax] 实际执行扫描的次数（缓存命中不计）。
+@visibleForTesting
+int debugScanInlineSyntaxCount = 0;
+
 /// 只读扫描 [content] 里的全部完整字面标记对(IR 源视图显隐与语法着色用)。
 ///
 /// **不折叠不改模型**,坐标全是 `content.text` 真实源坐标。
@@ -1005,7 +1157,17 @@ typedef InlineSyntaxHit = ({
 /// 任意层级嵌套（如 `**foo *bar* baz**`、`***x***`、`[**a**](url)`），同时对
 /// `inlineCode` 内部隔离不递归扫描，且不受 32 对上限截断。
 List<InlineSyntaxHit> scanInlineSyntax(EditableTextContent content) {
-  if (!hasInlineDelimiterChar(content.text)) return const [];
+  final cached = _inlineSyntaxScanCache[content];
+  if (cached != null) return cached;
+  assert(() {
+    debugScanInlineSyntaxCount++;
+    return true;
+  }());
+  if (!hasInlineDelimiterChar(content.text)) {
+    const empty = <InlineSyntaxHit>[];
+    _inlineSyntaxScanCache[content] = empty;
+    return empty;
+  }
   final out = <InlineSyntaxHit>[];
   var cur = content;
   final orig = List<int>.generate(content.length, (i) => i);
@@ -1066,5 +1228,7 @@ List<InlineSyntaxHit> scanInlineSyntax(EditableTextContent content) {
     final bEnd = b.start + b.openLen + b.contentLen + b.closeLen;
     return bEnd.compareTo(aEnd);
   });
-  return out;
+  final frozen = List<InlineSyntaxHit>.unmodifiable(out);
+  _inlineSyntaxScanCache[content] = frozen;
+  return frozen;
 }

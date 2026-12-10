@@ -31,6 +31,7 @@ class SelectionHandlesController {
     this.onDragStart,
     this.onDragMove,
     this.onDragEnd,
+    this.onDragCancel,
   }) : _hit = SelectionHitTester(controller.registry),
        _exporter = SelectionExporter(controller.registry),
        _magnifier = SelectionMagnifier(context);
@@ -58,6 +59,10 @@ class SelectionHandlesController {
   /// 手柄结束拖动 —— 上层据此按新选区重新定位显示 toolbar。
   final VoidCallback? onDragEnd;
 
+  /// 拖动进行中被 [hide] 或 [dispose] 中断时的轻量取消回调（不弹工具栏、
+  /// 不依赖宿主挂载上下文），供上层幂等清理 `_handleDragging` / 自动滚状态。
+  final VoidCallback? onDragCancel;
+
   final SelectionHitTester _hit;
   final SelectionExporter _exporter;
   final SelectionMagnifier _magnifier;
@@ -67,6 +72,7 @@ class SelectionHandlesController {
   bool _endVisible = false;
 
   OverlayEntry? _entry;
+  bool _disposed = false;
   // 拖动中:被拖的是哪个端(视觉 start / end),拖动期间固定另一端。
   _DragSide? _dragging;
 
@@ -120,26 +126,33 @@ class SelectionHandlesController {
 
   /// 显示手柄(选区存在时)。重复调 = 刷新位置。
   void show() {
+    if (_disposed || !context.mounted) return;
     if (controller.selection == null) return;
     _yComp = 0;
-    if (_entry != null) {
-      _entry!.markNeedsBuild();
+    final existing = _entry;
+    if (existing != null) {
+      existing.markNeedsBuild();
       return;
     }
     final overlay = Overlay.maybeOf(context);
     if (overlay == null) return;
-    _entry = OverlayEntry(builder: _build);
-    overlay.insert(_entry!);
+    final entry = OverlayEntry(builder: _build);
+    _entry = entry;
+    overlay.insert(entry);
   }
 
   /// 选区变了 / 滚动了 → 刷新手柄位置。[yCompensation] = 本帧 scroll delta
   /// (滚动跟随时由上层传入,消一帧滞后抖动;选区变化等非滚动场景传 0)。
   void update({double yCompensation = 0}) {
+    if (_disposed) return;
     _yComp = yCompensation;
     _entry?.markNeedsBuild();
   }
 
+  /// 暂时隐藏手柄与放大镜（保留复用能力）。若此时正在拖动，先清内部拖动状态
+  /// 再触发 [onDragCancel] 让上层幂等复位，避免残留悬空拖动门禁。
   void hide() {
+    final wasDragging = _dragging != null;
     _magnifier.hide();
     final entry = _entry;
     _entry = null;
@@ -150,12 +163,45 @@ class SelectionHandlesController {
     _dragging = null;
     _fixedAnchor = null;
     _pointerGlobal = null;
+    _dragDocPosition = null;
     _lastBuiltAnchors = null;
     _startVisible = false;
     _endVisible = false;
+    if (wasDragging) {
+      onDragCancel?.call();
+    }
+  }
+
+  /// 终态销毁手柄与内部放大镜，释放 OverlayEntry 与 ValueNotifier。
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    final wasDragging = _dragging != null;
+    final entry = _entry;
+    _entry = null;
+    if (entry != null) {
+      entry.remove();
+      entry.dispose();
+    }
+    _magnifier.dispose();
+    _dragging = null;
+    _fixedAnchor = null;
+    _pointerGlobal = null;
+    _dragDocPosition = null;
+    _lastBuiltAnchors = null;
+    _startVisible = false;
+    _endVisible = false;
+    if (wasDragging) {
+      onDragCancel?.call();
+    }
   }
 
   Widget _build(BuildContext ctx) {
+    if (_disposed || _entry == null || !context.mounted) {
+      _startVisible = false;
+      _endVisible = false;
+      return const SizedBox.shrink();
+    }
     final sel = controller.selection;
     var anchors = (sel == null || sel.isCollapsed)
         ? null
@@ -297,6 +343,7 @@ class SelectionHandlesController {
   }
 
   void _onDragStart(_DragSide side, Offset global) {
+    if (_disposed || _entry == null || !context.mounted) return;
     _dragging = side;
     _pointerGlobal = global;
     // 锁定另一端为固定锚点(拖 start → 固定 visualEnd,拖 end → 固定 visualStart),
@@ -334,13 +381,15 @@ class SelectionHandlesController {
   /// 不动、内容已滚过,被拖端应随之继续走(否则只滚屏不扩选)。
   /// 非拖动中 no-op。
   void reapplyDrag() {
-    if (_dragging == null) return;
+    if (_disposed || _dragging == null) return;
     _onDragUpdate(Offset.zero);
   }
 
   void _onDragUpdate(Offset delta, {Offset? pointerGlobal}) {
     final fixed = _fixedAnchor;
-    if (_dragging == null || fixed == null) return;
+    if (_disposed || _dragging == null || fixed == null || !context.mounted) {
+      return;
+    }
     if (pointerGlobal != null) {
       _pointerGlobal = pointerGlobal;
     }

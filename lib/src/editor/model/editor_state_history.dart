@@ -426,31 +426,38 @@ mixin _EditorStateHistoryMixin on _EditorStateBase {
       _reIdDisjointContainerRuns(_ensureTextBlock(newBlocks)),
     );
     final binding = documentBinding;
-    final rawRange = normalizedSelection();
-    final foldedRange = rawRange == null
-        ? null
-        : toFoldedSelection(
-            EditorSelection(base: rawRange.$1, extent: rawRange.$2),
-          );
-    intent = intent?.withRange(
-      foldedRange?.base.blockId,
-      foldedRange?.base.offset,
-      foldedRange?.extent.blockId,
-      foldedRange?.extent.offset,
-    );
-    final normalized = exportBlocks(fragment: preparedBlocks);
-    final preparedState = binding is EditorDocumentIntentBinding && intent != null
-        ? (binding as EditorDocumentIntentBinding).prepareWithIntent(
-            _documentBindingState,
-            normalized,
-            intent,
-          )
-        : binding?.prepare(_documentBindingState, normalized);
+    // 无绑定时跳过整篇 exportBlocks；但 intent.withRange 使用提交前归一化选区且会
+    // 透传给无绑定 transactionGuards，仅当意图绑定与守卫均不存在时才可省略。
+    if (intent != null &&
+        (binding is EditorDocumentIntentBinding ||
+            _extensions.hasTransactionGuards)) {
+      final rawRange = normalizedSelection();
+      final foldedRange = rawRange == null
+          ? null
+          : toFoldedSelection(
+              EditorSelection(base: rawRange.$1, extent: rawRange.$2),
+            );
+      intent = intent.withRange(
+        foldedRange?.base.blockId,
+        foldedRange?.base.offset,
+        foldedRange?.extent.blockId,
+        foldedRange?.extent.offset,
+      );
+    }
+    Object? preparedState;
+    if (binding != null) {
+      final normalized = exportBlocks(fragment: preparedBlocks);
+      preparedState = binding is EditorDocumentIntentBinding && intent != null
+          ? (binding as EditorDocumentIntentBinding).prepareWithIntent(
+              _documentBindingState,
+              normalized,
+              intent,
+            )
+          : binding.prepare(_documentBindingState, normalized);
+    }
     // 单次提交仍独立校验；复合命令由 runAtomicEdit 提供回滚边界。
     // 无绑定路径仍由调用方在原位置执行；绑定拒绝不能打断连续输入。
-    if (documentBinding != null &&
-        sealBeforeCommit &&
-        !_runningTransactionGuards) {
+    if (binding != null && sealBeforeCommit && !_runningTransactionGuards) {
       sealHistory();
     }
     if (clearPendingOnCommit) _clearPending();

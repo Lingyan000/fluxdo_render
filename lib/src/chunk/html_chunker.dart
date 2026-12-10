@@ -47,6 +47,10 @@ class HtmlChunker {
   /// 最大段落合并数
   static const _maxMergeParagraphs = 8;
 
+  /// 匹配块尾/块首孤立 `<br>` 的静态预编译正则（消除循环内重复编译）。
+  static final RegExp _trailingBrRegex = RegExp(r'<br\s*/?>$');
+  static final RegExp _leadingBrRegex = RegExp(r'^<br\s*/?>');
+
   /// 分割 HTML 为块列表
   static List<HtmlChunk> chunk(String html) {
     if (html.isEmpty) return [];
@@ -63,22 +67,14 @@ class HtmlChunker {
     required dom.DocumentFragment document,
   }) {
     final chunks = <HtmlChunk>[];
-    final pendingNodes = <dom.Node>[];
+    final pendingBuffer = StringBuffer();
+    int pendingCount = 0;
     int pendingLength = 0;
 
     void flushPending() {
-      if (pendingNodes.isEmpty) return;
+      if (pendingCount == 0) return;
 
-      final buffer = StringBuffer();
-      for (final node in pendingNodes) {
-        if (node is dom.Element) {
-          buffer.write(node.outerHtml);
-        } else if (node is dom.Text) {
-          buffer.write(node.text);
-        }
-      }
-
-      final content = buffer.toString().trim();
+      final content = pendingBuffer.toString().trim();
       if (content.isNotEmpty) {
         chunks.add(HtmlChunk(
           html: content,
@@ -87,7 +83,8 @@ class HtmlChunker {
         ));
       }
 
-      pendingNodes.clear();
+      pendingBuffer.clear();
+      pendingCount = 0;
       pendingLength = 0;
     }
 
@@ -102,21 +99,23 @@ class HtmlChunker {
             index: chunks.length,
           ));
         } else {
-          // 内联元素或短段落，累积
-          final nodeLength = node.outerHtml.length;
-          pendingNodes.add(node);
-          pendingLength += nodeLength;
+          // 内联元素或短段落，outerHtml 仅计算一次并复用于计长与 flush 输出
+          final serialized = node.outerHtml;
+          pendingBuffer.write(serialized);
+          pendingCount++;
+          pendingLength += serialized.length;
 
           // 达到合并阈值时强制分块
           if (pendingLength > _maxMergeLength ||
-              pendingNodes.length >= _maxMergeParagraphs) {
+              pendingCount >= _maxMergeParagraphs) {
             flushPending();
           }
         }
       } else if (node is dom.Text) {
         final text = node.text;
         if (text.trim().isNotEmpty) {
-          pendingNodes.add(node);
+          pendingBuffer.write(text);
+          pendingCount++;
           pendingLength += text.length;
         }
       }
@@ -131,7 +130,7 @@ class HtmlChunker {
     for (int i = 0; i < chunks.length - 1; i++) {
       final chunk = chunks[i];
       if (chunk.type != HtmlChunkType.paragraph) continue;
-      final trimmed = chunk.html.replaceFirst(RegExp(r'<br\s*/?>$'), '');
+      final trimmed = chunk.html.replaceFirst(_trailingBrRegex, '');
       if (trimmed.length != chunk.html.length) {
         chunks[i] = HtmlChunk(
           html: trimmed,
@@ -149,14 +148,16 @@ class HtmlChunker {
       if (chunk.type == HtmlChunkType.paragraph &&
           chunk.html.startsWith('<br')) {
         final replaced = chunk.html.replaceFirst(
-          RegExp(r'^<br\s*/?>'),
+          _leadingBrRegex,
           '<div class="lb-spacer"></div>',
         );
-        chunks[i] = HtmlChunk(
-          html: replaced,
-          type: chunk.type,
-          index: chunk.index,
-        );
+        if (replaced != chunk.html) {
+          chunks[i] = HtmlChunk(
+            html: replaced,
+            type: chunk.type,
+            index: chunk.index,
+          );
+        }
       }
     }
 
@@ -165,6 +166,22 @@ class HtmlChunker {
     // 行内元素,而非 <p> / 块边界),说明它们是同一段落被分块切开 —— 给两侧打
     // joinsNext/joinsPrevious,渲染时裁掉接缝侧外边距,与连续渲染一致。真正
     // 块边界(如 <p> 之间)不打标,保留正常段落间距。
+    // 对每个需要比对的候选 paragraph chunk 懒解析，最多只调用一次 parseFragment
+    // 同时得到首尾分类。
+    List<({bool starts, bool ends})?>? flowCache;
+    ({bool starts, bool ends}) inlineFlowOf(int index) {
+      final cache =
+          flowCache ??= List<({bool starts, bool ends})?>.filled(
+            chunks.length,
+            null,
+          );
+      final cached = cache[index];
+      if (cached != null) return cached;
+      final computed = _classifyInlineFlow(chunks[index].html);
+      cache[index] = computed;
+      return computed;
+    }
+
     for (int i = 0; i < chunks.length - 1; i++) {
       final a = chunks[i];
       final b = chunks[i + 1];
@@ -172,7 +189,7 @@ class HtmlChunker {
           b.type != HtmlChunkType.paragraph) {
         continue;
       }
-      if (_endsInlineFlow(a.html) && _startsInlineFlow(b.html)) {
+      if (inlineFlowOf(i).ends && inlineFlowOf(i + 1).starts) {
         chunks[i] = a.copyWith(joinsNext: true);
         chunks[i + 1] = b.copyWith(joinsPrevious: true);
       }
@@ -211,30 +228,35 @@ class HtmlChunker {
     return _inlineFlowTags.contains(tag);
   }
 
-  /// chunk 开头是否是松散 inline 流(跳过纯空白文本)。
-  static bool _startsInlineFlow(String html) {
+  /// 一次 parseFragment 同时判定 chunk 开头与结尾是否处于松散 inline 流边界
+  /// （跳过纯空白文本节点；非元素/非文本如注释一并跳过）。
+  static ({bool starts, bool ends}) _classifyInlineFlow(String html) {
     final nodes = html_parser.parseFragment(html).nodes;
+    var starts = false;
     for (final n in nodes) {
       if (n is dom.Text) {
         if (n.text.trim().isEmpty) continue;
-        return true;
+        starts = true;
+        break;
       }
-      if (n is dom.Element) return _isInlineFlowElement(n);
+      if (n is dom.Element) {
+        starts = _isInlineFlowElement(n);
+        break;
+      }
     }
-    return false;
-  }
-
-  /// chunk 结尾是否是松散 inline 流(跳过纯空白文本)。
-  static bool _endsInlineFlow(String html) {
-    final nodes = html_parser.parseFragment(html).nodes;
+    var ends = false;
     for (final n in nodes.reversed) {
       if (n is dom.Text) {
         if (n.text.trim().isEmpty) continue;
-        return true;
+        ends = true;
+        break;
       }
-      if (n is dom.Element) return _isInlineFlowElement(n);
+      if (n is dom.Element) {
+        ends = _isInlineFlowElement(n);
+        break;
+      }
     }
-    return false;
+    return (starts: starts, ends: ends);
   }
 
   static bool _isBlockElement(dom.Element element) {

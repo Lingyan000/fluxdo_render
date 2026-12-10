@@ -993,9 +993,10 @@ class EditableTextContent {
   ///
   /// 判据不重写第二份 —— 直接看编辑渲染出口([toInlines] →
   /// [_applyOnlyEmoji])的产物,与实际渲染**构造上同源**,不会漂移。
-  /// 实例不可变,late final 缓存首算结果。
-  late final bool hasOnlyEmojiLine = toInlines(forEditing: true)
-      .any((n) => n is EmojiRun && n.isOnlyEmoji);
+  /// 实例不可变,late final 缓存首算结果；无 EmojiRun 原子时直接短路返回 false。
+  late final bool hasOnlyEmojiLine =
+      atoms.values.any((a) => a is EmojiRun) &&
+      toInlines(forEditing: true).any((n) => n is EmojiRun && n.isOnlyEmoji);
 
   /// 超过这个数量就不再算大表情(对齐 Discourse)。
   static const int _maxOnlyEmoji = 3;

@@ -122,7 +122,7 @@ class _SelectionContentLayerState extends State<SelectionContentLayer>
       _setHandleDragging(false);
       _toolbar?.hide();
       _toolbar = null;
-      _handles?.hide();
+      _handles?.dispose();
       _handles = null;
       _registerLayer(widget.controller);
       widget.controller.addListener(_onControllerChanged);
@@ -352,6 +352,14 @@ class _SelectionContentLayerState extends State<SelectionContentLayer>
         _setHandleDragging(false);
         _finishHandleDrag();
       },
+      onDragCancel: () {
+        _handleAutoScroller?.stop();
+        if (mounted) {
+          _setHandleDragging(false);
+        } else {
+          _isHandleDragging = false;
+        }
+      },
     );
   }
 
@@ -504,8 +512,11 @@ class _SelectionContentLayerState extends State<SelectionContentLayer>
     _handleAutoScroller?.stop();
     _focusNode.removeListener(_onFocusChanged);
     _focusNode.dispose();
+    _isHandleDragging = false;
     _toolbar?.hide();
-    _handles?.hide();
+    _toolbar = null;
+    _handles?.dispose();
+    _handles = null;
     if (shouldHandoff &&
         (_layersByController[controller]?.isNotEmpty ?? false)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {

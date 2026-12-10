@@ -9,7 +9,8 @@ library;
 
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show ValueListenable, setEquals;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, setEquals, visibleForTesting;
 import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:flutter/widgets.dart';
 
@@ -88,12 +89,27 @@ class ViewportTopLevelEntry {
   }
 }
 
+/// 供单测观测 [buildViewportTopLevelEntries] 实际执行构建的次数。
+@visibleForTesting
+int debugViewportTopLevelEntriesBuildCount = 0;
+
+/// 计算用于高度估算与顶层项缓存键的有效内容宽度：
+/// 有限宽度时取 `max(160.0, viewportWidth - 24.0)`，否则回落 `360.0`。
+double effectiveViewportContentWidth(double? viewportWidth) =>
+    (viewportWidth != null && viewportWidth.isFinite)
+    ? math.max(160.0, viewportWidth - 24.0)
+    : 360.0;
+
 /// 将 `blocks` 按顶层容器分组拆分为顶层渲染项列表，并计算初始轻量估算高度。
 List<ViewportTopLevelEntry> buildViewportTopLevelEntries(
   List<EditorBlock> blocks, {
   required TextStyle baseStyle,
   double? viewportWidth,
 }) {
+  assert(() {
+    debugViewportTopLevelEntriesBuildCount++;
+    return true;
+  }());
   final out = <ViewportTopLevelEntry>[];
   var i = 0;
   while (i < blocks.length) {
@@ -158,9 +174,7 @@ double estimateTopLevelEntryHeight(
   required TextStyle baseStyle,
   double? viewportWidth,
 }) {
-  final effectiveWidth = (viewportWidth != null && viewportWidth.isFinite)
-      ? math.max(160.0, viewportWidth - 24.0)
-      : 360.0;
+  final effectiveWidth = effectiveViewportContentWidth(viewportWidth);
   var total = 0.0;
   for (var i = start; i < end; i++) {
     total += _estimateSingleBlockHeight(
@@ -249,6 +263,12 @@ class _LazyMountNotifier extends ChangeNotifier
     _value = next;
     if (notify) notifyListeners();
   }
+
+  /// 当顶层项保持离屏占位态（`!_value`）但有效占位高度变更时，
+  /// 仅通知当前这一项的 `ValueListenableBuilder<bool>` 刷新占位 `SizedBox`。
+  void notifyPlaceholderHeightChanged() {
+    if (!_value) notifyListeners();
+  }
 }
 
 /// 长文视口惰性虚拟化状态控制器。
@@ -267,6 +287,7 @@ class EditorViewportVirtualizer {
   final double scrollThrottlePx;
 
   List<ViewportTopLevelEntry> _entries = const [];
+  final Map<String, int> _entryIndexByBlockId = {};
   final Map<String, double> _estimatedHeights = {};
   final Map<String, double> _measuredHeights = {};
   final Map<String, _LazyMountNotifier> _notifiers = {};
@@ -332,18 +353,39 @@ class EditorViewportVirtualizer {
     required Set<String> pinnedContainerGroupIds,
     required double fallbackViewportHeight,
     required double currentScrollPixels,
+    Set<String> invalidatedBlockIds = const {},
     required bool notify,
   }) {
     if (_disposed) return;
+    final prevBlockIdsByKey = <String, Set<String>>{
+      for (final entry in _entries) entry.itemKey: entry.blockIds,
+    };
     _entries = entries;
     _pinnedBlockIds = pinnedBlockIds;
     _pinnedContainerGroupIds = pinnedContainerGroupIds;
 
     final liveKeys = <String>{};
+    final dirtyKeys = <String>{};
     _estimatedHeights.clear();
-    for (final entry in entries) {
+    _entryIndexByBlockId.clear();
+    for (var i = 0; i < entries.length; i++) {
+      final entry = entries[i];
       liveKeys.add(entry.itemKey);
       _estimatedHeights[entry.itemKey] = entry.estimatedHeight;
+      var invalidated = false;
+      for (final blockId in entry.blockIds) {
+        _entryIndexByBlockId[blockId] = i;
+        if (!invalidated &&
+            invalidatedBlockIds.isNotEmpty &&
+            invalidatedBlockIds.contains(blockId)) {
+          invalidated = true;
+        }
+      }
+      final prevBlockIds = prevBlockIdsByKey[entry.itemKey];
+      if (invalidated ||
+          (prevBlockIds != null && !setEquals(prevBlockIds, entry.blockIds))) {
+        dirtyKeys.add(entry.itemKey);
+      }
     }
 
     // 清理已移除顶层项的缓存与通知器，防止长会话编辑产生内存泄漏。
@@ -366,7 +408,113 @@ class EditorViewportVirtualizer {
       _hasViewportMetrics = true;
     }
 
-    _recomputeMountStates(notify: notify);
+    _recomputeMountStates(notify: notify, dirtyKeys: dirtyKeys);
+  }
+
+  /// 切片同步路径增量刷新内容已变的顶层项：
+  /// - 更新受影响顶层项的估算高度，并可原子合入最新的强制常驻集合；
+  /// - 仅对本次同步后处于离屏占位态（含同事务中由强制挂载切换为离屏占位态）的变更项
+  ///   删除过期 `_measuredHeights` 并按新估高刷新占位；
+  /// - 对持续保持挂载在屏的项保留原有 `_measuredHeights`（如固定高度 transient 组件未重排时
+  ///   不丢失实测高度；若真实子树布局高度变化，`_MeasuredHeightBox` 会实时覆盖）。
+  ///
+  /// 返回是否有任意离屏项有效占位高度变更或挂载窗口切换。
+  bool refreshModifiedBlocks({
+    required List<EditorBlock> blocks,
+    required Set<String> modifiedBlockIds,
+    required TextStyle baseStyle,
+    double? viewportWidth,
+    Set<String>? pinnedBlockIds,
+    Set<String>? pinnedContainerGroupIds,
+    required bool notify,
+  }) {
+    if (_disposed || _entries.isEmpty || modifiedBlockIds.isEmpty) {
+      return false;
+    }
+    var pinnedChanged = false;
+    if (pinnedBlockIds != null && !setEquals(_pinnedBlockIds, pinnedBlockIds)) {
+      _pinnedBlockIds = pinnedBlockIds;
+      pinnedChanged = true;
+    }
+    if (pinnedContainerGroupIds != null &&
+        !setEquals(_pinnedContainerGroupIds, pinnedContainerGroupIds)) {
+      _pinnedContainerGroupIds = pinnedContainerGroupIds;
+      pinnedChanged = true;
+    }
+
+    final affectedIndices = <int>{};
+    for (final blockId in modifiedBlockIds) {
+      final idx = _entryIndexByBlockId[blockId];
+      if (idx != null) affectedIndices.add(idx);
+    }
+    if (affectedIndices.isEmpty) {
+      return pinnedChanged ? _recomputeMountStates(notify: notify) : false;
+    }
+
+    var anyUnmountedHeightChanged = false;
+    var hasUnmountedAffected = false;
+    List<ViewportTopLevelEntry>? updatedEntries;
+    final dirtyKeys = <String>{};
+    final placeholderNotifiers = <_LazyMountNotifier>[];
+
+    for (final idx in affectedIndices) {
+      final entry = _entries[idx];
+      if (entry.endBlockIndex > blocks.length) continue;
+
+      final notifier = _notifiers[entry.itemKey];
+      final isMounted = notifier?.value == true;
+      final prevHeight = heightFor(
+        entry.itemKey,
+        fallback: entry.estimatedHeight,
+      );
+      final nextEstimated = estimateTopLevelEntryHeight(
+        blocks,
+        entry.startBlockIndex,
+        entry.endBlockIndex,
+        baseStyle: baseStyle,
+        viewportWidth: viewportWidth,
+      );
+      dirtyKeys.add(entry.itemKey);
+      _estimatedHeights[entry.itemKey] = nextEstimated;
+      if ((entry.estimatedHeight - nextEstimated).abs() >= 0.5) {
+        updatedEntries ??= List<ViewportTopLevelEntry>.of(_entries);
+        updatedEntries[idx] = ViewportTopLevelEntry(
+          itemKey: entry.itemKey,
+          startBlockIndex: entry.startBlockIndex,
+          endBlockIndex: entry.endBlockIndex,
+          blockIds: entry.blockIds,
+          estimatedHeight: nextEstimated,
+          topContainerGroupId: entry.topContainerGroupId,
+        );
+      }
+      if (!isMounted) {
+        hasUnmountedAffected = true;
+        if ((nextEstimated - prevHeight).abs() >= 0.5) {
+          anyUnmountedHeightChanged = true;
+          if (notify && notifier != null) {
+            placeholderNotifiers.add(notifier);
+          }
+        }
+      }
+    }
+
+    if (updatedEntries != null) {
+      _entries = updatedEntries;
+    }
+    if (!hasUnmountedAffected && !pinnedChanged) {
+      return false;
+    }
+
+    final mountChanged = _recomputeMountStates(
+      notify: notify,
+      dirtyKeys: dirtyKeys,
+    );
+    if (notify) {
+      for (final notifier in placeholderNotifiers) {
+        notifier.notifyPlaceholderHeightChanged();
+      }
+    }
+    return anyUnmountedHeightChanged || mountChanged;
   }
 
   /// 动态更新强制常驻集合（如光标跨离屏块跳转、孤岛进入编辑态或对象选中变化）。
@@ -443,11 +591,11 @@ class EditorViewportVirtualizer {
   bool recordMeasuredHeight(String itemKey, double height) {
     if (_disposed || !height.isFinite || height <= 0) return false;
     final previous = _measuredHeights[itemKey] ?? _estimatedHeights[itemKey];
-    if (previous != null && (height - previous).abs() < 0.5) {
+    _measuredHeights[itemKey] = height;
+    if (previous == null || (height - previous).abs() < 0.5) {
       return false;
     }
-    _measuredHeights[itemKey] = height;
-    _pendingMeasuredDelta += (height - (previous ?? height)).abs();
+    _pendingMeasuredDelta += (height - previous).abs();
     if (_pendingMeasuredDelta >= 16.0) {
       _pendingMeasuredDelta = 0.0;
       return true;
@@ -455,28 +603,44 @@ class EditorViewportVirtualizer {
     return false;
   }
 
-  bool _recomputeMountStates({required bool notify}) {
+  bool _recomputeMountStates({
+    required bool notify,
+    Set<String> dirtyKeys = const {},
+  }) {
     var changed = false;
     var cursorY = 0.0;
     for (final entry in _entries) {
-      final itemHeight = heightFor(
-        entry.itemKey,
-        fallback: entry.estimatedHeight,
-      );
+      final key = entry.itemKey;
+      final existing = _notifiers[key];
+      final wasMounted = existing?.value == true;
+      final isDirty = dirtyKeys.isNotEmpty && dirtyKeys.contains(key);
+      if (isDirty && !wasMounted) {
+        _measuredHeights.remove(key);
+      }
+      final itemHeight = heightFor(key, fallback: entry.estimatedHeight);
       final top = cursorY;
       final bottom = cursorY + itemHeight;
-      cursorY = bottom;
 
       final inWindow = bottom >= _windowTop && top <= _windowBottom;
       final pinned = entry.isPinnedBy(
         _pinnedBlockIds,
         _pinnedContainerGroupIds,
       );
-      final shouldMount = inWindow || pinned;
+      var shouldMount = inWindow || pinned;
 
-      final existing = _notifiers[entry.itemKey];
+      if (isDirty && wasMounted && !shouldMount) {
+        // 本次同步按旧实测判定离屏：先失效过期实测并按新估高推进游标，
+        // 再按新底边复核可见窗口，避免视口上方短块变长延入窗口时误闪一帧空占位。
+        _measuredHeights.remove(key);
+        final nextBottom = top + entry.estimatedHeight;
+        cursorY = nextBottom;
+        shouldMount = nextBottom >= _windowTop && top <= _windowBottom;
+      } else {
+        cursorY = bottom;
+      }
+
       if (existing == null) {
-        _notifiers[entry.itemKey] = _LazyMountNotifier(shouldMount);
+        _notifiers[key] = _LazyMountNotifier(shouldMount);
       } else if (existing.value != shouldMount) {
         existing.update(shouldMount, notify: notify);
         changed = true;
@@ -492,6 +656,7 @@ class EditorViewportVirtualizer {
     }
     _notifiers.clear();
     _entries = const [];
+    _entryIndexByBlockId.clear();
     _estimatedHeights.clear();
     _measuredHeights.clear();
     _pinnedBlockIds = const {};
@@ -530,10 +695,13 @@ class EditorViewportLazyItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<bool>(
-      valueListenable: mountListenable,
-      builder: (context, shouldMount, _) {
-        if (!shouldMount) {
+    // 使用 ListenableBuilder 而非 ValueListenableBuilder：父 build 周期静默调用
+    // syncEntries(notify: false) 变更 mountListenable.value 时，同帧 rebuild 也能
+    // 直接读取最新挂载态，避免 ValueListenableBuilder 内部旧值缓存滞后一帧。
+    return ListenableBuilder(
+      listenable: mountListenable,
+      builder: (context, _) {
+        if (!mountListenable.value) {
           return SizedBox(
             key: ValueKey('lazy_placeholder_$itemKey'),
             height: placeholderHeight(),
@@ -573,16 +741,12 @@ class _RenderMeasuredHeightBox extends RenderProxyBox {
   _RenderMeasuredHeightBox(this.onHeightMeasured);
 
   ValueChanged<double> onHeightMeasured;
-  double? _lastReportedHeight;
 
   @override
   void performLayout() {
     super.performLayout();
     final h = size.height;
-    if (h.isFinite &&
-        h > 0 &&
-        (_lastReportedHeight == null || (h - _lastReportedHeight!).abs() > 0.5)) {
-      _lastReportedHeight = h;
+    if (h.isFinite && h > 0) {
       onHeightMeasured(h);
     }
   }

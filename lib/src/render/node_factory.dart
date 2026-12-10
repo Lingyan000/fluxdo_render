@@ -1087,28 +1087,86 @@ class NodeFactory {
     );
   }
 
+  /// 校验 [node] 及其全部后代需要文档序的节点是否均已在解析期 [_docOrders] 表中
+  /// 预分配序号；仅在表完整时才可安全延迟构树而不打乱兄弟节点的兜底递增序。
+  bool _hasPreassignedDocOrders(BlockNode node) {
+    if (_docOrders.isEmpty || !_docOrders.containsKey(node)) return false;
+    return switch (node) {
+      ListNode(:final items) => items.every(
+        (item) =>
+            _docOrders.containsKey(item) &&
+            (item.children?.every(_hasPreassignedDocOrders) ?? true) &&
+            (item.blocks?.every(_hasPreassignedDocOrders) ?? true),
+      ),
+      BlockquoteNode(:final children) ||
+      QuoteCardNode(:final children) ||
+      SpoilerBlockNode(:final children) ||
+      CalloutNode(:final children) ||
+      DetailsNode(:final children) ||
+      PolicyNode(:final children) => children.every(_hasPreassignedDocOrders),
+      TableNode(:final rows) => rows.every(
+        (row) => row.every(
+          (cell) => cell.children.every(_hasPreassignedDocOrders),
+        ),
+      ),
+      DefinitionListNode(:final items) => items.every(
+        (item) =>
+            _docOrders.containsKey(item) &&
+            item.definitions.every(
+              (dd) => dd.every(_hasPreassignedDocOrders),
+            ),
+      ),
+      FootnotesSectionNode(:final entries) =>
+        entries.isEmpty ||
+            (footnoteTapHandler != null && !screenshotMode) ||
+            entries.every(_docOrders.containsKey),
+      _ => true,
+    };
+  }
+
   /// 折叠块渲染 — `<details>`。
   ///
   /// 视觉对齐 legacy `details_builder.dart`:
   ///   外:margin 上下 8 + outline 边框 + 圆角 8
   ///   头:可点击灰底 + 旋转箭头(0 → 0.25 turns)+ summary 文本
-  ///   体:折叠时不构建(懒);展开 heightFactor 0→1 动画 200ms easeInOut
+  ///   体:具备解析期预分配 docOrder 表时折叠态惰性不构树；展开 heightFactor
+  ///      0→1 动画 200ms easeInOut，反向到 dismissed 后卸载正文。
+  ///      无预分配顺序表的自定义工厂保留原立即构树时序，避免打乱兄弟 docOrder。
   ///
   /// 简化:不做 legacy 的 HtmlChunker 渐进式分块(子包 parser 比 fwfh
   /// 快 10x,首屏不卡顿,无必要)。
   Widget buildDetails(BuildContext context, DetailsNode node) {
-    // 子节点递归走 compact factory(消除嵌套 paragraph 多余 margin)
+    if (_hasPreassignedDocOrders(node)) {
+      return _DetailsWidget(
+        aiGenerated: node.aiGenerated,
+        summary: node.summary,
+        initiallyOpen: node.initiallyOpen,
+        bodyBuilder: (bodyContext) {
+          // 子节点递归走 compact factory(消除嵌套 paragraph 多余 margin)
+          final childFactory = _compactCopy();
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final c in node.children) childFactory.build(bodyContext, c),
+            ],
+          );
+        },
+      );
+    }
+
+    // 无预分配 docOrder 表：同步构建正文，保证 _fallbackDocOrders 按原文档序分配。
     final childFactory = _compactCopy();
+    final eagerBody = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final c in node.children) childFactory.build(context, c),
+      ],
+    );
     return _DetailsWidget(
       aiGenerated: node.aiGenerated,
       summary: node.summary,
       initiallyOpen: node.initiallyOpen,
-      body: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (final c in node.children) childFactory.build(context, c),
-        ],
-      ),
+      bodyBuilder: (_) => eagerBody,
     );
   }
 
@@ -1174,20 +1232,24 @@ class NodeFactory {
     final isLast =
         pos == BlockquoteChunkPos.whole || pos == BlockquoteChunkPos.last;
 
-    Widget bodyWidget = Padding(
-      padding: EdgeInsets.fromLTRB(12, isFirst ? 8 : 0, 12, isLast ? 12 : 0),
-      child: DefaultTextStyle.merge(
-        style: TextStyle(color: scheme.onSurfaceVariant, height: 1.5),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            for (final c in node.children) _compactCopy().build(context, c),
-          ],
+    Widget? bodyWidget;
+    if (hasBody) {
+      final childFactory = _compactCopy();
+      bodyWidget = Padding(
+        padding: EdgeInsets.fromLTRB(12, isFirst ? 8 : 0, 12, isLast ? 12 : 0),
+        child: DefaultTextStyle.merge(
+          style: TextStyle(color: scheme.onSurfaceVariant, height: 1.5),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final c in node.children) childFactory.build(context, c),
+            ],
+          ),
         ),
-      ),
-    );
+      );
+    }
 
-    if (foldable != null && hasBody) {
+    if (foldable != null && bodyWidget != null) {
       return _FoldableCalloutWidget(
         config: config,
         titleWidget: titleWidget,
@@ -1213,7 +1275,7 @@ class NodeFactory {
                 foldable: false,
               ),
             ),
-          if (hasBody) bodyWidget,
+          ?bodyWidget,
         ],
       ))));
   }
@@ -2224,13 +2286,13 @@ class _DetailsWidget extends StatefulWidget {
   const _DetailsWidget({
     required this.aiGenerated,
     required this.summary,
-    required this.body,
+    required this.bodyBuilder,
     required this.initiallyOpen,
   });
 
   final bool aiGenerated;
   final String summary;
-  final Widget body;
+  final WidgetBuilder bodyBuilder;
   final bool initiallyOpen;
 
   @override
@@ -2372,7 +2434,7 @@ class _DetailsWidgetState extends State<_DetailsWidget>
                       ),
                     ),
                     padding: const EdgeInsets.all(12),
-                    child: widget.body,
+                    child: widget.bodyBuilder(context),
                   ),
                 ),
               ),

@@ -15,7 +15,8 @@ library;
 import 'dart:math' as math;
 import 'dart:ui' as ui show BoxHeightStyle, LineMetrics;
 
-import 'package:flutter/foundation.dart' show kDebugMode, listEquals;
+import 'package:flutter/foundation.dart'
+    show kDebugMode, listEquals, visibleForTesting;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 
@@ -30,8 +31,12 @@ import '../../selection/projection.dart';
 import '../model/editable_text_content.dart'
     show EditableTextContent, MarkKind, MarkSpan;
 import '../model/editor_state.dart';
-import '../model/inline_spin.dart' show scanInlineSyntax;
+import '../model/inline_spin.dart' show InlineSyntaxHit, scanInlineSyntax;
 import '../../config/render_shapes.dart';
+
+/// 供单测观测 [EditableParagraph] 实际执行 `InlineFlattener.flatten` 的次数。
+@visibleForTesting
+int debugEditableParagraphFlattenCount = 0;
 
 class EditableParagraph extends StatefulWidget {
   const EditableParagraph({
@@ -110,6 +115,10 @@ class _EditableParagraphState extends State<EditableParagraph> {
     // didChangeDependencies 失效)。
     final cached = _result;
     if (cached != null) return cached;
+    assert(() {
+      debugEditableParagraphFlattenCount++;
+      return true;
+    }());
     final sw = kDebugMode ? (Stopwatch()..start()) : null;
     final r = _result = _flattener.flatten(
       // forEditing:spoiler=淡底纹(内容可见)、link=主题色下划线纯文本
@@ -163,23 +172,20 @@ class _EditableParagraphState extends State<EditableParagraph> {
   @override
   void didUpdateWidget(covariant EditableParagraph oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // 源视图隐藏定界符模式下，显隐由 revealMarkdownAt 命中源语法区间决定；
-    // 非源视图仍按 mark 集合对比避免冗余重建。
-    final revealChanged =
-        (widget.hideUnrevealedDelimiters || oldWidget.hideUnrevealedDelimiters)
-            ? oldWidget.revealMarkdownAt != widget.revealMarkdownAt
-            : !listEquals(
-                _revealedMarks(oldWidget.block, oldWidget.revealMarkdownAt),
-                _revealedMarks(widget.block, widget.revealMarkdownAt),
-              );
     // kind/headingLevel 变了 → 有效样式变 → flatten 缓存失效
-    if (oldWidget.block.content != widget.block.content ||
+    final contentOrStyleChanged =
+        oldWidget.block.content != widget.block.content ||
         oldWidget.block.kind != widget.block.kind ||
         oldWidget.block.headingLevel != widget.block.headingLevel ||
         oldWidget.baseStyle != widget.baseStyle ||
         oldWidget.syntaxHighlight != widget.syntaxHighlight ||
-        oldWidget.hideUnrevealedDelimiters != widget.hideUnrevealedDelimiters ||
-        revealChanged) {
+        oldWidget.hideUnrevealedDelimiters != widget.hideUnrevealedDelimiters;
+    // 源视图隐藏定界符模式下，显隐签名由命中光标的全部 InlineSyntaxHit（clamp 后闭区间）
+    // 与 revealableMarksAt（排除 bare link）共同构成；两者均等价时复用 flatten 结果。
+    final revealChanged = !contentOrStyleChanged &&
+        oldWidget.revealMarkdownAt != widget.revealMarkdownAt &&
+        _didRevealSignatureChange(oldWidget, widget);
+    if (contentOrStyleChanged || revealChanged) {
       _disposeResult();
     }
     if (oldWidget.irActiveBlock != widget.irActiveBlock ||
@@ -253,6 +259,41 @@ class _EditableParagraphState extends State<EditableParagraph> {
       offset == null
           ? const []
           : block.content.revealableMarksAt(offset);
+
+  static List<InlineSyntaxHit> _revealedSyntaxHits(
+    EditableTextContent content,
+    int? offset,
+  ) {
+    if (offset == null) return const [];
+    final hits = scanInlineSyntax(content);
+    if (hits.isEmpty) return const [];
+    final caret = offset.clamp(0, content.length);
+    return [
+      for (final h in hits)
+        if (h.start <= caret &&
+            caret <= h.start + h.openLen + h.contentLen + h.closeLen)
+          h,
+    ];
+  }
+
+  static bool _didRevealSignatureChange(
+    EditableParagraph oldWidget,
+    EditableParagraph newWidget,
+  ) {
+    if (!listEquals(
+      _revealedMarks(oldWidget.block, oldWidget.revealMarkdownAt),
+      _revealedMarks(newWidget.block, newWidget.revealMarkdownAt),
+    )) {
+      return true;
+    }
+    if (newWidget.hideUnrevealedDelimiters) {
+      return !listEquals(
+        _revealedSyntaxHits(oldWidget.block.content, oldWidget.revealMarkdownAt),
+        _revealedSyntaxHits(newWidget.block.content, newWidget.revealMarkdownAt),
+      );
+    }
+    return false;
+  }
 
   void _disposeResult() {
     final r = _result;

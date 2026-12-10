@@ -248,6 +248,7 @@ extension _FluxdoEditorOverlays on _FluxdoEditorState {
         },
         onDragMove: _onRangeHandleDragMoved,
         onDragEnd: _onHandleDragFinished,
+        onDragCancel: _onHandleDragCanceled,
       )).show();
       if (!_handleDragging &&
           !_longPressing &&
@@ -311,6 +312,7 @@ extension _FluxdoEditorOverlays on _FluxdoEditorState {
           },
           onDragMove: _onCollapsedHandleDragMoved,
           onDragEnd: _onHandleDragFinished,
+          onDragCancel: _onHandleDragCanceled,
         )).show(caretGlobal);
       } else {
         _collapsedHandle?.hide();
@@ -399,12 +401,23 @@ extension _FluxdoEditorOverlays on _FluxdoEditorState {
     );
   }
 
+  /// 双手柄或折叠手柄拖动被 hide/dispose 中断时的统一收尾：
+  /// 清理拖动状态与自动滚，并交由宿主统一收口延迟 IR 折叠。
+  void _onHandleDragCanceled() {
+    _handleDragging = false;
+    _handleDragPoint = null;
+    _stopAutoScroll();
+    _magnifier?.hide();
+    _scheduleDeferredIrReconcileOnCancel();
+  }
+
   /// 双手柄或折叠手柄拖动结束的统一收尾。
   void _onHandleDragFinished() {
     _handleDragging = false;
     _handleDragPoint = null;
     _stopAutoScroll();
     _magnifier?.hide();
+    if (!mounted || _deactivated) return;
     final before = widget.state.docRevision;
     widget.state.commitDeferredIrReconcile();
     _syncImeIfFocused(show: false, force: widget.state.docRevision != before);
@@ -816,16 +829,19 @@ extension _FluxdoEditorOverlays on _FluxdoEditorState {
 
   /// 在顶层 Overlay 绘制跟手移动的浮动幽灵光标。
   void _showFloatingGhost() {
-    if (_floatingGhost != null) {
-      _floatingGhost!.markNeedsBuild();
+    if (!mounted) return;
+    final existing = _floatingGhost;
+    if (existing != null) {
+      existing.markNeedsBuild();
       return;
     }
     final overlay = Overlay.maybeOf(context);
     if (overlay == null) return;
-    _floatingGhost = OverlayEntry(
+    final entry = OverlayEntry(
       builder: (ctx) {
+        if (!mounted || _floatingGhost == null) return const SizedBox.shrink();
         final overlayBox =
-            Overlay.of(context).context.findRenderObject() as RenderBox?;
+            Overlay.maybeOf(ctx)?.context.findRenderObject() as RenderBox?;
         final local = overlayBox == null
             ? _floatingPos
             : overlayBox.globalToLocal(_floatingPos);
@@ -855,12 +871,17 @@ extension _FluxdoEditorOverlays on _FluxdoEditorState {
         );
       },
     );
-    overlay.insert(_floatingGhost!);
+    _floatingGhost = entry;
+    overlay.insert(entry);
   }
 
   void _removeFloatingGhost() {
-    _floatingGhost?.remove();
+    final entry = _floatingGhost;
     _floatingGhost = null;
+    if (entry != null) {
+      entry.remove();
+      entry.dispose();
+    }
   }
 
   // -----------------------------------------------------------------

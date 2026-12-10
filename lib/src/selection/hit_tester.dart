@@ -93,38 +93,36 @@ class SelectionHitTester {
 
     final blocks = registry.liveHandles;
 
-    // 1. 几何包含;多个重叠时取最小 rect(最内层)。
+    // 1. 几何包含(多个重叠时取最小 rect = 最内层)；
+    // 2. 若无任何块包含该点，同时在单趟内记录最近垂直距离兜底块。
     SelectableBlockHandle? hit;
     double hitArea = double.infinity;
-    for (final h in blocks) {
-      final r = h.globalRect();
-      if (r == null || !r.contains(global)) continue;
-      final area = r.width * r.height;
-      if (area < hitArea) {
-        hitArea = area;
-        hit = h;
-      }
-    }
-    if (hit != null) return _localPosition(hit, global);
-
-    // 2. 最近距离兜底(按到块 rect 的垂直距离)
     SelectableBlockHandle? nearest;
     Rect? nearestRect;
     double best = double.infinity;
     for (final h in blocks) {
       final r = h.globalRect();
       if (r == null) continue;
-      final dy = global.dy < r.top
-          ? r.top - global.dy
-          : global.dy > r.bottom
-          ? global.dy - r.bottom
-          : 0.0;
-      if (dy < best) {
-        best = dy;
-        nearest = h;
-        nearestRect = r;
+      if (r.contains(global)) {
+        final area = r.width * r.height;
+        if (area < hitArea) {
+          hitArea = area;
+          hit = h;
+        }
+      } else if (hit == null) {
+        final dy = global.dy < r.top
+            ? r.top - global.dy
+            : global.dy > r.bottom
+            ? global.dy - r.bottom
+            : 0.0;
+        if (dy < best) {
+          best = dy;
+          nearest = h;
+          nearestRect = r;
+        }
       }
     }
+    if (hit != null) return _localPosition(hit, global);
     if (nearest == null || nearestRect == null) return null;
     // 把点夹进最近块的 rect 再委派(用边缘 y,x 保留以定位行内列)。
     final clamped = Offset(
@@ -144,16 +142,26 @@ class SelectionHitTester {
     if (!local.dx.isFinite || !local.dy.isFinite) return null;
     final result = BoxHitTestResult();
     if (!root.hitTest(result, position: local)) return null;
-    final live = registry.liveHandles;
+
+    // 单次 hit-test 内按 RenderBox 身份局部建表：每个 live handle 只取一次
+    // geometry，按路径 deepest-first O(1) 查表，保留同 RenderBox 原有顺序，
+    // 且不跨帧持有 RenderBox 引用。
+    final byBox = Map<RenderBox, List<(SelectableBlockHandle, BlockTextGeometry)>>
+        .identity();
+    for (final h in registry.liveHandles) {
+      final g = h.geometry;
+      if (g == null) continue;
+      (byBox[g.renderBox] ??= []).add((h, g));
+    }
+    if (byBox.isEmpty) return null;
+
     for (final entry in result.path) {
       final target = entry.target;
       if (target is! RenderBox) continue;
-      for (final h in live) {
-        final g = h.geometry;
-        if (g != null && identical(g.renderBox, target)) {
-          return _localPosition(h, global);
-        }
-      }
+      final candidates = byBox[target];
+      if (candidates == null) continue;
+      final (h, g) = candidates.first;
+      return _localPositionForGeometry(h, g, global);
     }
     return null;
   }
@@ -161,6 +169,14 @@ class SelectionHitTester {
   DocumentPosition? _localPosition(SelectableBlockHandle h, Offset global) {
     final g = h.geometry;
     if (g == null) return null;
+    return _localPositionForGeometry(h, g, global);
+  }
+
+  DocumentPosition _localPositionForGeometry(
+    SelectableBlockHandle h,
+    BlockTextGeometry g,
+    Offset global,
+  ) {
     final local = g.renderBox.globalToLocal(global);
     final tp = g.getPositionForOffset(local);
     return DocumentPosition(
