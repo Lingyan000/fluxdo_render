@@ -89,6 +89,8 @@ class _InlineSpanTextState extends State<InlineSpanText> {
 
   // ---- acquire key 快照(判断是否需要换引用) ----
   List<InlineNode>? _keyInlines;
+  List<InlineNode> _effectiveInlines = const [];
+  int _trailingBreaks = 0;
   TextStyle? _keyBaseStyle;
   ThemeData? _keyThemeRaw;
   FlattenThemeKey? _keyTheme;
@@ -169,14 +171,20 @@ class _InlineSpanTextState extends State<InlineSpanText> {
     final theme = Theme.of(context);
     if (!_cacheValid(theme)) {
       _releaseResult();
+      if (!identical(_keyInlines, widget.inlines)) {
+        final stripped = _stripTrailingLineBreaks(widget.inlines);
+        _effectiveInlines = stripped.inlines;
+        _trailingBreaks = stripped.trailingBreaks;
+      }
+      final effectiveInlines = _effectiveInlines;
       _result = FlattenCache.acquire(
-        inlines: widget.inlines,
+        inlines: effectiveInlines,
         baseStyle: widget.baseStyle,
         theme: theme,
         totalImagesInPost: widget.totalImagesInPost,
         flattener: widget.flattener,
         create: () => widget.flattener.flatten(
-          widget.inlines,
+          effectiveInlines,
           widget.baseStyle,
           linkHandler: _handleLink,
           emojiImageBuilder: _InlineBuilders.buildEmoji,
@@ -256,9 +264,209 @@ class _InlineSpanTextState extends State<InlineSpanText> {
               overflow: widget.overflow,
             ),
     );
-    return result.hasPlaceholders
+    Widget content = result.hasPlaceholders
         ? _InlineBuilders(configuration: widget, child: text)
         : text;
+    if (_trailingBreaks > 0 && widget.maxLines == null) {
+      final resolvedStyle =
+          DefaultTextStyle.of(context).style.merge(widget.baseStyle);
+      final fontSize = resolvedStyle.fontSize ?? 14.0;
+      final scaledFontSize = MediaQuery.textScalerOf(context).scale(fontSize);
+      final lineHeight = scaledFontSize * (resolvedStyle.height ?? 1.2);
+      content = Padding(
+        padding: EdgeInsets.only(bottom: lineHeight * _trailingBreaks),
+        child: content,
+      );
+    }
+    return content;
+  }
+}
+
+/// 剥离阅读态段尾连续的 [LineBreakRun]（含嵌套在样式/链接容器末尾的情况）。
+///
+/// SkParagraph 对段尾孤立 `\n` 会把上一行（图片 WidgetSpan / 大字等）的
+/// LineMetrics 整份复制给空尾行，在图后拉出与图片等高的空白。阅读态将段尾
+/// 换行转为底部 [Padding] 留白，既还原浏览器空行高度，又不向文本流注入合成字符。
+({List<InlineNode> inlines, int trailingBreaks}) _stripTrailingLineBreaks(
+  List<InlineNode> inlines,
+) {
+  if (inlines.isEmpty) return (inlines: inlines, trailingBreaks: 0);
+  // 99%+ 的段落末尾不是换行也不在样式容器内：O(1) 快路径零分配，保持 identical。
+  var tailIndex = inlines.length - 1;
+  while (tailIndex >= 0 && _isEmptyTextNode(inlines[tailIndex])) {
+    tailIndex--;
+  }
+  if (tailIndex < 0 || !_mayEndWithLineBreak(inlines[tailIndex])) {
+    return (inlines: inlines, trailingBreaks: 0);
+  }
+  final stripped = _stripTrailingBreaksFromList(inlines);
+  if (stripped.trailingBreaks == 0) {
+    return (inlines: inlines, trailingBreaks: 0);
+  }
+  return stripped;
+}
+
+bool _isEmptyTextNode(InlineNode node) =>
+    node is TextRun &&
+    node is! HiddenSyntaxRun &&
+    node is! EditingDelimiterRun &&
+    node.text.isEmpty;
+
+bool _mayEndWithLineBreak(InlineNode node) => switch (node) {
+  LineBreakRun() => true,
+  EmRun() || StrongRun() || ColoredRun() || SizedRun() => true,
+  StyledRun(:final kind) =>
+    kind != InlineStyleKind.superscript && kind != InlineStyleKind.subscript,
+  LinkRun(:final hashtagRef) => hashtagRef == null,
+  _ => false,
+};
+
+({List<InlineNode> inlines, int trailingBreaks}) _stripTrailingBreaksFromList(
+  List<InlineNode> nodes,
+) {
+  var end = nodes.length;
+  var breaks = 0;
+  InlineNode? replacedTail;
+
+  while (end > 0) {
+    final last = nodes[end - 1];
+    if (last is LineBreakRun) {
+      breaks++;
+      end--;
+      continue;
+    }
+    if (_isEmptyTextNode(last)) {
+      end--;
+      continue;
+    }
+    final container = _stripTrailingFromContainer(last);
+    if (container == null || container.trailingBreaks == 0) {
+      break;
+    }
+    breaks += container.trailingBreaks;
+    end--;
+    if (container.node != null) {
+      replacedTail = container.node;
+      break;
+    }
+  }
+
+  if (breaks == 0) {
+    return (inlines: nodes, trailingBreaks: 0);
+  }
+  final out = <InlineNode>[
+    for (var i = 0; i < end; i++) nodes[i],
+    ?replacedTail,
+  ];
+  return (inlines: List<InlineNode>.unmodifiable(out), trailingBreaks: breaks);
+}
+
+({InlineNode? node, int trailingBreaks})? _stripTrailingFromContainer(
+  InlineNode node,
+) {
+  switch (node) {
+    case EmRun(:final children, :final editorSyntax):
+      final sub = _stripTrailingBreaksFromList(children);
+      if (sub.trailingBreaks == 0) return null;
+      return (
+        node: sub.inlines.isEmpty
+            ? null
+            : EmRun(children: sub.inlines, editorSyntax: editorSyntax),
+        trailingBreaks: sub.trailingBreaks,
+      );
+    case StrongRun(:final children, :final editorSyntax):
+      final sub = _stripTrailingBreaksFromList(children);
+      if (sub.trailingBreaks == 0) return null;
+      return (
+        node: sub.inlines.isEmpty
+            ? null
+            : StrongRun(children: sub.inlines, editorSyntax: editorSyntax),
+        trailingBreaks: sub.trailingBreaks,
+      );
+    case StyledRun(:final kind, :final children, :final editorSyntax):
+      if (kind == InlineStyleKind.superscript ||
+          kind == InlineStyleKind.subscript) {
+        return null;
+      }
+      final sub = _stripTrailingBreaksFromList(children);
+      if (sub.trailingBreaks == 0) return null;
+      return (
+        node: sub.inlines.isEmpty
+            ? null
+            : StyledRun(
+                kind: kind,
+                children: sub.inlines,
+                editorSyntax: editorSyntax,
+              ),
+        trailingBreaks: sub.trailingBreaks,
+      );
+    case ColoredRun(
+      :final color,
+      :final background,
+      :final colorRaw,
+      :final backgroundRaw,
+      :final children,
+    ):
+      final sub = _stripTrailingBreaksFromList(children);
+      if (sub.trailingBreaks == 0) return null;
+      return (
+        node: sub.inlines.isEmpty
+            ? null
+            : ColoredRun(
+                color: color,
+                background: background,
+                colorRaw: colorRaw,
+                backgroundRaw: backgroundRaw,
+                children: sub.inlines,
+              ),
+        trailingBreaks: sub.trailingBreaks,
+      );
+    case SizedRun(:final scale, :final pctRaw, :final children):
+      final sub = _stripTrailingBreaksFromList(children);
+      if (sub.trailingBreaks == 0) return null;
+      return (
+        node: sub.inlines.isEmpty
+            ? null
+            : SizedRun(scale: scale, pctRaw: pctRaw, children: sub.inlines),
+        trailingBreaks: sub.trailingBreaks,
+      );
+    case LinkRun(
+      :final href,
+      :final children,
+      :final isAttachment,
+      :final filename,
+      :final origHref,
+      :final hashtagRef,
+      :final hashtagIcon,
+      :final isOneboxLink,
+      :final editorLinkSource,
+      :final editorLinkTitle,
+      :final editorAngleLink,
+    ):
+      if (hashtagRef != null) return null;
+      final sub = _stripTrailingBreaksFromList(children);
+      if (sub.trailingBreaks == 0) return null;
+      if (sub.inlines.isEmpty && !isAttachment) {
+        return (node: null, trailingBreaks: sub.trailingBreaks);
+      }
+      return (
+        node: LinkRun(
+          href: href,
+          children: sub.inlines,
+          isAttachment: isAttachment,
+          filename: filename,
+          origHref: origHref,
+          hashtagRef: hashtagRef,
+          hashtagIcon: hashtagIcon,
+          isOneboxLink: isOneboxLink,
+          editorLinkSource: editorLinkSource,
+          editorLinkTitle: editorLinkTitle,
+          editorAngleLink: editorAngleLink,
+        ),
+        trailingBreaks: sub.trailingBreaks,
+      );
+    default:
+      return null;
   }
 }
 

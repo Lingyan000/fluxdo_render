@@ -147,7 +147,9 @@ class _SelectableTextBoxState extends State<SelectableTextBox> {
     if (!_active || !mounted) return null;
     final key = widget.clipBoundsKey;
     if (key == null) return null;
-    final ro = key.currentContext?.findRenderObject();
+    final ctx = key.currentContext;
+    if (ctx == null || !ctx.mounted) return null;
+    final ro = ctx.findRenderObject();
     if (ro is! RenderBox || !ro.attached || !ro.hasSize) return null;
     return ro.localToGlobal(Offset.zero) & ro.size;
   }

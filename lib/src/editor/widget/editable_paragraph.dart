@@ -106,6 +106,7 @@ class _EditableParagraphState extends State<EditableParagraph> {
   static const _flattener = InlineFlattener();
 
   final GlobalKey _textKey = GlobalKey();
+  final GlobalKey _trimClipKey = GlobalKey();
   FlattenResult? _result;
   double? _headingLeftInset;
   bool _headingInsetMeasureScheduled = false;
@@ -363,6 +364,9 @@ class _EditableParagraphState extends State<EditableParagraph> {
       return scale != null && scale != 1.0;
     });
 
+    final needsFlexibleLineHeight =
+        hasImageAtom || hasSizedText || hasOnlyEmojiLine;
+
     Widget text = KeyedSubtree(
       key: _textKey,
       // forceStrutHeight 关键(探针实测):默认布局下空段落只有裸字体高度
@@ -373,8 +377,7 @@ class _EditableParagraphState extends State<EditableParagraph> {
         result.span,
         strutStyle: StrutStyle.fromTextStyle(
           style,
-          forceStrutHeight:
-              !hasImageAtom && !hasSizedText && !hasOnlyEmojiLine,
+          forceStrutHeight: !needsFlexibleLineHeight,
         ),
       ),
     );
@@ -461,9 +464,26 @@ class _EditableParagraphState extends State<EditableParagraph> {
       );
     }
 
+    // 始终挂在固定槽位避免插图/删图时子树 reparent 及同帧 GlobalKey inactive;
+    // 仅在放开 forceStrutHeight(含图/大字/大表情)的块启用虚高裁剪,其余直通。
+    double trailingLineHeight = 0.0;
+    if (needsFlexibleLineHeight) {
+      final resolvedStyle = DefaultTextStyle.of(context).style.merge(style);
+      final fontSize = resolvedStyle.fontSize ?? em;
+      final scaledFontSize = MediaQuery.textScalerOf(context).scale(fontSize);
+      trailingLineHeight = scaledFontSize * (resolvedStyle.height ?? 1.2);
+    }
+    text = _TrailingEmptyLineTrimBox(
+      key: _trimClipKey,
+      enabled: needsFlexibleLineHeight,
+      lineHeight: trailingLineHeight,
+      child: text,
+    );
+
     Widget boxed = SelectableTextBox(
       projectionGetter: () => _ensureResult().projection,
       documentOrder: widget.documentOrder,
+      clipBoundsKey: _trimClipKey,
       debugLabel: 'edit:${block.id}',
       child: text,
     );
@@ -880,6 +900,141 @@ class _ListDashMarkerSlotRender extends RenderShiftedBox {
   void dispose() {
     _refPainter?.dispose();
     _refPainter = null;
+    super.dispose();
+  }
+}
+
+/// 裁剪编辑态段尾孤立 `\n` 继承上一行(图片/大字/大表情)造成的空尾行虚高。
+///
+/// 不改动 TextSpan 与选区投影，只在布局阶段将超出 `prevLineBottom + lineHeight`
+/// 的纯空白尾部裁回标准单行高，同时借助 [RenderProxyBox] 的边界收紧命中区，
+/// 配合 `SelectableTextBox.clipBoundsKey` 防止命中矩形与下方块重叠。
+class _TrailingEmptyLineTrimBox extends SingleChildRenderObjectWidget {
+  const _TrailingEmptyLineTrimBox({
+    super.key,
+    required this.enabled,
+    required this.lineHeight,
+    required super.child,
+  });
+
+  final bool enabled;
+  final double lineHeight;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderTrailingEmptyLineTrimBox(enabled: enabled, lineHeight: lineHeight);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderTrailingEmptyLineTrimBox renderObject,
+  ) {
+    renderObject
+      ..enabled = enabled
+      ..lineHeight = lineHeight;
+  }
+}
+
+class _RenderTrailingEmptyLineTrimBox extends RenderProxyBox {
+  _RenderTrailingEmptyLineTrimBox({
+    required bool enabled,
+    required double lineHeight,
+  }) : _enabled = enabled,
+       _lineHeight = lineHeight;
+
+  bool _enabled;
+  set enabled(bool value) {
+    if (_enabled == value) return;
+    _enabled = value;
+    markNeedsLayout();
+  }
+
+  double _lineHeight;
+  set lineHeight(double value) {
+    if (_lineHeight == value) return;
+    _lineHeight = value;
+    if (_enabled) markNeedsLayout();
+  }
+
+  bool _isTrimmed = false;
+  final LayerHandle<ClipRectLayer> _clipRectLayer =
+      LayerHandle<ClipRectLayer>();
+
+  static RenderParagraph? _findParagraph(RenderObject? node) {
+    if (node == null) return null;
+    if (node is RenderParagraph) return node;
+    RenderParagraph? found;
+    node.visitChildren((child) {
+      found ??= _findParagraph(child);
+    });
+    return found;
+  }
+
+  @override
+  void performLayout() {
+    _isTrimmed = false;
+    final c = child;
+    if (c == null) {
+      size = constraints.smallest;
+      return;
+    }
+    if (!_enabled) {
+      c.layout(constraints, parentUsesSize: true);
+      size = c.size;
+      return;
+    }
+    c.layout(
+      constraints.copyWith(maxHeight: double.infinity),
+      parentUsesSize: true,
+    );
+    var height = c.size.height;
+    final p = _findParagraph(c);
+    if (p != null) {
+      final plain = p.text.toPlainText(
+        includeSemanticsLabels: false,
+        includePlaceholders: true,
+      );
+      if (plain.isNotEmpty && plain.codeUnitAt(plain.length - 1) == 0x0A) {
+        final boxes = p.getBoxesForSelection(
+          TextSelection(
+            baseOffset: plain.length - 1,
+            extentOffset: plain.length,
+          ),
+          boxHeightStyle: ui.BoxHeightStyle.max,
+        );
+        if (boxes.isNotEmpty) {
+          final prevBottom = boxes.last.bottom;
+          if (height - prevBottom > _lineHeight + 1.0) {
+            height = prevBottom + _lineHeight;
+            _isTrimmed = true;
+          }
+        }
+      }
+    }
+    size = constraints.constrain(Size(c.size.width, height));
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final c = child;
+    if (c == null) return;
+    if (!_isTrimmed) {
+      _clipRectLayer.layer = null;
+      context.paintChild(c, offset);
+      return;
+    }
+    _clipRectLayer.layer = context.pushClipRect(
+      needsCompositing,
+      offset,
+      Offset.zero & size,
+      (ctx, off) => ctx.paintChild(c, off),
+      oldLayer: _clipRectLayer.layer,
+    );
+  }
+
+  @override
+  void dispose() {
+    _clipRectLayer.layer = null;
     super.dispose();
   }
 }
