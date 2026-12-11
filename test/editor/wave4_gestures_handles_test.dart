@@ -5,8 +5,6 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
 import 'package:fluxdo_render/src/editor/widget/editor_context_bar.dart';
-import 'package:fluxdo_render/src/selection/selection_registry.dart'
-    show SelectionController;
 import 'package:material_ui/material_ui.dart';
 
 /// 模拟项目页面级 `DirectionalHorizontalDragGestureRecognizer`（20dp 水平门槛 +
@@ -399,7 +397,7 @@ void main() {
             (w) =>
                 w is Offstage &&
                 w.child is TapRegion &&
-                (w.child as TapRegion).groupId is SelectionController,
+                (w.child as TapRegion).groupId == EditableText,
           ),
         );
 

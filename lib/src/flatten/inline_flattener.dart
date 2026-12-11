@@ -29,6 +29,7 @@ import 'dart:ui' as ui show FragmentShader, PlaceholderAlignment;
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../config/typography_spec.dart';
 import '../node/inline_node.dart';
 import '../render/content_tap_target.dart';
 import 'paragraph_layout_data.dart';
@@ -46,6 +47,7 @@ import '../selection/projection.dart';
 import '../selection/projection_builder.dart';
 import '../config/render_palette.dart';
 import '../config/render_shapes.dart';
+import '../config/render_style.dart';
 
 /// 挂载上下文宿主:flatten 产物与当前挂载点(State)之间的活 context 桥。
 ///
@@ -193,8 +195,10 @@ class _FlattenPass {
     required this.mathInlineBuilder,
     required this.onDownloadAttachment,
     required this.emojiBaseSize,
+    required this.baseFontFamily,
     required this.totalImagesInPost,
     required this.context,
+    required this.typographyTheme,
     required this.mount,
   });
 
@@ -207,11 +211,19 @@ class _FlattenPass {
   final MathInlineBuilder? mathInlineBuilder;
   final AttachmentDownloadHandler? onDownloadAttachment;
   final double emojiBaseSize;
+  final String? baseFontFamily;
   final int totalImagesInPost;
 
   /// flatten 期间同步读主题色 + 判定"是否创建 recognizer"用;
   /// **不进任何点击闭包**(那边走 [mount])。
   final BuildContext? context;
+  final ThemeData? typographyTheme;
+  late final renderStyle = typographyTheme == null
+      ? FluxdoRenderStyle.standard
+      : FluxdoRenderStyle.of(typographyTheme!);
+  late final useHeadingWeightAxis =
+      renderStyle.headingFontFamily != null &&
+      baseFontFamily == renderStyle.headingFontFamily;
 
   /// 点击闭包经它现取挂载方活 context(见 [SpanMountContext])。
   final SpanMountContext mount;
@@ -239,6 +251,7 @@ class InlineFlattener {
   /// [defaultImageContentBuilder](Image.network 兜底)。
   /// [totalImagesInPost]:当前 post 内 ImageRun 总数,透传给 imageBuilder
   /// 用作 gallery viewer 的 totalCount(主项目 Hero / 大图浏览用)。
+  /// [typographyTheme] 允许编辑器使用同一套排版色，同时保留自己的交互。
   /// [context]:仅两个用途 —— ① flatten 期间同步读主题色(link 主色 /
   /// 行内代码字色 / mention 主色,共 3 处,产物带色所以调用方缓存 key 须含
   /// ColorScheme);② 作"交互开关":null 时不创建 recognizer(纯 unit test
@@ -257,6 +270,7 @@ class InlineFlattener {
     AttachmentDownloadHandler? onDownloadAttachment,
     int totalImagesInPost = 0,
     BuildContext? context,
+    ThemeData? typographyTheme,
   }) {
     final pass = _FlattenPass(
       handler: linkHandler ?? defaultLinkHandler,
@@ -268,15 +282,20 @@ class InlineFlattener {
       mathInlineBuilder: mathInlineBuilder,
       onDownloadAttachment: onDownloadAttachment,
       emojiBaseSize: baseStyle.fontSize ?? 14,
+      baseFontFamily: baseStyle.fontFamily,
       totalImagesInPost: totalImagesInPost,
       context: context,
+      typographyTheme: typographyTheme ?? (context == null ? null : Theme.of(context)),
       mount: SpanMountContext(),
     );
     final children = <InlineSpan>[
       for (final node in inlines)
         if (node is! HiddenSyntaxRun) _toSpan(node, pass),
     ];
-    final rootSpan = TextSpan(style: baseStyle, children: children);
+    final rootSpan = TextSpan(
+      style: pass.renderStyle.applyFontWeight(baseStyle),
+      children: children,
+    );
     return FlattenResult(
       span: rootSpan,
       recognizers: pass.recognizers,
@@ -307,6 +326,7 @@ class InlineFlattener {
     List<InlineNode> nodes,
     _FlattenPass p, {
     GestureRecognizer? inheritedRecognizer,
+    Color? inheritedColor,
     bool italicTrailFix = false,
   }) {
     final visible = [
@@ -319,6 +339,7 @@ class InlineFlattener {
           visible[i],
           p,
           inheritedRecognizer: inheritedRecognizer,
+          inheritedColor: inheritedColor,
           italicTrailFix: italicTrailFix && i == visible.length - 1,
         ),
     ];
@@ -362,6 +383,7 @@ class InlineFlattener {
     InlineNode node,
     _FlattenPass p, {
     GestureRecognizer? inheritedRecognizer,
+    Color? inheritedColor,
     bool italicTrailFix = false,
   }) {
     return switch (node) {
@@ -374,56 +396,67 @@ class InlineFlattener {
       // 不 insertSoftBreaks:定界符是短字面量,注入 ZWSP 会让渲染长度
       // 与 projection entry 的 text.length 失配。
       EditingDelimiterRun(:final text, :final color) => TextSpan(
-          text: text,
-          style: TextStyle(
+        text: text,
+        style: p.renderStyle.applyFontWeight(
+          TextStyle(
             color: color,
             fontWeight: FontWeight.normal,
             fontStyle: FontStyle.normal,
           ),
-          recognizer: inheritedRecognizer,
+          useHeadingAxis: p.useHeadingWeightAxis,
         ),
-      TextRun(:final text) => italicTrailFix
-          ? _italicTrailFixedSpan(text, p, inheritedRecognizer)
-          : TextSpan(
-              text: insertSoftBreaks(text),
-              recognizer: inheritedRecognizer,
-            ),
+        recognizer: inheritedRecognizer,
+      ),
+      TextRun(:final text) =>
+        italicTrailFix
+            ? _italicTrailFixedSpan(text, p, inheritedRecognizer)
+            : TextSpan(
+                text: insertSoftBreaks(text),
+                recognizer: inheritedRecognizer,
+              ),
       EmRun(:final children) => TextSpan(
-          style: const TextStyle(fontStyle: FontStyle.italic),
-          // 斜体 run 的最后一个文字字形吃尾字校正(见 _kItalicTrailFixEm)
-          children: _build(
-            children,
-            p,
-            inheritedRecognizer: inheritedRecognizer,
-            italicTrailFix: true,
-          ),
-        ),
-      StrongRun(:final children) => TextSpan(
-          style: const TextStyle(fontWeight: FontWeight.bold),
-          children: _build(
-            children,
-            p,
-            inheritedRecognizer: inheritedRecognizer,
-            italicTrailFix: italicTrailFix,
-          ),
-        ),
-      StyledRun(:final kind, :final children) => _buildStyledSpan(
-          kind,
+        style: const TextStyle(fontStyle: FontStyle.italic),
+        // 斜体 run 的最后一个文字字形吃尾字校正(见 _kItalicTrailFixEm)
+        children: _build(
           children,
           p,
           inheritedRecognizer: inheritedRecognizer,
+          inheritedColor: inheritedColor,
+          italicTrailFix: true,
         ),
+      ),
+      StrongRun(:final children) => TextSpan(
+        style: p.renderStyle.applyFontWeight(
+          const TextStyle(fontWeight: FluxdoTypographySpec.emphasisWeight),
+          useHeadingAxis: p.useHeadingWeightAxis,
+        ),
+        children: _build(
+          children,
+          p,
+          inheritedRecognizer: inheritedRecognizer,
+          inheritedColor: inheritedColor,
+          italicTrailFix: italicTrailFix,
+        ),
+      ),
+      StyledRun(:final kind, :final children) => _buildStyledSpan(
+        kind,
+        children,
+        p,
+        inheritedRecognizer: inheritedRecognizer,
+        inheritedColor: inheritedColor,
+      ),
       // 行内 CSS 着色:字色/背景色应用到 TextSpan(随文换行、可选区);color
       // 为 null 时不覆盖父级色(继承),background 为 null 时无底色。
       ColoredRun(:final color, :final background, :final children) => TextSpan(
-          style: TextStyle(color: color, backgroundColor: background),
-          children: _build(
-            children,
-            p,
-            inheritedRecognizer: inheritedRecognizer,
-            italicTrailFix: italicTrailFix,
-          ),
+        style: TextStyle(color: color, backgroundColor: background),
+        children: _build(
+          children,
+          p,
+          inheritedRecognizer: inheritedRecognizer,
+          inheritedColor: color ?? inheritedColor,
+          italicTrailFix: italicTrailFix,
         ),
+      ),
       // 字号缩放(`[size=N]` → `font-size:N%`):用 fontSize 的**相对倍数**
       // 表达,对齐网页端 —— 0 倍即视觉隐藏,不夹上下限。
       SizedRun(:final scale, :final children) => TextSpan(
@@ -434,6 +467,7 @@ class InlineFlattener {
             children,
             p,
             inheritedRecognizer: inheritedRecognizer,
+            inheritedColor: inheritedColor,
             italicTrailFix: italicTrailFix,
           ),
         ),
@@ -467,30 +501,36 @@ class InlineFlattener {
                 ref: hashtagRef,
               ),
       InlineCodeRun(:final text) => _buildInlineCodeSpan(
-          text,
-          p.context,
-          inheritedRecognizer: inheritedRecognizer,
-        ),
-      EmojiRun() => _buildEmojiSpan(node, p,
-          inheritedRecognizer: inheritedRecognizer),
-      MentionRun() => node.statusEmoji == null
-          ? _buildMentionTextSpan(node, p)
-          : _buildMentionSpan(node, p),
+        text,
+        p,
+        inheritedColor: inheritedColor,
+        inheritedRecognizer: inheritedRecognizer,
+      ),
+      EmojiRun() => _buildEmojiSpan(
+        node,
+        p,
+        inheritedRecognizer: inheritedRecognizer,
+      ),
+      MentionRun() =>
+        node.statusEmoji == null
+            ? _buildMentionTextSpan(node, p)
+            : _buildMentionSpan(node, p),
       ImageRun() => _buildImageSpan(
           node,
           p,
           inheritedRecognizer: inheritedRecognizer,
         ),
-      SpoilerRun(:final children) => _buildSpoilerSpan(children, p),
+      SpoilerRun(:final children) => _buildSpoilerSpan(children, p, inheritedColor),
       FootnoteRefRun() => _buildFootnoteRefSpan(
-          node,
-          p.footnoteHandler,
-          p.context,
-        ),
+        node,
+        p.footnoteHandler,
+        p.emojiBaseSize,
+      ),
       LocalDateRun() => _buildLocalDateSpan(
-          node,
-          p.localDateBuilder,
-        ),
+        node,
+        p.localDateBuilder,
+        p.emojiBaseSize,
+      ),
       ClickCountRun() => _buildClickCountSpan(node),
       MathInlineRun() => _buildMathInlineSpan(node, p.mathInlineBuilder),
     };
@@ -672,13 +712,18 @@ class InlineFlattener {
     // 样式对齐 legacy(DiscourseHtmlContentWidget customStylesBuilder):
     //   `{color: theme.colorScheme.primary, text-decoration: none}`
     // 没有下划线,只用主题主色区分。
-    final linkColor = ctx == null ? null : Theme.of(ctx).colorScheme.primary;
+    final linkColor = p.typographyTheme?.colorScheme.primary;
 
     // Flutter `TextSpan.recognizer` 不会从父 span 传播到 child:
     // hit test 只对 span 本身的 `text` 字段生效。所以 link 子树里的
     // 所有叶子 span(TextRun / InlineCodeRun / LineBreakRun)都得把
     // 同一个 recognizer 挂上,才能在任意位置 tap 都触发 onTap。
-    final linkChildren = _build(children, p, inheritedRecognizer: recognizer);
+    final linkChildren = _build(
+      children,
+      p,
+      inheritedRecognizer: recognizer,
+      inheritedColor: linkColor,
+    );
 
     // 附件:在文件名前加一个下载图标(WidgetSpan)。图标本体用
     // 图标自行处理点击(WidgetSpan 不吃 TextSpan.recognizer):
@@ -764,10 +809,15 @@ class InlineFlattener {
     List<InlineNode> children,
     _FlattenPass p, {
     GestureRecognizer? inheritedRecognizer,
+    Color? inheritedColor,
   }) {
     final emojiBaseSize = p.emojiBaseSize;
-    List<InlineSpan> buildChildren() =>
-        _build(children, p, inheritedRecognizer: inheritedRecognizer);
+    List<InlineSpan> buildChildren() => _build(
+      children,
+      p,
+      inheritedRecognizer: inheritedRecognizer,
+      inheritedColor: inheritedColor,
+    );
 
     // 上/下标:小字号 + 垂直偏移(WidgetSpan)。对齐 fwfh:0.833x + super/sub。
     if (kind == InlineStyleKind.superscript ||
@@ -794,11 +844,11 @@ class InlineFlattener {
         const TextStyle(decoration: TextDecoration.lineThrough),
       InlineStyleKind.small => TextStyle(fontSize: emojiBaseSize * 0.833),
       InlineStyleKind.big => TextStyle(fontSize: emojiBaseSize * 1.2),
-      // mark:对齐 fwfh 默认 #ff0 底 / #000 字。
       InlineStyleKind.mark => TextStyle(
-          color: const Color(0xFF000000),
-          background: Paint()..color = const Color(0xFFFFFF00),
-        ),
+        backgroundColor: p.typographyTheme?.brightness == Brightness.dark
+            ? const Color(0x40FACC15)
+            : const Color(0x55FACC15),
+      ),
       // kbd/samp/tt:等宽字体,不带底色(fwfh/legacy 同款只给字体;
       // 硬编码浅灰底在深色主题下是刺眼白块,阅读端视觉变更须单独拍板)。
       InlineStyleKind.monospace => const TextStyle(
@@ -835,15 +885,15 @@ class InlineFlattener {
   ///   行内 padding(对齐 legacy InlineCodePainter)。这里只出字色/字号,**不**用
   ///   `TextStyle.background`(那只能画直角、跨行裂块、无圆角)。
   ///
-  /// 字体/字号沿用 legacy:`FiraCode, monospace` + 0.85em。
+  /// 等宽代码字号取所在块字号的 0.88 倍。
   TextSpan _buildInlineCodeSpan(
     String text,
-    BuildContext? context, {
+    _FlattenPass p, {
     GestureRecognizer? inheritedRecognizer,
+    Color? inheritedColor,
   }) {
-    // 无 context 时退化到固定 fallback(便于纯 unit test 跳过 widget tree)
-    final scheme = context == null ? null : Theme.of(context).colorScheme;
-    final fgColor = scheme?.onSurfaceVariant;
+    final fgColor =
+        inheritedColor ?? p.typographyTheme?.colorScheme.onSurfaceVariant;
     return TextSpan(
       // recognizer 不从父 span 传播,pad 与 code 叶子都得挂(link 内可点)。
       children: [
@@ -854,7 +904,7 @@ class InlineFlattener {
           style: TextStyle(
             fontFamily: 'FiraCode',
             fontFamilyFallback: const ['monospace', 'Menlo', 'Courier'],
-            fontSize: _inlineCodeFontSize, // baseStyle 14 → 11.9
+            fontSize: p.emojiBaseSize * 0.88,
             color: fgColor,
           ),
         ),
@@ -862,11 +912,6 @@ class InlineFlattener {
       ],
     );
   }
-
-  // 0.85em:相对于父 baseStyle.fontSize。当前实现是绝对值预设,正确做法
-  // 是 inherit 父 fontSize 再 * 0.85,留待阶段 5 调整(届时 baseStyle 体系
-  // 整理)。14 * 0.85 = 11.9。
-  static const _inlineCodeFontSize = 11.9;
 
   /// Emoji 渲染:WidgetSpan 嵌入图片,尺寸跟随父字号(only-emoji 32dp)。
   ///
@@ -1124,10 +1169,14 @@ class InlineFlattener {
   /// 需要透传 handlers),所以 spoiler 子树用 Text.rich + _build 再展平,
   /// recognizer 仍累计到外层 recognizers 列表里(由 InlineSpanText 统一
   /// dispose)。
-  WidgetSpan _buildSpoilerSpan(List<InlineNode> children, _FlattenPass p) {
+  WidgetSpan _buildSpoilerSpan(
+    List<InlineNode> children,
+    _FlattenPass p,
+    Color? inheritedColor,
+  ) {
     // 子节点提前 flatten 成 InlineSpan list,避免 _SpoilerInlineWidget
     // 内部还要依赖 InlineFlattener
-    final spans = _build(children, p);
+    final spans = _build(children, p, inheritedColor: inheritedColor);
     return WidgetSpan(
       alignment: PlaceholderAlignment.middle,
       child: _SpoilerInlineWidget(spans: spans),
@@ -1137,19 +1186,18 @@ class InlineFlattener {
   /// 脚注引用渲染:`[N]` 蓝色上标 + 点击调主项目 [footnoteTapHandler]
   /// 弹 popover(子包不依赖 popover 包)。
   ///
-  /// 视觉对齐 legacy `_FootnoteRefWidget`:
-  ///   Padding(horizontal 2, vertical 6) + Transform.translate(0, -3)
-  ///   蓝色 / fontSize 11 / w600 / height 1
+  /// 脚注编号只保留横向留白，在行内上移绘制。
   WidgetSpan _buildFootnoteRefSpan(
     FootnoteRefRun node,
     FootnoteTapHandler footnoteHandler,
-    BuildContext? context,
+    double baseSize,
   ) {
     return WidgetSpan(
       alignment: PlaceholderAlignment.middle,
       child: _FootnoteRefWidget(
         node: node,
         handler: footnoteHandler,
+        fontSize: baseSize * 0.75,
       ),
     );
   }
@@ -1157,9 +1205,14 @@ class InlineFlattener {
 
 /// 行内脚注引用 widget。
 class _FootnoteRefWidget extends StatelessWidget {
-  const _FootnoteRefWidget({required this.node, required this.handler});
+  const _FootnoteRefWidget({
+    required this.node,
+    required this.handler,
+    required this.fontSize,
+  });
   final FootnoteRefRun node;
   final FootnoteTapHandler handler;
+  final double fontSize;
 
   @override
   Widget build(BuildContext context) {
@@ -1168,16 +1221,18 @@ class _FootnoteRefWidget extends StatelessWidget {
       onTap: () => handler(context, node.fnId, node.contentHtml),
       behavior: HitTestBehavior.opaque,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 2),
         child: Transform.translate(
           offset: const Offset(0, -3),
           child: Text(
             '[${node.number}]',
-            style: TextStyle(
-              color: scheme.primary,
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
-              height: 1,
+            style: FluxdoRenderStyle.of(Theme.of(context)).applyFontWeight(
+              TextStyle(
+                color: scheme.primary,
+                fontSize: fontSize,
+                fontWeight: FluxdoTypographySpec.emphasisWeight,
+                height: 1,
+              ),
             ),
           ),
         ),
@@ -1314,15 +1369,19 @@ extension on InlineFlattener {
   WidgetSpan _buildLocalDateSpan(
     LocalDateRun node,
     LocalDateBuilder? localDateBuilder,
+    double baseSize,
   ) {
     return WidgetSpan(
       alignment: PlaceholderAlignment.middle,
-      child: Builder(
-        builder: (context) {
-          final custom = localDateBuilder?.call(context, node);
-          if (custom != null) return custom;
-          return _LocalDateFallbackWidget(node: node);
-        },
+      child: DefaultTextStyle.merge(
+        style: TextStyle(fontSize: baseSize),
+        child: Builder(
+          builder: (context) {
+            final custom = localDateBuilder?.call(context, node);
+            if (custom != null) return custom;
+            return _LocalDateFallbackWidget(node: node);
+          },
+        ),
       ),
     );
   }

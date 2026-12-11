@@ -88,7 +88,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('普通文本表格:网页横线风格 + 表头文字实际加粗', (tester) async {
+  testWidgets('普通文本表格:网页横线风格 + 表头使用半粗字重', (tester) async {
     final factory = NodeFactory();
     const table = TableNode(
       id: 't_2',
@@ -125,15 +125,15 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.byType(SingleChildScrollView), findsOneWidget);
 
-    // 表头段落真正拿到 FontWeight.bold,表体保持默认字重。
+    // 表头段落真正拿到 FontWeight.w600,表体保持默认字重。
     final spans = tester
         .widgetList<InlineSpanText>(find.byType(InlineSpanText))
         .toList();
     expect(spans, hasLength(4));
-    expect(spans[0].baseStyle.fontWeight, FontWeight.bold);
-    expect(spans[1].baseStyle.fontWeight, FontWeight.bold);
-    expect(spans[2].baseStyle.fontWeight, isNot(FontWeight.bold));
-    expect(spans[3].baseStyle.fontWeight, isNot(FontWeight.bold));
+    expect(spans[0].baseStyle.fontWeight, FontWeight.w600);
+    expect(spans[1].baseStyle.fontWeight, FontWeight.w600);
+    expect(spans[2].baseStyle.fontWeight, isNot(FontWeight.w600));
+    expect(spans[3].baseStyle.fontWeight, isNot(FontWeight.w600));
 
     // 短表格(各列 <= 200)保持紧凑,不被强行拉满 400px。
     final tableSizedBox = tester.widgetList<SizedBox>(find.byType(SizedBox))
@@ -173,9 +173,9 @@ void main() {
     expect(spanSize.width, moreOrLessEquals(360, epsilon: 1));
     // 无 tbody → 不存在带边框的 DecoratedBox。
     expect(find.byType(DecoratedBox), findsNothing);
-    // 表头文字加粗。
+    // 表头文字使用半粗字重。
     final span = tester.widget<InlineSpanText>(find.byType(InlineSpanText));
-    expect(span.baseStyle.fontWeight, FontWeight.bold);
+    expect(span.baseStyle.fontWeight, FontWeight.w600);
   });
 
   testWidgets('2 列短键+长值表格:短列不拉伸,长列吃满视口剩余宽度', (tester) async {

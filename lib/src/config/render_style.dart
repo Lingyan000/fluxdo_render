@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:material_ui/material_ui.dart';
 
 /// 表格视觉风格。
@@ -25,15 +26,72 @@ enum FluxdoTableWidthMode {
 @immutable
 class FluxdoRenderStyle extends ThemeExtension<FluxdoRenderStyle> {
   const FluxdoRenderStyle({
+    this.fontWeightAxisMap,
+    this.headingFontWeightAxisMap,
     this.headingFontFamily,
     this.headingFontFamilyFallback,
     this.quoteBackground = true,
-    this.quoteBarWidth = 4,
+    this.quoteBarWidth = 3.0,
     this.tableStyle = FluxdoTableStyle.minimal,
     this.tableWidthMode = FluxdoTableWidthMode.auto,
   });
 
   static const FluxdoRenderStyle standard = FluxdoRenderStyle();
+
+  /// 正文字族逻辑字重到可变字体 wght 轴的锚点。主题注入后应保持映射内容不变。
+  final Map<int, double>? fontWeightAxisMap;
+
+  /// 独立标题字族（[headingFontFamily] 非空时）的 wght 轴锚点；null 表示使用标准字重。
+  final Map<int, double>? headingFontWeightAxisMap;
+
+  /// 映射显式字重，保留调用方指定的轴；锚点之间线性插值，两端取最近值。
+  /// 当样式已使用独立 [headingFontFamily] 或 [useHeadingAxis] 为 true 时，
+  /// 按 [headingFontWeightAxisMap] 校准（null 表示保留标准字重）。
+  TextStyle applyFontWeight(TextStyle style, {bool useHeadingAxis = false}) {
+    final isHeading =
+        useHeadingAxis ||
+        (headingFontFamily != null && style.fontFamily == headingFontFamily);
+    return _applyWeightMap(
+      style,
+      isHeading ? headingFontWeightAxisMap : fontWeightAxisMap,
+    );
+  }
+
+  static TextStyle _applyWeightMap(
+    TextStyle style,
+    Map<int, double>? anchors,
+  ) {
+    if (anchors == null ||
+        anchors.isEmpty ||
+        (style.fontVariations?.any((variation) => variation.axis == 'wght') ??
+            false)) {
+      return style;
+    }
+    final weight = style.fontWeight ?? FontWeight.w400;
+    final value = weight.value;
+    var axis = anchors[value];
+    if (axis == null) {
+      int? lower;
+      int? upper;
+      for (final key in anchors.keys) {
+        if (key < value && (lower == null || key > lower)) lower = key;
+        if (key > value && (upper == null || key < upper)) upper = key;
+      }
+      if (lower == null || upper == null) {
+        axis = anchors[(lower ?? upper)!]!;
+      } else {
+        final t = (value - lower) / (upper - lower);
+        axis = anchors[lower]! + (anchors[upper]! - anchors[lower]!) * t;
+      }
+    }
+    return style.copyWith(
+      fontVariations: [...?style.fontVariations, FontVariation.weight(axis)],
+      // 仅在轴值明显较低时抑制合成粗体，其余保留回退字体的语义字重。
+      fontWeight: value >= 600 && value - axis >= 200
+          ? FontWeight.w400
+          : style.fontWeight,
+    );
+  }
 
   /// 正文标题（h1–h6）字体，null 跟随正文。
   final String? headingFontFamily;
@@ -57,22 +115,27 @@ class FluxdoRenderStyle extends ThemeExtension<FluxdoRenderStyle> {
   static FluxdoRenderStyle of(ThemeData theme) =>
       theme.extension<FluxdoRenderStyle>() ?? standard;
 
-  /// 给标题样式套上标题字体。
+  /// 给标题样式套上标题字体，独立字族时按 [headingFontWeightAxisMap] 校准。
   TextStyle applyHeading(TextStyle style) {
     final family = headingFontFamily;
-    if (family == null) return style;
-    return style.copyWith(
-      fontFamily: family,
-      fontFamilyFallback: [
-        ...?headingFontFamilyFallback,
-        ?style.fontFamily,
-        ...?style.fontFamilyFallback,
-      ],
+    if (family == null) return applyFontWeight(style);
+    return _applyWeightMap(
+      style.copyWith(
+        fontFamily: family,
+        fontFamilyFallback: [
+          ...?headingFontFamilyFallback,
+          ?style.fontFamily,
+          ...?style.fontFamilyFallback,
+        ],
+      ),
+      headingFontWeightAxisMap,
     );
   }
 
   @override
   FluxdoRenderStyle copyWith({
+    Map<int, double>? fontWeightAxisMap,
+    Map<int, double>? headingFontWeightAxisMap,
     String? headingFontFamily,
     List<String>? headingFontFamilyFallback,
     bool? quoteBackground,
@@ -80,6 +143,9 @@ class FluxdoRenderStyle extends ThemeExtension<FluxdoRenderStyle> {
     FluxdoTableStyle? tableStyle,
     FluxdoTableWidthMode? tableWidthMode,
   }) => FluxdoRenderStyle(
+    fontWeightAxisMap: fontWeightAxisMap ?? this.fontWeightAxisMap,
+    headingFontWeightAxisMap:
+        headingFontWeightAxisMap ?? this.headingFontWeightAxisMap,
     headingFontFamily: headingFontFamily ?? this.headingFontFamily,
     headingFontFamilyFallback:
         headingFontFamilyFallback ?? this.headingFontFamilyFallback,
@@ -97,6 +163,8 @@ class FluxdoRenderStyle extends ThemeExtension<FluxdoRenderStyle> {
   @override
   bool operator ==(Object other) =>
       other is FluxdoRenderStyle &&
+      mapEquals(fontWeightAxisMap, other.fontWeightAxisMap) &&
+      mapEquals(headingFontWeightAxisMap, other.headingFontWeightAxisMap) &&
       other.headingFontFamily == headingFontFamily &&
       _listEquals(other.headingFontFamilyFallback, headingFontFamilyFallback) &&
       other.quoteBackground == quoteBackground &&
@@ -106,6 +174,8 @@ class FluxdoRenderStyle extends ThemeExtension<FluxdoRenderStyle> {
 
   @override
   int get hashCode => Object.hash(
+    fontWeightAxisMapHash(fontWeightAxisMap),
+    fontWeightAxisMapHash(headingFontWeightAxisMap),
     headingFontFamily,
     headingFontFamilyFallback == null
         ? null
@@ -125,3 +195,10 @@ class FluxdoRenderStyle extends ThemeExtension<FluxdoRenderStyle> {
     return true;
   }
 }
+
+/// 主题和文字缓存共用按内容、与锚点顺序无关的哈希。
+int? fontWeightAxisMapHash(Map<int, double>? map) => map == null
+    ? null
+    : Object.hashAllUnordered(
+        map.entries.map((e) => Object.hash(e.key, e.value)),
+      );

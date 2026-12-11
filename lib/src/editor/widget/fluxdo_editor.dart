@@ -45,6 +45,8 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../config/render_shapes.dart';
+import '../../config/render_style.dart';
+import '../../config/typography_spec.dart';
 import '../../node/node.dart'
     show
         CodeBlockNode,
@@ -114,6 +116,7 @@ class FluxdoEditor extends StatefulWidget {
     super.key,
     required this.state,
     this.baseTextStyle,
+    this.typographySpec,
     this.autofocus = false,
     this.focusNode,
     this.nodeFactory,
@@ -199,6 +202,9 @@ class FluxdoEditor extends StatefulWidget {
   final int viewportLazyThreshold;
 
   final TextStyle? baseTextStyle;
+
+  /// 与阅读端共用的排版档位，默认按编辑区可用宽度选择。
+  final FluxdoTypographySpec? typographySpec;
   final bool autofocus;
 
   /// 外部焦点节点（null 时内部自建）。
@@ -311,6 +317,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
   late final SelectionHitTester _hitTester;
   late EditorImeClient _ime;
   late NodeFactory _islandFactory;
+  FluxdoTypographySpec _typographySpec = FluxdoTypographySpec.compact;
   late FocusNode _focusNode;
   late bool _ownsFocusNode;
   final GlobalKey _rootKey = GlobalKey();
@@ -439,7 +446,8 @@ class _FluxdoEditorState extends State<FluxdoEditor>
   Ticker? _autoScrollTicker;
   double _autoScrollStep = 0;
   double _caretLineHeight = 16;
-  (TextStyle, TextBlockKind, int)? _caretHeightKey;
+  (TextStyle, TextBlockKind, int, FluxdoTypographySpec, FluxdoRenderStyle?)?
+  _caretHeightKey;
   TextAffinity _caretAffinity = TextAffinity.downstream;
   double? _verticalGoalX;
 
@@ -643,7 +651,8 @@ class _FluxdoEditorState extends State<FluxdoEditor>
     _ime = _createImeClient(widget.state);
     widget.virtualPointer?._state = this;
     widget.contentActions?._state = this;
-    _islandFactory = widget.nodeFactory ?? NodeFactory();
+    _islandFactory =
+        widget.nodeFactory ?? NodeFactory(typographySpec: _typographySpec);
     _lastObservedSelection = widget.state.selection;
     widget.state.addListener(_onStateChanged);
     _focusNode.addListener(_onFocusChanged);
@@ -774,7 +783,8 @@ class _FluxdoEditorState extends State<FluxdoEditor>
       widget.contentActions?._state = this;
     }
     if (oldWidget.nodeFactory != widget.nodeFactory) {
-      _islandFactory = widget.nodeFactory ?? NodeFactory();
+      _islandFactory =
+          widget.nodeFactory ?? NodeFactory(typographySpec: _typographySpec);
     }
     if (oldWidget.suppressSelectionHandles != widget.suppressSelectionHandles) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1050,6 +1060,11 @@ class _FluxdoEditorState extends State<FluxdoEditor>
       out.add(
         _BlockSlice(
           block: displayBlock,
+          textBlockMargins: editorTextBlockMargins(
+            blocks,
+            i,
+            _lastBaseStyle?.fontSize ?? _typographySpec.baseFontSize,
+          ),
           documentOrder: i,
           composing: block.id == composingBlockId
               ? state.composing
@@ -1104,6 +1119,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
     final built = buildViewportTopLevelEntries(
       blocks,
       baseStyle: baseStyle,
+      typographySpec: _typographySpec,
       viewportWidth: viewportWidth,
     );
     _cachedEntriesState = state;
@@ -1125,7 +1141,8 @@ class _FluxdoEditorState extends State<FluxdoEditor>
       liveIds.add(id);
       final existing = _blockSlices[id];
       if (existing != null) {
-        if (existing.value.block != slice.block) {
+        if (existing.value.block != slice.block ||
+            existing.value.textBlockMargins != slice.textBlockMargins) {
           modifiedBlockIds.add(id);
         }
         existing.update(slice, notify: notify);
@@ -1142,6 +1159,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
           blocks: widget.state.blocks,
           modifiedBlockIds: modifiedBlockIds,
           baseStyle: _lastBaseStyle!,
+          typographySpec: _typographySpec,
           viewportWidth: _lastViewportWidth,
           pinnedBlockIds: pinned.blockIds,
           pinnedContainerGroupIds: pinned.containerGroupIds,
@@ -1661,13 +1679,17 @@ class _FluxdoEditorState extends State<FluxdoEditor>
       }
       return Padding(
         key: ValueKey('blk_${block.id}'),
-        padding: const EdgeInsets.symmetric(vertical: 4),
+        padding: block is TextBlock && block.isHeading
+            ? EdgeInsets.zero
+            : slice.textBlockMargins ?? const EdgeInsets.symmetric(vertical: 4),
         child: switch (block) {
           final TextBlock tb => EditableParagraph(
             key: ValueKey(tb.id),
             block: tb,
             documentOrder: i,
             baseStyle: baseStyle,
+            typographySpec: _typographySpec,
+            headingMargins: slice.textBlockMargins,
             composing: slice.composing,
             revealMarkdownAt: slice.revealMarkdownAt,
             syntaxHighlight: slice.syntaxHighlight,
@@ -1825,13 +1847,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
               child: IgnorePointer(
                 child: Padding(
                   padding: EdgeInsets.only(
-                    top:
-                        4 +
-                        (block.isHeading
-                            ? (baseStyle.fontSize ?? 16) *
-                                  kHeadingMargin[block.headingLevel - 1] /
-                                  2
-                            : 0),
+                    top: slice.textBlockMargins?.top ?? 4,
                     left: block.isListItem
                         ? (baseStyle.fontSize ?? 16) * 1.5 * (block.depth + 1)
                         : 0,
@@ -1847,9 +1863,14 @@ class _FluxdoEditorState extends State<FluxdoEditor>
                         overflow: TextOverflow.ellipsis,
                         style:
                             (block.isHeading
-                                    ? headingStyleFor(
-                                        baseStyle,
-                                        block.headingLevel,
+                                    ? FluxdoRenderStyle.of(
+                                        Theme.of(context),
+                                      ).applyHeading(
+                                        headingStyleFor(
+                                          baseStyle,
+                                          block.headingLevel,
+                                          typographySpec: _typographySpec,
+                                        ),
                                       )
                                     : baseStyle)
                                 .copyWith(
@@ -1867,17 +1888,30 @@ class _FluxdoEditorState extends State<FluxdoEditor>
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) =>
+        _buildEditor(context, constraints.maxWidth),
+  );
+
+  Widget _buildEditor(BuildContext context, double width) {
     assert(() {
       debugFluxdoEditorBuildCount++;
       return true;
     }());
     _parentBuildEpoch++;
     final state = widget.state;
-    final baseStyle =
-        widget.baseTextStyle ??
-        Theme.of(context).textTheme.bodyMedium ??
-        const TextStyle(fontSize: 14);
+    final spec = widget.typographySpec ?? FluxdoTypographySpec.forWidth(width);
+    if (_typographySpec != spec) {
+      _typographySpec = spec;
+      _clearTopLevelEntriesCache();
+      if (widget.nodeFactory == null) {
+        _islandFactory = NodeFactory(typographySpec: spec);
+      }
+    }
+    final baseStyle = spec.resolveThemedBodyStyle(
+      Theme.of(context),
+      baseStyle: widget.baseTextStyle,
+    );
     _lastBaseStyle = baseStyle;
     _ensureCaretLineHeight(baseStyle);
     final modifiedBlockIds = _syncBlockSlices(notify: false);
@@ -1987,11 +2021,11 @@ class _FluxdoEditorState extends State<FluxdoEditor>
 
     // 顶层项数量未超阈值时零开销直通构建；超阈值时启用长文视口级惰性虚拟化。
     final mqSize = MediaQuery.maybeSizeOf(context);
-    _lastViewportWidth = mqSize?.width;
+    _lastViewportWidth = width;
     final topLevelEntries = _getViewportTopLevelEntries(
       state,
       baseStyle: baseStyle,
-      viewportWidth: mqSize?.width,
+      viewportWidth: width,
     );
     final List<Widget> children;
     if (topLevelEntries.length <= widget.viewportLazyThreshold) {
@@ -2131,6 +2165,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
 class _BlockSlice {
   const _BlockSlice({
     required this.block,
+    required this.textBlockMargins,
     required this.documentOrder,
     required this.composing,
     required this.revealMarkdownAt,
@@ -2148,6 +2183,7 @@ class _BlockSlice {
   });
 
   final EditorBlock block;
+  final EdgeInsets? textBlockMargins;
   final int documentOrder;
   final TextRange composing;
   final int? revealMarkdownAt;
@@ -2168,6 +2204,7 @@ class _BlockSlice {
       identical(this, other) ||
       other is _BlockSlice &&
           block == other.block &&
+          textBlockMargins == other.textBlockMargins &&
           documentOrder == other.documentOrder &&
           composing == other.composing &&
           revealMarkdownAt == other.revealMarkdownAt &&
@@ -2186,6 +2223,7 @@ class _BlockSlice {
   @override
   int get hashCode => Object.hash(
     block,
+    textBlockMargins,
     documentOrder,
     composing,
     revealMarkdownAt,

@@ -1047,11 +1047,16 @@ extension _FluxdoEditorNavigation on _FluxdoEditorState {
         : widget.state.textBlockById(sel.extent.blockId);
     final kind = block?.kind ?? TextBlockKind.paragraph;
     final level = block?.headingLevel ?? 1;
-    final key = (base, kind, level);
+    final headingTheme = kind == TextBlockKind.heading
+        ? FluxdoRenderStyle.of(Theme.of(context))
+        : null;
+    final key = (base, kind, level, _typographySpec, headingTheme);
     if (_caretHeightKey == key) return;
     _caretHeightKey = key;
-    final style = kind == TextBlockKind.heading
-        ? headingStyleFor(base, level)
+    final style = headingTheme != null
+        ? headingTheme.applyHeading(
+            headingStyleFor(base, level, typographySpec: _typographySpec),
+          )
         : base;
     final painter = TextPainter(
       text: TextSpan(text: ' ', style: style),

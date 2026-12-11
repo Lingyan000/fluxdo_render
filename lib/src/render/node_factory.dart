@@ -23,7 +23,9 @@ import '../flatten/inline_flattener.dart';
 import '../node/node.dart';
 import '../selection/projection.dart';
 import '../widget/heading_anchor.dart';
+import 'block_spacing.dart';
 import 'block_text_styles.dart';
+import '../config/typography_spec.dart';
 import 'ai_content_badge.dart';
 import 'code_block_handler.dart';
 import 'content_tap_target.dart';
@@ -83,6 +85,7 @@ class NodeFactory {
     this.svgBuilder,
     this.onDownloadAttachment,
     this.baseTextStyle,
+    this.typographySpec = FluxdoTypographySpec.compact,
     this.totalImagesInPost = 0,
     this.compact = false,
     this.screenshotMode = false,
@@ -101,6 +104,10 @@ class NodeFactory {
   /// AI 分享卡 等)各传自己的字号。影响段落 / 标题 / 列表 / 定义列表 /
   /// 脚注 / 空行 / 表格列宽等所有内容基样式(经 [_compactCopy] 传递到嵌套)。
   final TextStyle? baseTextStyle;
+  final FluxdoTypographySpec typographySpec;
+
+  TextStyle _bodyStyle(BuildContext context) => typographySpec
+      .resolveThemedBodyStyle(Theme.of(context), baseStyle: baseTextStyle);
 
   /// 所属 chunk 的文档序号(长帖 sliver 分 chunk 时该 chunk 的位置;整帖渲染 0)。
   /// 与 [docOrderOf] 一起组成全局文档序 SelectableBlockId(chunkIndex, docOrder)。
@@ -229,11 +236,7 @@ class NodeFactory {
   /// 若不需要 image 路由,保持默认 0 即可。
   final int totalImagesInPost;
 
-  /// **紧凑模式**:在容器内(blockquote / quote_card / spoiler 等)递归
-  /// 渲染子节点时,paragraph 不再加 `1em 0` 上下 margin,避免与容器
-  /// 自己的 padding 叠加产生过大间距。
-  ///
-  /// 对齐 legacy `DiscourseHtmlContent(compact: true)` 用法。
+  /// 紧凑模式移除块列表的首尾边距，并缩小段落之间的间距。
   final bool compact;
 
   /// 截图模式 —— 分享成图等离屏渲染场景。为 true 时关掉大表格行虚拟化
@@ -274,6 +277,7 @@ class NodeFactory {
       svgBuilder: svgBuilder,
       onDownloadAttachment: onDownloadAttachment,
       baseTextStyle: nextStyle,
+      typographySpec: typographySpec,
       screenshotMode: screenshotMode,
       totalImagesInPost: totalImagesInPost,
       compact: true,
@@ -283,11 +287,194 @@ class NodeFactory {
     );
   }
 
+  /// 正文与容器共用块间折叠。分块时两侧各承担所需间距的一半。
+  Widget buildBlockList(
+    BuildContext context,
+    List<BlockNode> nodes, {
+    BlockNode? previousBlock,
+    BlockNode? nextBlock,
+    bool hasPreviousChunk = false,
+    bool hasNextChunk = false,
+    bool trimTop = false,
+    bool trimBottom = false,
+    CrossAxisAlignment crossAxisAlignment = CrossAxisAlignment.stretch,
+    MainAxisSize mainAxisSize = MainAxisSize.min,
+  }) {
+    final visible = nodes.where(_isVisibleBlock).toList(growable: false);
+    if (visible.isEmpty) return const SizedBox.shrink();
+    final em = _bodyStyle(context).fontSize!;
+    final first = visible.first;
+    final last = visible.last;
+    final top = trimTop
+        ? 0.0
+        : _edgeMarginEm(
+            first,
+            previousBlock,
+            top: true,
+            continuing: hasPreviousChunk,
+          );
+    final bottom = trimBottom
+        ? 0.0
+        : _edgeMarginEm(last, nextBlock, top: false, continuing: hasNextChunk);
+
+    double gapBefore(int index) {
+      if (index == 0) return top * em;
+      final previous = visible[index - 1];
+      final next = visible[index];
+      return _continues(previous, next)
+          ? 0
+          : blockGapEm(previous, next, compact: compact) * em;
+    }
+
+    final children = <Widget>[];
+    for (var i = 0; i < visible.length; i++) {
+      final block = visible[i];
+      final isLast = i == visible.length - 1;
+      final previous = i == 0 ? previousBlock : visible[i - 1];
+      final next = isLast ? nextBlock : visible[i + 1];
+      final leading = i > 0 && previous is HorizontalRuleNode
+          ? 0.0
+          : gapBefore(i);
+      final trailing = isLast ? bottom * em : 0.0;
+      final child = _buildSpacedBlock(
+        context,
+        block,
+        previous: previous,
+        next: next,
+        trimTop: i == 0 && trimTop,
+        trimBottom: isLast && trimBottom,
+      );
+      if (block is HorizontalRuleNode) {
+        // 分割线保留整块拖选命中区，间距仍只计入一次。
+        final padding = EdgeInsets.only(
+          top: leading,
+          bottom: isLast ? trailing : gapBefore(i + 1),
+        );
+        children.add(
+          child is SelectableObjectBlock
+              ? child.withPadding(padding)
+              : Padding(padding: padding, child: child),
+        );
+      } else {
+        if (leading > 0) children.add(SizedBox(height: leading));
+        children.add(child);
+        if (trailing > 0) children.add(SizedBox(height: trailing));
+      }
+    }
+
+    return Column(
+      crossAxisAlignment: crossAxisAlignment,
+      mainAxisSize: mainAxisSize,
+      children: children,
+    );
+  }
+
+  bool _isVisibleBlock(BlockNode block) => switch (block) {
+    FootnotesSectionNode(:final entries) =>
+      entries.isNotEmpty && (footnoteTapHandler == null || screenshotMode),
+    ImageGridNode(:final images) => images.isNotEmpty,
+    MathBlockNode(:final latex) => latex.isNotEmpty,
+    SvgNode(:final svgSource) => svgSource.trim().isNotEmpty,
+    _ => true,
+  };
+
+  double _edgeMarginEm(
+    BlockNode block,
+    BlockNode? other, {
+    required bool top,
+    required bool continuing,
+  }) {
+    if (top ? _continuesPrevious(block) : _continuesNext(block)) return 0;
+    if (other != null && _isVisibleBlock(other)) {
+      return (top
+              ? blockGapEm(other, block, compact: compact)
+              : blockGapEm(block, other, compact: compact)) /
+          2;
+    }
+    if (continuing) {
+      return fallbackBlockSeamEm(block, top: top, compact: compact);
+    }
+    return 0;
+  }
+
+  Widget _buildSpacedBlock(
+    BuildContext context,
+    BlockNode block, {
+    required BlockNode? previous,
+    required BlockNode? next,
+    required bool trimTop,
+    required bool trimBottom,
+  }) {
+    final continuesPrevious = _continues(previous, block);
+    final continuesNext = _continues(block, next);
+    final before = continuesPrevious
+        ? _chunkChildren(previous).where(_isVisibleBlock).lastOrNull
+        : null;
+    final after = continuesNext
+        ? _chunkChildren(next).where(_isVisibleBlock).firstOrNull
+        : null;
+    final trimInnerTop =
+        (trimTop && _continuesPrevious(block)) ||
+        (continuesPrevious && before == null);
+    final trimInnerBottom =
+        (trimBottom && _continuesNext(block)) ||
+        (continuesNext && after == null);
+    if (before != null || after != null || trimInnerTop || trimInnerBottom) {
+      return switch (block) {
+        BlockquoteNode() => buildBlockquote(
+          context,
+          block,
+          previous: before,
+          next: after,
+          trimTop: trimInnerTop,
+          trimBottom: trimInnerBottom,
+        ),
+        CalloutNode() => buildCallout(
+          context,
+          block,
+          previous: before,
+          next: after,
+          trimTop: trimInnerTop,
+          trimBottom: trimInnerBottom,
+        ),
+        _ => build(context, block, trimTop: trimTop, trimBottom: trimBottom),
+      };
+    }
+    return build(context, block, trimTop: trimTop, trimBottom: trimBottom);
+  }
+
+  static List<BlockNode> _chunkChildren(BlockNode? block) => switch (block) {
+    BlockquoteNode(:final children) || CalloutNode(:final children) => children,
+    _ => const [],
+  };
+
+  static BlockquoteChunkPos? _chunkPosition(BlockNode? block) =>
+      switch (block) {
+        BlockquoteNode(:final chunkPos) ||
+        CalloutNode(:final chunkPos) => chunkPos,
+        _ => null,
+      };
+
+  static bool _continuesPrevious(BlockNode? block) =>
+      switch (_chunkPosition(block)) {
+        BlockquoteChunkPos.mid || BlockquoteChunkPos.last => true,
+        _ => false,
+      };
+
+  static bool _continuesNext(BlockNode? block) =>
+      switch (_chunkPosition(block)) {
+        BlockquoteChunkPos.first || BlockquoteChunkPos.mid => true,
+        _ => false,
+      };
+
+  static bool _continues(BlockNode? previous, BlockNode? next) =>
+      previous.runtimeType == next.runtimeType &&
+      _continuesNext(previous) &&
+      _continuesPrevious(next);
+
   /// 入口 dispatch — sealed class exhaustive switch。
   ///
-  /// [trimTop]/[trimBottom]:把段落/标题的上/下外边距裁成 0。用于长帖分块时
-  /// 「切断单段落」的接缝(chunk 首/尾块)—— 让两片拼接处与连续渲染一致(无缝),
-  /// 同时不影响真正块边界的间距。仅对 Paragraph/Heading 生效(接缝块几乎都是)。
+  /// 块间距由 [buildBlockList] 处理。裁边参数仍传给自定义段落和标题。
   Widget build(
     BuildContext context,
     BlockNode node, {
@@ -308,7 +495,12 @@ class NodeFactory {
         trimBottom: trimBottom,
       ),
       ListNode() => buildList(context, node),
-      BlockquoteNode() => buildBlockquote(context, node),
+      BlockquoteNode() => buildBlockquote(
+        context,
+        node,
+        trimTop: trimTop && _continuesPrevious(node),
+        trimBottom: trimBottom && _continuesNext(node),
+      ),
       HorizontalRuleNode() => buildHorizontalRule(context, node),
       BlankLineNode() => buildBlankLine(context, node),
       CodeBlockNode() => buildCodeBlock(context, node),
@@ -316,7 +508,12 @@ class NodeFactory {
       SpoilerBlockNode() => buildSpoilerBlock(context, node),
       OneboxNode() => buildOnebox(context, node),
       DetailsNode() => buildDetails(context, node),
-      CalloutNode() => buildCallout(context, node),
+      CalloutNode() => buildCallout(
+        context,
+        node,
+        trimTop: trimTop && _continuesPrevious(node),
+        trimBottom: trimBottom && _continuesNext(node),
+      ),
       ImageGridNode() => buildImageGrid(context, node),
       FootnotesSectionNode() => buildFootnotesSection(context, node),
       LazyVideoNode() => buildLazyVideo(context, node),
@@ -366,70 +563,31 @@ class NodeFactory {
             chunkIndex: chunkIndex,
             text: objectText.text,
             copyText: objectText.copy,
+            padding: node is HorizontalRuleNode
+                ? EdgeInsets.symmetric(
+                    vertical: _bodyStyle(context).fontSize! *
+                        FluxdoTypographySpec.horizontalRuleSpacingEm,
+                  )
+                : EdgeInsets.zero,
             child: content,
           );
   }
 
-  /// 段落渲染 — InlineSpanText 自动管 GestureRecognizer 生命周期。
-  ///
-  /// 子类可 override 实现段落级别的定制(如调字号、加 margin)。
-  ///
-  /// margin 对齐 legacy(fwfh `_tagP` `1em 0` + 浏览器 CSS margin-collapsing):
-  /// 用 `em / 2` 做上下 padding,相邻两段累加正好 = `1em`(等同于 CSS
-  /// margin-collapsing 取一份的结果)。直接用 `em` 会让相邻段距离 `2em`。
-  /// **[compact] 模式下 margin 为 0**(嵌套在容器内,如 blockquote /
-  /// quote_card,容器自己已加 padding,不再叠加)。
+  /// 段落渲染。外边距由 [buildBlockList] 统一处理。
   Widget buildParagraph(
     BuildContext context,
     ParagraphNode node, {
     bool trimTop = false,
     bool trimBottom = false,
-  }) {
-    final theme = Theme.of(context);
-    final baseStyle =
-        baseTextStyle ?? theme.textTheme.bodyMedium ?? const TextStyle();
-    final em = baseStyle.fontSize ?? 14;
-    // image-only 段落(全是 ImageRun / LineBreakRun,无真文字)用更小的
-    // vertical padding。否则文本 margin 叠加 image 自身上下 padding,
-    // 与前后段距离过大,跟 fwfh margin-collapsing 行为差距明显。
-    final isImageOnly =
-        node.inlines.isNotEmpty &&
-        node.inlines.every((n) => n is ImageRun || n is LineBreakRun);
-    final vertical = compact
-        ? 0.0
-        : isImageOnly
-        ? 4.0
-        : em / 2;
-    return Padding(
-      padding: EdgeInsets.only(
-        top: trimTop ? 0 : vertical,
-        bottom: trimBottom ? 0 : vertical,
-      ),
-      child: InlineSpanText(
-        inlines: node.inlines,
-        baseStyle: baseStyle,
-        documentOrder: docOrderOf(node),
-        chunkIndex: chunkIndex,
-        textAlign: node.textAlign,
-        flattener: _inlineFlattener,
-        linkHandler: linkHandler,
-        onDownloadAttachment: onDownloadAttachment,
-        emojiImageBuilder: emojiImageBuilder,
-        mentionTapHandler: mentionTapHandler,
-        imageContentBuilder: imageContentBuilder,
-        footnoteTapHandler: footnoteTapHandler,
-        localDateBuilder: localDateBuilder,
+  }) => _buildTextBlock(
+    context,
+    node,
+    node.inlines,
+    _bodyStyle(context),
+    node.textAlign,
+  );
 
-        mathInlineBuilder: mathInlineBuilder,
-        totalImagesInPost: totalImagesInPost,
-      ),
-    );
-  }
-
-  /// 标题渲染 — 字号按 level 决定,默认值参考浏览器 UA stylesheet。
-  ///
-  /// h1=2em / h2=1.5em / h3=1.17em / h4=1em / h5=0.83em / h6=0.67em
-  /// 字重统一 bold。垂直 padding 按 CSS heading margin(em 倍数)。
+  /// 标题渲染。外边距由 [buildBlockList] 统一处理。
   Widget buildHeading(
     BuildContext context,
     HeadingNode node, {
@@ -437,57 +595,56 @@ class NodeFactory {
     bool trimBottom = false,
   }) {
     final theme = Theme.of(context);
-    final baseStyle =
-        baseTextStyle ?? theme.textTheme.bodyMedium ?? const TextStyle();
-    final em = baseStyle.fontSize ?? 14;
-    final headingStyle = FluxdoRenderStyle.of(
-      theme,
-    ).applyHeading(headingStyleFor(baseStyle, node.level));
-    final margin = em * kHeadingMargin[node.level - 1];
-    // 锚点注册包装:无 HeadingAnchorScope 时(编辑器/分享卡等)零开销,
-    // 话题阅读侧借它实现 TOC 跳转与 scroll-spy。
+    final headingStyle = FluxdoRenderStyle.of(theme).applyHeading(
+      headingStyleFor(
+        _bodyStyle(context),
+        node.level,
+        typographySpec: typographySpec,
+        colorScheme: theme.colorScheme,
+      ),
+    );
     return HeadingAnchorRegistrar(
       nodeId: node.id,
       chunkIndex: chunkIndex,
-      child: Padding(
-        padding: EdgeInsets.only(
-          top: trimTop ? 0 : margin,
-          bottom: trimBottom ? 0 : margin,
-        ),
-        child: InlineSpanText(
-          inlines: node.inlines,
-          baseStyle: headingStyle,
-          documentOrder: docOrderOf(node),
-          chunkIndex: chunkIndex,
-          textAlign: node.textAlign,
-          flattener: _inlineFlattener,
-          linkHandler: linkHandler,
-          onDownloadAttachment: onDownloadAttachment,
-          emojiImageBuilder: emojiImageBuilder,
-          mentionTapHandler: mentionTapHandler,
-          imageContentBuilder: imageContentBuilder,
-          footnoteTapHandler: footnoteTapHandler,
-          localDateBuilder: localDateBuilder,
-
-          mathInlineBuilder: mathInlineBuilder,
-          totalImagesInPost: totalImagesInPost,
-        ),
+      child: _buildTextBlock(
+        context,
+        node,
+        node.inlines,
+        headingStyle,
+        node.textAlign,
       ),
     );
   }
 
-  // heading 字号/间距常量移至 block_text_styles.dart(kHeadingScale/
-  // kHeadingMargin)—— 编辑端 EditableTextBlock 同源取用。
+  Widget _buildTextBlock(
+    BuildContext context,
+    BlockNode node,
+    List<InlineNode> inlines,
+    TextStyle baseStyle,
+    TextAlign? textAlign,
+  ) => InlineSpanText(
+    inlines: inlines,
+    baseStyle: FluxdoRenderStyle.of(Theme.of(context)).applyFontWeight(baseStyle),
+    documentOrder: docOrderOf(node),
+    chunkIndex: chunkIndex,
+    textAlign: textAlign,
+    flattener: _inlineFlattener,
+    linkHandler: linkHandler,
+    onDownloadAttachment: onDownloadAttachment,
+    emojiImageBuilder: emojiImageBuilder,
+    mentionTapHandler: mentionTapHandler,
+    imageContentBuilder: imageContentBuilder,
+    footnoteTapHandler: footnoteTapHandler,
+    localDateBuilder: localDateBuilder,
+    mathInlineBuilder: mathInlineBuilder,
+    totalImagesInPost: totalImagesInPost,
+  );
 
   /// 列表渲染 — `<ul>` / `<ol>`,可递归嵌套子 list。
   ///
   /// 布局复刻浏览器 `list-style-position: outside`(经 [HtmlListItem],
   /// 移植自 fwfh):marker 悬挂在 content 左缘外、右缘对齐、基线对齐、
   /// 自然宽度永不换行 → `9.`/`10.`/`100.` 点号竖直对齐,位数多时向左延伸。
-  ///
-  /// 缩进对齐 Discourse `.cooked` CSS:
-  ///   ul/ol: `margin: 1em 0 1em 1.25em; padding-inline-start: 1.25em`
-  ///   → 每层内容左缘 = 2.5em 累进;marker 悬挂在 padding 区内。
   ///
   /// 无序 marker 形状(按嵌套 depth,对齐浏览器 CSS list-style 级联):
   /// depth0 实心圆 disc / depth1 空心圆 circle / depth≥2 实心方块 square。
@@ -522,36 +679,25 @@ class NodeFactory {
     );
   }
 
-  /// 有序列表 marker 用 `FontFeature.tabularFigures`(等宽数字)
-  /// 避免 "1." 比 "10." 窄导致对齐错位。
-  ///
-  /// 嵌套子列表用 `ListItem.children` 持有,渲染时递归 buildList。
-  /// **嵌套层(depth > 0)跳过 outer vertical margin**:CSS 相邻 margin
-  /// 折叠取大,Flutter Column padding 累加 —— 不跳过会出现嵌套上 + 父 li 下
-  /// 的额外空白,视觉上像多了一行。
+  /// 列表缩进与条目间距以当前正文 em 为基准。
   Widget buildList(BuildContext context, ListNode node) {
-    final theme = Theme.of(context);
-    final baseStyle =
-        baseTextStyle ?? theme.textTheme.bodyMedium ?? const TextStyle();
-    final em = baseStyle.fontSize ?? 14;
-    // Discourse .cooked CSS:
-    //   ul/ol { margin: 1em 0 1em 1.25em; padding: 0 }
-    //   .cooked ul/ol { padding-inline-start: 1.25em }
-    // margin-left(1.25em) + padding-inline-start(1.25em) 合并到这一层
-    // Padding → 每层内容左缘 2.5em 累进;marker 悬挂在其中(HtmlListItem
-    // 负偏移绘制,落在 padding 区,不额外占位)。
+    final baseStyle = FluxdoRenderStyle.of(
+      Theme.of(context),
+    ).applyFontWeight(_bodyStyle(context));
+    final em = baseStyle.fontSize!;
+    final childFactory = _compactCopy();
     return Padding(
-      padding: EdgeInsets.fromLTRB(
-        em * 2.5,
-        node.depth == 0 ? em : 0,
-        0,
-        node.depth == 0 ? em : 0,
+      padding: EdgeInsetsDirectional.only(
+        start: em * typographySpec.listIndentEm(node.depth),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          for (int i = 0; i < node.items.length; i++)
-            _buildListItem(context, node, i, baseStyle),
+          for (var i = 0; i < node.items.length; i++) ...[
+            if (i > 0)
+              SizedBox(height: em * FluxdoTypographySpec.listItemSpacingEm),
+            _buildListItem(context, node, i, baseStyle, childFactory),
+          ],
         ],
       ),
     );
@@ -562,76 +708,86 @@ class NodeFactory {
     ListNode list,
     int index,
     TextStyle baseStyle,
+    NodeFactory childFactory,
   ) {
     final item = list.items[index];
     final markerStyle = baseStyle.copyWith(
-      height: 1.5,
       fontFeatures: list.ordered ? const [FontFeature.tabularFigures()] : null,
     );
     final markerColor =
         markerStyle.color ?? Theme.of(context).colorScheme.onSurface;
-    final textDirection = Directionality.of(context);
-
-    // 块级形态(li 含 h4/p/pre/blockquote 等):marker + Column(块级子,走
-    // compact factory 消除多余 margin)。如 FAQ 的 Q(h4)/A(p)分行。
-    // marker 与首块首行基线对齐由 HtmlListItem 完成(defaultComputeDistance
-    // ToFirstActualBaseline 沿 Column 首子取基线,heading 上 margin 自然计入)。
     final blocks = item.blocks;
-    if (blocks != null) {
-      final first = blocks.first;
-      final isHead = first is HeadingNode;
-      final blockMarkerStyle = markerStyle.copyWith(height: isHead ? 1.2 : 1.5);
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 4),
-        child: HtmlListItem(
-          textDirection: textDirection,
-          marker: _buildMarker(list, index, blockMarkerStyle, markerColor),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (final b in blocks) _compactCopy().build(context, b),
-            ],
-          ),
-        ),
-      );
-    }
-
-    final hasChildren = item.children != null;
-
-    // li 仅作嵌套列表包裹(无直接文本,如 <li><ol>…</ol><ul>…</ul></li>):
-    // marker 悬挂于嵌套子列表整体左缘外,与其首行基线对齐(浏览器行为:
-    // 外层 marker 与嵌套首项 marker/文本同一行)。
-    if (item.inlines.isEmpty && hasChildren) {
-      final children = item.children!;
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 4),
-        child: HtmlListItem(
-          textDirection: textDirection,
-          marker: _buildMarker(list, index, markerStyle, markerColor),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [for (final sub in children) buildList(context, sub)],
-          ),
-        ),
-      );
-    }
-
-    return Padding(
-      // 有嵌套子 list 时取消底部 padding,避免 inline 行和子 list 之间空一截
-      padding: EdgeInsets.fromLTRB(0, 4, 0, hasChildren ? 0 : 4),
-      child: Column(
+    final children = item.children;
+    final hasInline =
+        blocks == null && (item.inlines.isNotEmpty || children == null);
+    final content = switch ((blocks, hasInline)) {
+      (final blocks?, _) => childFactory.buildBlockList(context, blocks),
+      (_, true) => InlineSpanText(
+        inlines: item.inlines,
+        baseStyle: baseStyle,
+        documentOrder: docOrderOf(item),
+        chunkIndex: chunkIndex,
+        textAlign: list.textAlign,
+        flattener: _inlineFlattener,
+        linkHandler: linkHandler,
+        onDownloadAttachment: onDownloadAttachment,
+        emojiImageBuilder: emojiImageBuilder,
+        mentionTapHandler: mentionTapHandler,
+        imageContentBuilder: imageContentBuilder,
+        footnoteTapHandler: footnoteTapHandler,
+        localDateBuilder: localDateBuilder,
+        mathInlineBuilder: mathInlineBuilder,
+        totalImagesInPost: totalImagesInPost,
+      ),
+      _ => childFactory.buildBlockList(
+        context,
+        children!,
         crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          HtmlListItem(
-            textDirection: textDirection,
-            textAlign: list.textAlign,
-            marker: _buildMarker(list, index, markerStyle, markerColor),
-            child: InlineSpanText(
-              inlines: item.inlines,
-              baseStyle: baseStyle.copyWith(height: 1.5),
-              documentOrder: docOrderOf(item),
+      ),
+    };
+    final marked = HtmlListItem(
+      textDirection: Directionality.of(context),
+      textAlign: hasInline ? list.textAlign : null,
+      markerGap: baseStyle.fontSize! * typographySpec.listMarkerGapEm,
+      marker: _buildMarker(list, index, markerStyle, markerColor),
+      child: content,
+    );
+    if (!hasInline || children == null) return marked;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        marked,
+        childFactory.buildBlockList(
+          context,
+          children,
+          crossAxisAlignment: CrossAxisAlignment.start,
+        ),
+      ],
+    );
+  }
+
+  /// 定义列表使用半粗术语和缩进的释义，每条释义内部保留紧凑段距。
+  Widget buildDefinitionList(BuildContext context, DefinitionListNode node) {
+    final baseStyle = _bodyStyle(context);
+    final em = baseStyle.fontSize!;
+    final childFactory = _compactCopy();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var i = 0; i < node.items.length; i++) ...[
+          if (i > 0)
+            SizedBox(height: em * FluxdoTypographySpec.listItemSpacingEm),
+          if (node.items[i].term.isNotEmpty)
+            InlineSpanText(
+              inlines: node.items[i].term,
+              baseStyle: FluxdoRenderStyle.of(Theme.of(context))
+                  .applyFontWeight(
+                    baseStyle.copyWith(
+                      fontWeight: FluxdoTypographySpec.emphasisWeight,
+                    ),
+                  ),
+              documentOrder: docOrderOf(node.items[i]),
               chunkIndex: chunkIndex,
-              textAlign: list.textAlign,
               flattener: _inlineFlattener,
               linkHandler: linkHandler,
               onDownloadAttachment: onDownloadAttachment,
@@ -643,130 +799,83 @@ class NodeFactory {
               mathInlineBuilder: mathInlineBuilder,
               totalImagesInPost: totalImagesInPost,
             ),
-          ),
-          // 嵌套子 list 递归渲染
-          if (hasChildren)
-            for (final sub in item.children!) buildList(context, sub),
+          for (final dd in node.items[i].definitions)
+            Padding(
+              padding: EdgeInsetsDirectional.only(start: em * 1.25),
+              child: childFactory.buildBlockList(context, dd),
+            ),
         ],
-      ),
+      ],
     );
   }
 
-  /// 定义列表渲染 — `<dl>`:dt(术语,常规字重)+ dd(释义,左缩进 1.25em)。
-  ///
-  /// 样式对齐 Discourse `.cooked` CSS(与 ul/ol 同一体系):
-  ///   dl: 上下外边距(此处 8,与旧档一致)
-  ///   dt: 块级、字重正常(**不加粗**,对齐浏览器默认 dt)
-  ///   dd: 块级、`margin: 1em 0 1em 1.25em`(Discourse 覆盖了 UA 默认 40px;
-  ///       dd 无 padding-inline-start,故缩进 = 1.25em,比 ul/ol 的 2.5em 浅)
-  /// dd 内块级子节点走 _compactCopy()(消除嵌套 paragraph 的多余上下 margin,
-  /// 与 li 块级形态 / blockquote 子节点一致)。
-  Widget buildDefinitionList(BuildContext context, DefinitionListNode node) {
-    final theme = Theme.of(context);
-    final baseStyle =
-        baseTextStyle ?? theme.textTheme.bodyMedium ?? const TextStyle();
-    final em = baseStyle.fontSize ?? 14;
-    final childFactory = _compactCopy();
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (final item in node.items) ...[
-            // dt 术语行:常规字重(不加粗),行高 1.5,跟随正文色。
-            if (item.term.isNotEmpty)
-              Padding(
-                padding: EdgeInsets.symmetric(vertical: em * 0.25),
-                child: InlineSpanText(
-                  inlines: item.term,
-                  baseStyle: baseStyle.copyWith(height: 1.5),
-                  documentOrder: docOrderOf(item),
-                  chunkIndex: chunkIndex,
-                  flattener: _inlineFlattener,
-                  linkHandler: linkHandler,
-                  onDownloadAttachment: onDownloadAttachment,
-                  emojiImageBuilder: emojiImageBuilder,
-                  mentionTapHandler: mentionTapHandler,
-                  imageContentBuilder: imageContentBuilder,
-                  footnoteTapHandler: footnoteTapHandler,
-                  localDateBuilder: localDateBuilder,
-                  mathInlineBuilder: mathInlineBuilder,
-                  totalImagesInPost: totalImagesInPost,
-                ),
-              ),
-            // dd 释义:左缩进 1.25em(Discourse dd margin-left),块级子节点走
-            // compact factory。
-            for (final dd in item.definitions)
-              Padding(
-                padding: EdgeInsets.only(left: em * 1.25),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (final b in dd) childFactory.build(context, b),
-                  ],
-                ),
-              ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  /// 引用块渲染 — `<blockquote>`,内部 BlockNode 递归 build。
-  ///
-  /// 样式对齐 legacy(`blockquote_builder.dart` 普通引用分支):
-  ///   margin 上下 8
-  ///   padding L 12 / 上下 8 / R 12
-  ///   背景 colorScheme.surfaceContainerHighest @ 0.3
-  ///   左边 4px outline 竖条
-  ///   右上 / 右下 圆角 4
-  ///
-  /// 子节点用 DefaultTextStyle 注入 onSurfaceVariant + height 1.5,
-  /// 这样子 ParagraphNode 渲染时跟随这个色调(让引用块整体偏次要文本色)。
-  ///
-  /// **装饰下放**:大引用块被拆成多 sliver 片时,每片重套本装饰并按 [node.chunkPos]
-  /// 出连续效果 —— 左条 + 背景每片都画(堆叠连续),仅首片留上外边距/上圆角、
-  /// 尾片留下外边距/下圆角,中间片无外边距无圆角无缝拼接。whole = 完整引用块。
-  Widget buildBlockquote(BuildContext context, BlockquoteNode node) {
+  /// 引用续片共用装饰，片间正文间距位于竖条及背景内。
+  Widget buildBlockquote(
+    BuildContext context,
+    BlockquoteNode node, {
+    BlockNode? previous,
+    BlockNode? next,
+    bool trimTop = false,
+    bool trimBottom = false,
+  }) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final renderStyle = FluxdoRenderStyle.of(theme);
-    final pos = node.chunkPos;
-    final isFirst =
-        pos == BlockquoteChunkPos.whole || pos == BlockquoteChunkPos.first;
-    final isLast =
-        pos == BlockquoteChunkPos.whole || pos == BlockquoteChunkPos.last;
-    return Padding(padding: EdgeInsets.only(top: isFirst ? 8 : 0, bottom: isLast ? 8 : 0), child: ClipRSuperellipse(borderRadius: BorderRadius.only(
-          topRight: isFirst ? FluxdoRenderShapes.current.radius(4) : Radius.zero,
-          bottomRight: isLast ? FluxdoRenderShapes.current.radius(4) : Radius.zero,
-        ),child: Container(padding: EdgeInsets.fromLTRB(12, isFirst ? 8 : 0, 12, isLast ? 8 : 0),decoration: BoxDecoration(color: renderStyle.quoteBackground ? scheme.surfaceContainerHighest.withValues(alpha: 0.3) : null,border: Border(left: BorderSide(color: scheme.outline, width: renderStyle.quoteBarWidth))),child: DefaultTextStyle.merge(
-        style: TextStyle(color: scheme.onSurfaceVariant, height: 1.5),
+    final isFirst = !_continuesPrevious(node);
+    final isLast = !_continuesNext(node);
+    final childFactory = _compactCopy(
+      baseTextStyle: _bodyStyle(
+        context,
+      ).copyWith(color: scheme.onSurfaceVariant),
+    );
+    return ClipRSuperellipse(
+      borderRadius: BorderRadius.only(
+        topRight: isFirst ? FluxdoRenderShapes.current.radius(4) : Radius.zero,
+        bottomRight: isLast
+            ? FluxdoRenderShapes.current.radius(4)
+            : Radius.zero,
+      ),
+      child: Container(
+        padding: EdgeInsets.fromLTRB(14, isFirst ? 10 : 0, 14, isLast ? 10 : 0),
+        decoration: BoxDecoration(
+          color: renderStyle.quoteBackground
+              ? scheme.surfaceContainerHighest.withValues(alpha: 0.3)
+              : null,
+          border: Border(
+            left: BorderSide(
+              color: scheme.outline,
+              width: renderStyle.quoteBarWidth,
+            ),
+          ),
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (isFirst && node.aiGenerated) const AiContentBadge(),
-            // 容器内子节点走 compact factory(消除嵌套 paragraph 多余 margin)
-            for (final child in node.children)
-              _compactCopy().build(context, child),
+            childFactory.buildBlockList(
+              context,
+              node.children,
+              previousBlock: previous,
+              nextBlock: next,
+              hasPreviousChunk: !isFirst,
+              hasNextChunk: !isLast,
+              trimTop: trimTop,
+              trimBottom: trimBottom,
+            ),
           ],
         ),
-      ))));
-  }
-
-  /// 分割线 — `<hr>`。
-  ///
-  /// 样式对齐 legacy:vertical padding 12 + 1px 高线 +
-  /// `colorScheme.outlineVariant @ 0.5`(派生)。
-  Widget buildHorizontalRule(BuildContext context, HorizontalRuleNode node) {
-    final scheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 12),
-      child: Container(
-        height: 1,
-        color: scheme.outlineVariant.withValues(alpha: 0.5),
       ),
     );
   }
+
+  /// 分割线的外边距由块列表统一处理。
+  Widget buildHorizontalRule(BuildContext context, HorizontalRuleNode node) =>
+      Container(
+        height: 1,
+        color: Theme.of(
+          context,
+        ).colorScheme.outlineVariant.withValues(alpha: 0.5),
+      );
 
   /// 底部脚注区渲染 — `<section class="footnotes">`。
   ///
@@ -774,9 +883,9 @@ class NodeFactory {
   /// 截图无法点击，或宿主未接入弹层时，保留分隔线及编号列表供阅读。
   ///
   /// 样式(锚定 Discourse 网页 ol.footnotes-list 语义 + 子包既有 token):
-  ///   分隔线:同 buildHorizontalRule(outlineVariant@0.5,上下各 12,但合并到本区顶部)
+  ///   分隔线使用与 buildHorizontalRule 相同的颜色
   ///   编号槽:宽 22(对齐 buildList ordered markerWidth),次要色 onSurfaceVariant
-  ///   正文:InlineSpanText(bodyMedium，次要色，height 1.5,小一号 0.92em)
+  ///   正文:InlineSpanText(bodyMedium，次要色，继承正文行高，小一号 0.92em)
   ///   条目间距:上下各 4(对齐 buildList li)
   ///
   /// entries 为空 → SizedBox.shrink()(退化为隐藏,行为同 legacy)。
@@ -790,13 +899,11 @@ class NodeFactory {
     }
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final base =
-        baseTextStyle ?? theme.textTheme.bodyMedium ?? const TextStyle();
+    final base = FluxdoRenderStyle.of(theme).applyFontWeight(_bodyStyle(context));
     // 脚注正文比正文小一号(对齐网页 footnotes 字号习惯),次要色。
     final bodyStyle = base.copyWith(
       fontSize: (base.fontSize ?? 14) * 0.92,
       color: scheme.onSurfaceVariant,
-      height: 1.5,
     );
     final numStyle = bodyStyle.copyWith(
       fontFeatures: const [FontFeature.tabularFigures()],
@@ -861,17 +968,13 @@ class NodeFactory {
   /// 高度取一个 em(≈ 一个空 `<p>` 的 margin 贡献,实测对齐 fwfh:块间一个
   /// 空段落 ≈ +1em)。连续多个叠加成多行留白。纯 SizedBox,不参与选区。
   Widget buildBlankLine(BuildContext context, BlankLineNode node) {
-    final baseStyle =
-        baseTextStyle ??
-        Theme.of(context).textTheme.bodyMedium ??
-        const TextStyle();
-    return SizedBox(height: baseStyle.fontSize ?? 14);
+    return SizedBox(height: _bodyStyle(context).fontSize);
   }
 
   /// 代码块渲染 — `<pre><code>`。
   ///
   /// 视觉对齐 legacy `code_block_builder.dart`(简化版,无行号/全屏/分享):
-  ///   外:Container 灰底 surfaceContainer + 圆角 8 + margin 上下 8
+  ///   外:Container 灰底 surfaceContainer + 圆角 8
   ///   顶栏:Row(语言 chip(灰色文字 12px 左对齐)+ 复制按钮)
   ///   主体:横向 SingleChildScrollView + monospace 内容
   ///
@@ -924,8 +1027,13 @@ class NodeFactory {
     final scheme = theme.colorScheme;
     final langLabel = (node.language ?? 'TEXT').toUpperCase();
     return Container(
-      margin: const EdgeInsets.symmetric(vertical: 8),
-      decoration: ShapeDecoration(color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(8), side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.5)),),),
+      decoration: ShapeDecoration(
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
+        shape: RoundedSuperellipseBorder(
+          borderRadius: context.renderShapes.borderRadius(8),
+          side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.5)),
+        ),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
@@ -973,12 +1081,10 @@ class NodeFactory {
   Widget buildQuoteCard(BuildContext context, QuoteCardNode node) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final baseBody =
-        baseTextStyle ?? theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseBody = _bodyStyle(context);
     final quoteBodyStyle = baseBody.copyWith(
       color: scheme.onSurfaceVariant,
-      fontSize: baseBody.fontSize != null ? baseBody.fontSize! * 0.93 : null,
-      height: 1.48,
+      fontSize: baseBody.fontSize! * 0.93,
     );
     Widget layout({
       Widget? trailing,
@@ -1023,18 +1129,7 @@ class NodeFactory {
       }
       if (body == null && node.children.isNotEmpty) {
         final factory = _compactCopy(baseTextStyle: quoteBodyStyle);
-        body = DefaultTextStyle.merge(
-          style: quoteBodyStyle,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (var i = 0; i < node.children.length; i++) ...[
-                if (i > 0) const SizedBox(height: 5),
-                factory.build(context, node.children[i]),
-              ],
-            ],
-          ),
-        );
+        body = factory.buildBlockList(context, node.children);
       }
       return RenderQuoteCard(
         quote: node,
@@ -1065,13 +1160,7 @@ class NodeFactory {
   /// 状态由 _SpoilerBlockWidget 内部管。
   Widget buildSpoilerBlock(BuildContext context, SpoilerBlockNode node) {
     return _SpoilerBlockWidget(
-      // spoiler 内子节点走 compact factory(消除嵌套 paragraph 多余 margin)
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (final c in node.children) _compactCopy().build(context, c),
-        ],
-      ),
+      child: _compactCopy().buildBlockList(context, node.children),
     );
   }
 
@@ -1128,7 +1217,7 @@ class NodeFactory {
   /// 折叠块渲染 — `<details>`。
   ///
   /// 视觉对齐 legacy `details_builder.dart`:
-  ///   外:margin 上下 8 + outline 边框 + 圆角 8
+  ///   外:outline 边框 + 圆角 8
   ///   头:可点击灰底 + 旋转箭头(0 → 0.25 turns)+ summary 文本
   ///   体:具备解析期预分配 docOrder 表时折叠态惰性不构树；展开 heightFactor
   ///      0→1 动画 200ms easeInOut，反向到 dismissed 后卸载正文。
@@ -1142,27 +1231,13 @@ class NodeFactory {
         aiGenerated: node.aiGenerated,
         summary: node.summary,
         initiallyOpen: node.initiallyOpen,
-        bodyBuilder: (bodyContext) {
-          // 子节点递归走 compact factory(消除嵌套 paragraph 多余 margin)
-          final childFactory = _compactCopy();
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (final c in node.children) childFactory.build(bodyContext, c),
-            ],
-          );
-        },
+        bodyBuilder: (bodyContext) =>
+            _compactCopy().buildBlockList(bodyContext, node.children),
       );
     }
 
-    // 无预分配 docOrder 表：同步构建正文，保证 _fallbackDocOrders 按原文档序分配。
-    final childFactory = _compactCopy();
-    final eagerBody = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        for (final c in node.children) childFactory.build(context, c),
-      ],
-    );
+    // 无预分配 docOrder 表时同步构建正文，保持原文档序。
+    final eagerBody = _compactCopy().buildBlockList(context, node.children);
     return _DetailsWidget(
       aiGenerated: node.aiGenerated,
       summary: node.summary,
@@ -1174,14 +1249,21 @@ class NodeFactory {
   /// Obsidian Callout 渲染 — `<blockquote>[!type]+title</blockquote>`。
   ///
   /// 视觉对齐 legacy `callout_builder.dart`:
-  ///   margin 上下 8 + 主色 @ 10% 背景 + 左 4px 主色竖条 + 右上右下圆角 4
+  ///   主色 @ 10% 背景 + 左 3px 主色竖条 + 右上右下圆角 4
   ///   头:Row(icon 18 + 标题 titleSmall(主色)+ 可折叠箭头)
-  ///   体:Padding(12, 8, 12, 12) + DefaultTextStyle(onSurfaceVariant + 1.5)
+  ///   体:Padding(14, 8, 14, 12) + 次要正文色
   ///   可折叠:头部 InkWell + heightFactor 200ms easeIn + 箭头 0→0.5 turns
   ///
   /// 简化:不支持 titleHtml(legacy 几乎都是纯文本标题);[CalloutKind.unknown]
   /// 时用 typeRaw 首字母大写作为默认标题(对齐 legacy 兜底分支)。
-  Widget buildCallout(BuildContext context, CalloutNode node) {
+  Widget buildCallout(
+    BuildContext context,
+    CalloutNode node, {
+    BlockNode? previous,
+    BlockNode? next,
+    bool trimTop = false,
+    bool trimBottom = false,
+  }) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final config = _calloutConfigFor(
@@ -1224,28 +1306,26 @@ class NodeFactory {
           )
         : Text(titleText, style: titleStyle);
 
-    // 装饰下放(同 blockquote):大 callout 拆片时,左条+主色背景每片都画(连续),
-    // 仅首片留上外边距/上圆角/标题头、尾片留下外边距/下圆角,中间片无缝拼接。
-    // 可折叠 callout 不拆(折叠态本就懒构建),恒为 whole。
-    final pos = node.chunkPos;
-    final isFirst =
-        pos == BlockquoteChunkPos.whole || pos == BlockquoteChunkPos.first;
-    final isLast =
-        pos == BlockquoteChunkPos.whole || pos == BlockquoteChunkPos.last;
-
+    final isFirst = !_continuesPrevious(node);
+    final isLast = !_continuesNext(node);
     Widget? bodyWidget;
     if (hasBody) {
-      final childFactory = _compactCopy();
+      final childFactory = _compactCopy(
+        baseTextStyle: _bodyStyle(
+          context,
+        ).copyWith(color: scheme.onSurfaceVariant),
+      );
       bodyWidget = Padding(
-        padding: EdgeInsets.fromLTRB(12, isFirst ? 8 : 0, 12, isLast ? 12 : 0),
-        child: DefaultTextStyle.merge(
-          style: TextStyle(color: scheme.onSurfaceVariant, height: 1.5),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (final c in node.children) childFactory.build(context, c),
-            ],
-          ),
+        padding: EdgeInsets.fromLTRB(14, isFirst ? 8 : 0, 14, isLast ? 12 : 0),
+        child: childFactory.buildBlockList(
+          context,
+          node.children,
+          previousBlock: previous,
+          nextBlock: next,
+          hasPreviousChunk: !isFirst,
+          hasNextChunk: !isLast,
+          trimTop: trimTop,
+          trimBottom: trimBottom,
         ),
       );
     }
@@ -1260,32 +1340,42 @@ class NodeFactory {
     }
 
     // 不可折叠 / 无内容形态(支持装饰下放位置感知)
-    return Padding(padding: EdgeInsets.only(top: isFirst ? 8 : 0, bottom: isLast ? 8 : 0), child: ClipRSuperellipse(borderRadius: BorderRadius.only(
-          topRight: isFirst ? FluxdoRenderShapes.current.radius(4) : Radius.zero,
-          bottomRight: isLast ? FluxdoRenderShapes.current.radius(4) : Radius.zero,
-        ),child: Container(decoration: BoxDecoration(color: config.color.withValues(alpha: 0.1),border: Border(left: BorderSide(color: config.color, width: 4))),child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // 标题头只在首片(whole / first)出现。
-          if (isFirst)
-            Padding(
-              padding: EdgeInsets.fromLTRB(12, 8, 12, hasBody ? 0 : 8),
-              child: _CalloutTitleRow(
-                config: config,
-                titleWidget: titleWidget,
-                foldable: false,
+    return ClipRSuperellipse(
+      borderRadius: BorderRadius.only(
+        topRight: isFirst ? FluxdoRenderShapes.current.radius(4) : Radius.zero,
+        bottomRight: isLast
+            ? FluxdoRenderShapes.current.radius(4)
+            : Radius.zero,
+      ),
+      child: Container(
+        decoration: BoxDecoration(
+          color: config.color.withValues(alpha: 0.1),
+          border: Border(left: BorderSide(color: config.color, width: 3)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // 标题头只在首片(whole / first)出现。
+            if (isFirst)
+              Padding(
+                padding: EdgeInsets.fromLTRB(12, 8, 12, hasBody ? 0 : 8),
+                child: _CalloutTitleRow(
+                  config: config,
+                  titleWidget: titleWidget,
+                  foldable: false,
+                ),
               ),
-            ),
-          ?bodyWidget,
-        ],
-      ))));
+            ?bodyWidget,
+          ],
+        ),
+      ),
+    );
   }
 
   /// 图片网格渲染 — `<div class="d-image-grid">`(对齐 legacy
   /// `image_grid_builder.dart`)。
   ///
   /// 视觉:
-  ///   外:Padding vertical 8
   ///   主体:LayoutBuilder + Wrap(spacing 6, runSpacing 6)
   ///     列宽 = (avail - (cols-1)*6) / cols
   ///     瓦片高 = 宽 * (h/w) clamp 80..300;无尺寸时 = 宽 * 0.75
@@ -1318,21 +1408,18 @@ class NodeFactory {
       final custom = imageGridBuilder?.call(context, node);
       if (custom != null) return custom;
       // fallback:单列 + 大图(子包不实现真 carousel,见类文档)。
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            for (final img in node.images)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: ClipRSuperellipse(
-                  borderRadius: context.renderShapes.borderRadius(4),
-                  child: builder(context, img, totalImagesInPost),
-                ),
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final img in node.images)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: ClipRSuperellipse(
+                borderRadius: context.renderShapes.borderRadius(4),
+                child: builder(context, img, totalImagesInPost),
               ),
-          ],
-        ),
+            ),
+        ],
       );
     }
     // 瀑布流(官方 columns.js + d-image-grid.scss 逐条对齐):
@@ -1345,54 +1432,48 @@ class NodeFactory {
     //   列尾错落的"纯瀑布"不是官方形态;
     // - 瓦片间距 6px(官方 $grid-column-gap)。
     if (node.images.length < 2) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: builder(context, node.images.single, totalImagesInPost),
-      );
+      return builder(context, node.images.single, totalImagesInPost);
     }
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          const spacing = 6.0;
-          final cols = gridColumnCount(
-            node.images.length,
-            node.columns,
-            availableWidth: constraints.maxWidth,
-          );
-          final colWidth = (constraints.maxWidth - (cols - 1) * spacing) / cols;
-          final columns = distributeGridImages(node.images, cols);
-          final heights = gridEqualizedTileHeights(columns, colWidth, spacing);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const spacing = 6.0;
+        final cols = gridColumnCount(
+          node.images.length,
+          node.columns,
+          availableWidth: constraints.maxWidth,
+        );
+        final colWidth = (constraints.maxWidth - (cols - 1) * spacing) / cols;
+        final columns = distributeGridImages(node.images, cols);
+        final heights = gridEqualizedTileHeights(columns, colWidth, spacing);
 
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              for (var c = 0; c < cols; c++) ...[
-                if (c > 0) const SizedBox(width: spacing),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      for (var r = 0; r < columns[c].length; r++)
-                        Padding(
-                          padding: EdgeInsets.only(
-                            bottom: r == columns[c].length - 1 ? 0 : spacing,
-                          ),
-                          child: _GridTile(
-                            image: columns[c][r].$2,
-                            tileHeight: heights[c][r],
-                            imageContentBuilder: builder,
-                            totalImagesInPost: totalImagesInPost,
-                          ),
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (var c = 0; c < cols; c++) ...[
+              if (c > 0) const SizedBox(width: spacing),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (var r = 0; r < columns[c].length; r++)
+                      Padding(
+                        padding: EdgeInsets.only(
+                          bottom: r == columns[c].length - 1 ? 0 : spacing,
                         ),
-                    ],
-                  ),
+                        child: _GridTile(
+                          image: columns[c][r].$2,
+                          tileHeight: heights[c][r],
+                          imageContentBuilder: builder,
+                          totalImagesInPost: totalImagesInPost,
+                        ),
+                      ),
+                  ],
                 ),
-              ],
+              ),
             ],
-          );
-        },
-      ),
+          ],
+        );
+      },
     );
   }
 
@@ -1400,7 +1481,7 @@ class NodeFactory {
   /// `lazy_video_builder.dart::_buildThumbnail`)。
   ///
   /// 视觉:
-  ///   Padding vertical 8 + ClipRSuperellipse 圆角 8 + 黑底容器
+  ///   ClipRSuperellipse 圆角 8 + 黑底容器
   ///   主体:AspectRatio 16:9 缩略图 + 中央播放按钮(品牌色 60×42 圆角 8)
   ///   底部:标题栏(灰底 surfaceContainerHighest @ 0.5,可点跳 url)
   ///
@@ -1478,7 +1559,7 @@ class NodeFactory {
   /// 表格渲染 — `<table>`(对齐 legacy `table_builder.dart`)。
   ///
   /// 视觉:
-  ///   外:margin v8 + Container outline 边框 + 圆角 8
+  ///   外:Container outline 边框 + 圆角 8
   ///   水平 SingleChildScrollView(列宽超出屏幕宽时滚动)
   ///   表头:surfaceContainerHighest 灰底 + 加粗
   ///   每 cell:fixed 列宽(预算 60..200 clamp,前 10 行采样 TextPainter)
@@ -1503,7 +1584,7 @@ class NodeFactory {
   ///
   /// **优先 [policyBuilder]** — 主项目注入完整交互(接受/撤销按钮 +
   /// API 调用 + 已接受用户列表);返回 null 时画 fallback 卡片:
-  ///   外:边框容器 + 圆角 8 + margin v8
+  ///   外:边框容器 + 圆角 8
   ///   body:子节点走 _compactCopy
   ///   footer:横分隔线 + 静态 acceptLabel 按钮(占位,无作用)
   Widget buildPolicy(BuildContext context, PolicyNode node) {
@@ -1536,26 +1617,23 @@ class NodeFactory {
   /// `math_builder.dart::buildMathBlock`)。
   ///
   /// 优先调主项目 [mathBlockBuilder](注入 flutter_math_fork.Math.tex);
-  /// 返回 null 时画 fallback:Padding v8 + Center + 水平 SingleChildScrollView
+  /// 返回 null 时画 fallback:Center + 水平 SingleChildScrollView
   /// + monospace `$latex$` 原文(对齐 legacy onErrorFallback)。
   Widget buildMathBlock(BuildContext context, MathBlockNode node) {
     if (node.latex.isEmpty) return const SizedBox.shrink();
     final custom = mathBlockBuilder?.call(context, node);
     if (custom != null) return custom;
     final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Center(
-        child: SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Text(
-            r'$' + node.latex + r'$',
-            style: TextStyle(
-              fontFamily: 'FiraCode',
-              fontFamilyFallback: const ['monospace', 'Menlo', 'Courier'],
-              fontSize: 16,
-              color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
-            ),
+    return Center(
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Text(
+          r'$' + node.latex + r'$',
+          style: TextStyle(
+            fontFamily: 'FiraCode',
+            fontFamilyFallback: const ['monospace', 'Menlo', 'Courier'],
+            fontSize: 16,
+            color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
           ),
         ),
       ),
@@ -1575,29 +1653,28 @@ class NodeFactory {
     // 子包 fallback:不引 jovial_svg,只画占位(对齐 image/iframe fallback 风格)。
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Container(
-        height: 96,
-        alignment: Alignment.center,
-        decoration: ShapeDecoration(color: scheme.surfaceContainerHighest.withValues(alpha: 0.3),shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(8), side: BorderSide(color: scheme.outlineVariant),),),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.image_outlined,
-              size: 28,
+    return Container(
+      height: 96,
+      alignment: Alignment.center,
+      decoration: ShapeDecoration(
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.3),
+        shape: RoundedSuperellipseBorder(
+          borderRadius: context.renderShapes.borderRadius(8),
+          side: BorderSide(color: scheme.outlineVariant),
+        ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.image_outlined, size: 28, color: scheme.onSurfaceVariant),
+          const SizedBox(height: 4),
+          Text(
+            'SVG',
+            style: theme.textTheme.labelSmall?.copyWith(
               color: scheme.onSurfaceVariant,
             ),
-            const SizedBox(height: 4),
-            Text(
-              'SVG',
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: scheme.onSurfaceVariant,
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -1623,63 +1700,65 @@ class _LazyVideoThumbnailCard extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final brand = _brandColorFor(node.provider);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: ClipRSuperellipse(
-        borderRadius: context.renderShapes.borderRadius(8),
-        child: Container(
-          color: Colors.black,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // 缩略图 + 中央播放按钮
-              ContentTapTarget(
-                onTap: onTap,
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    AspectRatio(
-                      aspectRatio: 16 / 9,
-                      child: node.thumbnailUrl.isNotEmpty
-                          ? Image.network(
-                              node.thumbnailUrl,
-                              fit: BoxFit.cover,
-                              errorBuilder: (_, _, _) =>
-                                  const _VideoPlaceholder(),
-                            )
-                          : const _VideoPlaceholder(),
-                    ),
-                    Container(
-                      width: 60,
-                      height: 42,
-                      decoration: ShapeDecoration(color: brand.withValues(alpha: 0.9),shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(8), ),),
-                      child: const Icon(
-                        Icons.play_arrow_rounded,
-                        color: Colors.white,
-                        size: 32,
+    return ClipRSuperellipse(
+      borderRadius: context.renderShapes.borderRadius(8),
+      child: Container(
+        color: Colors.black,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // 缩略图 + 中央播放按钮
+            ContentTapTarget(
+              onTap: onTap,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  AspectRatio(
+                    aspectRatio: 16 / 9,
+                    child: node.thumbnailUrl.isNotEmpty
+                        ? Image.network(
+                            node.thumbnailUrl,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) =>
+                                const _VideoPlaceholder(),
+                          )
+                        : const _VideoPlaceholder(),
+                  ),
+                  Container(
+                    width: 60,
+                    height: 42,
+                    decoration: ShapeDecoration(
+                      color: brand.withValues(alpha: 0.9),
+                      shape: RoundedSuperellipseBorder(
+                        borderRadius: context.renderShapes.borderRadius(8),
                       ),
                     ),
-                  ],
+                    child: const Icon(
+                      Icons.play_arrow_rounded,
+                      color: Colors.white,
+                      size: 32,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (node.title.isNotEmpty)
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
+                child: Text(
+                  node.title,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: node.url.isNotEmpty ? scheme.primary : null,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
-              if (node.title.isNotEmpty)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 8,
-                  ),
-                  color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
-                  child: Text(
-                    node.title,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: node.url.isNotEmpty ? scheme.primary : null,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-            ],
-          ),
+          ],
         ),
       ),
     );
@@ -1759,8 +1838,13 @@ class _DefaultOneboxCard extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     return Container(
-      margin: const EdgeInsets.symmetric(vertical: 8),
-      decoration: ShapeDecoration(color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(8), side: BorderSide(color: scheme.outlineVariant, width: 1),),),
+      decoration: ShapeDecoration(
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
+        shape: RoundedSuperellipseBorder(
+          borderRadius: context.renderShapes.borderRadius(8),
+          side: BorderSide(color: scheme.outlineVariant, width: 1),
+        ),
+      ),
       child: Material(
         color: Colors.transparent,
         child: InkWell(
@@ -2133,13 +2217,7 @@ class _SpoilerBlockWidgetState extends State<_SpoilerBlockWidget>
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     if (spoilerRevealed) {
-      // 揭示后**不再回遮**(二次点击隐藏已移除)—— 方便选中/复制文本、
-      // 点 spoiler 内图片看大图。揭示态与遮蔽态**同几何**(都只内容 +
-      // 上下 8 margin)→ 切换不抖动。
-      return Container(
-        margin: const EdgeInsets.symmetric(vertical: 8),
-        child: widget.child,
-      );
+      return widget.child;
     }
     // 未揭示:隐藏内容撑尺寸 + 上层遮罩(shader 粒子云 / reduce-motion 静态
     // 灰块)。点击触发涟漪揭开动画(Telegram 同款:圆形裁剪自点击处扩散,
@@ -2167,47 +2245,44 @@ class _SpoilerBlockWidgetState extends State<_SpoilerBlockWidget>
       behavior: HitTestBehavior.opaque,
       onTapDown: (d) => _tapDownPosition = d.localPosition,
       onTap: _onTap,
-      child: Container(
-        margin: const EdgeInsets.symmetric(vertical: 8),
-        child: ClipRSuperellipse(
-          borderRadius: context.renderShapes.borderRadius(4),
-          child: Stack(
-            fit: StackFit.passthrough,
-            children: [
-              // 内容层:遮蔽时不可见撑尺寸;揭开动画中随圆形裁剪逐步显形。
-              if (spoilerRevealing)
-                ValueListenableBuilder<double>(
-                  valueListenable: spoilerRevealProgress,
-                  builder: (context, progress, child) => ClipPath(
-                    clipper: SpoilerRevealClipper(
-                      origin: spoilerRevealOrigin ?? Offset.zero,
-                      progress: progress,
-                    ),
-                    child: child,
+      child: ClipRSuperellipse(
+        borderRadius: context.renderShapes.borderRadius(4),
+        child: Stack(
+          fit: StackFit.passthrough,
+          children: [
+            // 内容层:遮蔽时不可见撑尺寸;揭开动画中随圆形裁剪逐步显形。
+            if (spoilerRevealing)
+              ValueListenableBuilder<double>(
+                valueListenable: spoilerRevealProgress,
+                builder: (context, progress, child) => ClipPath(
+                  clipper: SpoilerRevealClipper(
+                    origin: spoilerRevealOrigin ?? Offset.zero,
+                    progress: progress,
                   ),
-                  child: widget.child,
-                )
-              else
-                Visibility(
-                  visible: false,
-                  maintainSize: true,
-                  maintainAnimation: true,
-                  maintainState: true,
-                  child: widget.child,
+                  child: child,
                 ),
-              // 遮罩层:揭开动画中整体淡出。
-              Positioned.fill(
-                child: spoilerRevealing
-                    ? ValueListenableBuilder<double>(
-                        valueListenable: spoilerRevealProgress,
-                        builder: (context, progress, child) =>
-                            Opacity(opacity: 1.0 - progress, child: child),
-                        child: mask,
-                      )
-                    : mask,
+                child: widget.child,
+              )
+            else
+              Visibility(
+                visible: false,
+                maintainSize: true,
+                maintainAnimation: true,
+                maintainState: true,
+                child: widget.child,
               ),
-            ],
-          ),
+            // 遮罩层:揭开动画中整体淡出。
+            Positioned.fill(
+              child: spoilerRevealing
+                  ? ValueListenableBuilder<double>(
+                      valueListenable: spoilerRevealProgress,
+                      builder: (context, progress, child) =>
+                          Opacity(opacity: 1.0 - progress, child: child),
+                      child: mask,
+                    )
+                  : mask,
+            ),
+          ],
         ),
       ),
     );
@@ -2378,8 +2453,12 @@ class _DetailsWidgetState extends State<_DetailsWidget>
         ? scheme.surfaceContainerHigh
         : scheme.surfaceContainerLow;
     return Container(
-      margin: const EdgeInsets.symmetric(vertical: 8),
-      decoration: ShapeDecoration(shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(8), side: BorderSide(color: borderColor, width: 1),),),
+      decoration: ShapeDecoration(
+        shape: RoundedSuperellipseBorder(
+          borderRadius: context.renderShapes.borderRadius(8),
+          side: BorderSide(color: borderColor, width: 1),
+        ),
+      ),
       child: ClipRSuperellipse(
         borderRadius: context.renderShapes.borderRadius(7),
         child: Column(
@@ -2674,46 +2753,55 @@ class _FoldableCalloutWidgetState extends State<_FoldableCalloutWidget>
   @override
   Widget build(BuildContext context) {
     final config = widget.config;
-    return Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: ClipRSuperellipse(borderRadius: BorderRadius.only(
-          topRight: context.renderShapes.radius(4),
-          bottomRight: context.renderShapes.radius(4),
-        ),child: Container(decoration: BoxDecoration(color: config.color.withValues(alpha: 0.1),border: Border(left: BorderSide(color: config.color, width: 4))),child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          InkWell(
-            onTap: _toggle,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-              child: Row(
-                children: [
-                  Icon(config.icon, size: 18, color: config.color),
-                  const SizedBox(width: 8),
-                  Expanded(child: widget.titleWidget),
-                  RotationTransition(
-                    turns: _iconTurns,
-                    child: Icon(
-                      Icons.expand_more_rounded,
-                      size: 18,
-                      color: config.color.withValues(alpha: 0.7),
+    return ClipRSuperellipse(
+      borderRadius: BorderRadius.only(
+        topRight: context.renderShapes.radius(4),
+        bottomRight: context.renderShapes.radius(4),
+      ),
+      child: Container(
+        decoration: BoxDecoration(
+          color: config.color.withValues(alpha: 0.1),
+          border: Border(left: BorderSide(color: config.color, width: 3)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            InkWell(
+              onTap: _toggle,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                child: Row(
+                  children: [
+                    Icon(config.icon, size: 18, color: config.color),
+                    const SizedBox(width: 8),
+                    Expanded(child: widget.titleWidget),
+                    RotationTransition(
+                      turns: _iconTurns,
+                      child: Icon(
+                        Icons.expand_more_rounded,
+                        size: 18,
+                        color: config.color.withValues(alpha: 0.7),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
-          ),
-          ClipRect(
-            child: AnimatedBuilder(
-              animation: _controller,
-              builder: (context, child) => Align(
-                alignment: Alignment.topLeft,
-                heightFactor: _heightFactor.value,
-                child: child,
+            ClipRect(
+              child: AnimatedBuilder(
+                animation: _controller,
+                builder: (context, child) => Align(
+                  alignment: Alignment.topLeft,
+                  heightFactor: _heightFactor.value,
+                  child: child,
+                ),
+                child: widget.body,
               ),
-              child: widget.body,
             ),
-          ),
-        ],
-      ))));
+          ],
+        ),
+      ),
+    );
   }
 }
 
@@ -2734,59 +2822,65 @@ class _IframePlaceholderCard extends StatelessWidget {
     final scheme = theme.colorScheme;
     final host = _extractHost(node.src);
     final title = node.title?.isNotEmpty == true ? node.title! : host;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Material(
-        color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
-        shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(8)),
-        child: InkWell(
-          onTap: onTap,
-          customBorder: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(8)),
-          child: Container(
-            padding: const EdgeInsets.all(12),
-            decoration: ShapeDecoration(shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(8), side: BorderSide(color: scheme.outlineVariant, width: 1),),),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.open_in_new_rounded,
-                  size: 22,
-                  color: scheme.onSurfaceVariant,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
+    return Material(
+      color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
+      shape: RoundedSuperellipseBorder(
+        borderRadius: context.renderShapes.borderRadius(8),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        customBorder: RoundedSuperellipseBorder(
+          borderRadius: context.renderShapes.borderRadius(8),
+        ),
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: ShapeDecoration(
+            shape: RoundedSuperellipseBorder(
+              borderRadius: context.renderShapes.borderRadius(8),
+              side: BorderSide(color: scheme.outlineVariant, width: 1),
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                Icons.open_in_new_rounded,
+                size: 22,
+                color: scheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      title.isEmpty ? '嵌入内容' : title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    if (node.src.isNotEmpty) ...[
+                      const SizedBox(height: 2),
                       Text(
-                        title.isEmpty ? '嵌入内容' : title,
+                        node.src,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          fontWeight: FontWeight.w500,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
                         ),
                       ),
-                      if (node.src.isNotEmpty) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          node.src,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
                     ],
-                  ),
+                  ],
                 ),
-                Icon(
-                  Icons.chevron_right_rounded,
-                  size: 18,
-                  color: scheme.onSurfaceVariant,
-                ),
-              ],
-            ),
+              ),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: scheme.onSurfaceVariant,
+              ),
+            ],
           ),
         ),
       ),
@@ -2828,46 +2922,48 @@ class _VideoPlaceholderCard extends StatelessWidget {
         ? node.width! / node.height!
         : 16 / 9;
     if (hasPoster) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: ClipRSuperellipse(
-          borderRadius: context.renderShapes.borderRadius(8),
-          child: ContentTapTarget(
-            onTap: onTap,
-            child: Container(
-              color: Colors.black,
-              child: AspectRatio(
-                aspectRatio: aspect,
-                child: Stack(
-                  alignment: Alignment.center,
-                  fit: StackFit.expand,
-                  children: [
-                    Image.network(
-                      node.poster!,
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, _, _) => Container(
-                        color: Colors.black,
-                        child: const Center(
-                          child: Icon(
-                            Icons.movie_rounded,
-                            size: 48,
-                            color: Colors.white54,
-                          ),
+      return ClipRSuperellipse(
+        borderRadius: context.renderShapes.borderRadius(8),
+        child: ContentTapTarget(
+          onTap: onTap,
+          child: Container(
+            color: Colors.black,
+            child: AspectRatio(
+              aspectRatio: aspect,
+              child: Stack(
+                alignment: Alignment.center,
+                fit: StackFit.expand,
+                children: [
+                  Image.network(
+                    node.poster!,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => Container(
+                      color: Colors.black,
+                      child: const Center(
+                        child: Icon(
+                          Icons.movie_rounded,
+                          size: 48,
+                          color: Colors.white54,
                         ),
                       ),
                     ),
-                    Container(
-                      width: 60,
-                      height: 42,
-                      decoration: ShapeDecoration(color: Colors.black.withValues(alpha: 0.55),shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(8), ),),
-                      child: const Icon(
-                        Icons.play_arrow_rounded,
-                        color: Colors.white,
-                        size: 32,
+                  ),
+                  Container(
+                    width: 60,
+                    height: 42,
+                    decoration: ShapeDecoration(
+                      color: Colors.black.withValues(alpha: 0.55),
+                      shape: RoundedSuperellipseBorder(
+                        borderRadius: context.renderShapes.borderRadius(8),
                       ),
                     ),
-                  ],
-                ),
+                    child: const Icon(
+                      Icons.play_arrow_rounded,
+                      color: Colors.white,
+                      size: 32,
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -2875,42 +2971,48 @@ class _VideoPlaceholderCard extends StatelessWidget {
       );
     }
     // 无封面：横条卡（同 _IframePlaceholderCard 观感）
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Material(
-        color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
-        shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(8)),
-        child: InkWell(
-          onTap: onTap,
-          customBorder: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(8)),
-          child: Container(
-            padding: const EdgeInsets.all(12),
-            decoration: ShapeDecoration(shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(8), side: BorderSide(color: scheme.outlineVariant, width: 1),),),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.play_circle_outline_rounded,
-                  size: 24,
-                  color: scheme.onSurfaceVariant,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    node.src.isEmpty ? '视频' : node.src,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
+    return Material(
+      color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
+      shape: RoundedSuperellipseBorder(
+        borderRadius: context.renderShapes.borderRadius(8),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        customBorder: RoundedSuperellipseBorder(
+          borderRadius: context.renderShapes.borderRadius(8),
+        ),
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: ShapeDecoration(
+            shape: RoundedSuperellipseBorder(
+              borderRadius: context.renderShapes.borderRadius(8),
+              side: BorderSide(color: scheme.outlineVariant, width: 1),
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                Icons.play_circle_outline_rounded,
+                size: 24,
+                color: scheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  node.src.isEmpty ? '视频' : node.src,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
                   ),
                 ),
-                Icon(
-                  Icons.chevron_right_rounded,
-                  size: 18,
-                  color: scheme.onSurfaceVariant,
-                ),
-              ],
-            ),
+              ),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: scheme.onSurfaceVariant,
+              ),
+            ],
           ),
         ),
       ),
@@ -2932,42 +3034,48 @@ class _AudioPlaceholderCard extends StatelessWidget {
     final label = (node.title != null && node.title!.isNotEmpty)
         ? node.title!
         : (node.src.isEmpty ? '音频' : node.src);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Material(
-        color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
-        shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(8)),
-        child: InkWell(
-          onTap: onTap,
-          customBorder: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(8)),
-          child: Container(
-            padding: const EdgeInsets.all(12),
-            decoration: ShapeDecoration(shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(8), side: BorderSide(color: scheme.outlineVariant, width: 1),),),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.audiotrack_rounded,
-                  size: 22,
-                  color: scheme.onSurfaceVariant,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
+    return Material(
+      color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
+      shape: RoundedSuperellipseBorder(
+        borderRadius: context.renderShapes.borderRadius(8),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        customBorder: RoundedSuperellipseBorder(
+          borderRadius: context.renderShapes.borderRadius(8),
+        ),
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: ShapeDecoration(
+            shape: RoundedSuperellipseBorder(
+              borderRadius: context.renderShapes.borderRadius(8),
+              side: BorderSide(color: scheme.outlineVariant, width: 1),
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                Icons.audiotrack_rounded,
+                size: 22,
+                color: scheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
                   ),
                 ),
-                Icon(
-                  Icons.chevron_right_rounded,
-                  size: 18,
-                  color: scheme.onSurfaceVariant,
-                ),
-              ],
-            ),
+              ),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: scheme.onSurfaceVariant,
+              ),
+            ],
           ),
         ),
       ),
@@ -3058,16 +3166,17 @@ class _TableWidget extends StatelessWidget {
     final isFixedWidth =
         renderStyle.tableWidthMode == FluxdoTableWidthMode.fixed;
     final borderColor = scheme.outlineVariant;
-    final baseStyle =
-        childFactory.baseTextStyle ??
-        theme.textTheme.bodyMedium ??
-        const TextStyle(fontSize: 14);
+    final baseStyle = childFactory._bodyStyle(context);
     final textScaler = MediaQuery.textScalerOf(context);
+    final headerBase = baseStyle.copyWith(
+      fontWeight: FluxdoTypographySpec.emphasisWeight,
+    );
     final headerChildFactory = childFactory._compactCopy(
-      baseTextStyle: baseStyle.copyWith(fontWeight: FontWeight.bold),
+      baseTextStyle: headerBase,
     );
     final metrics = _computeColumnMetrics(
-      baseStyle,
+      renderStyle.applyFontWeight(baseStyle),
+      renderStyle.applyFontWeight(headerBase),
       textScaler,
       isCard: isCard,
     );
@@ -3262,12 +3371,9 @@ class _TableWidget extends StatelessWidget {
       );
     }
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: LayoutBuilder(
-        builder: (context, constraints) => buildTableContent(
-          constraints.maxWidth.isFinite ? constraints.maxWidth : null,
-        ),
+    return LayoutBuilder(
+      builder: (context, constraints) => buildTableContent(
+        constraints.maxWidth.isFinite ? constraints.maxWidth : null,
       ),
     );
   }
@@ -3280,6 +3386,7 @@ class _TableWidget extends StatelessWidget {
   static final Expando<
     ({
       TextStyle style,
+      TextStyle headerStyle,
       TextScaler textScaler,
       bool isCard,
       List<double> minWidths,
@@ -3365,12 +3472,14 @@ class _TableWidget extends StatelessWidget {
 
   ({List<double> minWidths, List<double> maxWidths}) _computeColumnMetrics(
     TextStyle baseStyle,
+    TextStyle headerStyle,
     TextScaler textScaler, {
     required bool isCard,
   }) {
     final cached = _columnMetricsCache[node];
     if (cached != null &&
         cached.style == baseStyle &&
+        cached.headerStyle == headerStyle &&
         cached.textScaler == textScaler &&
         cached.isCard == isCard) {
       return (minWidths: cached.minWidths, maxWidths: cached.maxWidths);
@@ -3382,7 +3491,6 @@ class _TableWidget extends StatelessWidget {
     final sampleCount = node.rows.length < _kTableSampleRows
         ? node.rows.length
         : _kTableSampleRows;
-    final headerStyle = baseStyle.copyWith(fontWeight: FontWeight.bold);
 
     for (var i = 0; i < sampleCount; i++) {
       final row = node.rows[i];
@@ -3435,6 +3543,7 @@ class _TableWidget extends StatelessWidget {
     final frozenMax = List<double>.unmodifiable(maxWidths);
     _columnMetricsCache[node] = (
       style: baseStyle,
+      headerStyle: headerStyle,
       textScaler: textScaler,
       isCard: isCard,
       minWidths: frozenMin,
@@ -3688,21 +3797,7 @@ class _TableWidget extends StatelessWidget {
     }
     final useHeaderStyle = isHeaderRow || cell.isHeader;
     final cellFactory = useHeaderStyle ? headerChildFactory : childFactory;
-    Widget content = Column(
-      // stretch(铺满 cell 宽):cell/容器下放的 textAlign 才能
-      // 在段落内生效;默认左对齐内容视觉上与 start 一致。
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        for (final b in cell.children) cellFactory.build(context, b),
-      ],
-    );
-    if (useHeaderStyle) {
-      content = DefaultTextStyle.merge(
-        style: const TextStyle(fontWeight: FontWeight.bold),
-        child: content,
-      );
-    }
+    final content = cellFactory.buildBlockList(context, cell.children);
     return Container(
       width: width,
       padding: _cellPadding(
@@ -3949,7 +4044,7 @@ class _RenderEdgeFadeMask extends RenderProxyBox {
 /// Discourse policy 区块 fallback 卡(主项目不注入 policyBuilder 时)。
 ///
 /// 视觉对齐 legacy `_PolicyWidget`:
-///   外:Container outline 边框 + 圆角 8 + margin v8
+///   外:Container outline 边框 + 圆角 8
 ///   body padding 12,子节点走 compactCopy
 ///   footer:横分隔线 + Padding 12 + 静态 acceptLabel 按钮(无交互)
 ///
@@ -3967,8 +4062,12 @@ class _PolicyFallbackCard extends StatelessWidget {
         ? node.acceptLabel!
         : '接受';
     return Container(
-      margin: const EdgeInsets.symmetric(vertical: 8),
-      decoration: ShapeDecoration(shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(8), side: BorderSide(color: scheme.outlineVariant, width: 1),),),
+      decoration: ShapeDecoration(
+        shape: RoundedSuperellipseBorder(
+          borderRadius: context.renderShapes.borderRadius(8),
+          side: BorderSide(color: scheme.outlineVariant, width: 1),
+        ),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
@@ -3976,13 +4075,7 @@ class _PolicyFallbackCard extends StatelessWidget {
           // body
           Padding(
             padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (final c in node.children) childFactory.build(context, c),
-              ],
-            ),
+            child: childFactory.buildBlockList(context, node.children),
           ),
           // 分隔线
           Container(
@@ -4043,9 +4136,13 @@ class _PollFallbackCard extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     return Container(
-      margin: const EdgeInsets.symmetric(vertical: 8),
       padding: const EdgeInsets.all(12),
-      decoration: ShapeDecoration(shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(8), side: BorderSide(color: scheme.outlineVariant, width: 1),),),
+      decoration: ShapeDecoration(
+        shape: RoundedSuperellipseBorder(
+          borderRadius: context.renderShapes.borderRadius(8),
+          side: BorderSide(color: scheme.outlineVariant, width: 1),
+        ),
+      ),
       child: Row(
         children: [
           Icon(Icons.bar_chart_rounded, size: 20, color: scheme.primary),
@@ -4092,15 +4189,20 @@ class _ChatTranscriptFallbackCard extends StatelessWidget {
     final scheme = theme.colorScheme;
     final messageText = _stripHtml(node.messagesHtml);
     return Container(
-      margin: node.isChained
-          ? EdgeInsets.zero
-          : const EdgeInsets.symmetric(vertical: 8),
-      decoration: ShapeDecoration(color: scheme.surfaceContainerHighest.withValues(alpha: 0.3),shape: RoundedSuperellipseBorder(borderRadius: node.isChained
-            ? null
-            : BorderRadius.only(
-                topRight: context.renderShapes.radius(4),
-                bottomRight: context.renderShapes.radius(4),
-              ), side: node.isChained ? BorderSide.none : (Border(left: BorderSide(color: scheme.outline, width: 4))).top,),),
+      decoration: ShapeDecoration(
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.3),
+        shape: RoundedSuperellipseBorder(
+          borderRadius: node.isChained
+              ? null
+              : BorderRadius.only(
+                  topRight: context.renderShapes.radius(4),
+                  bottomRight: context.renderShapes.radius(4),
+                ),
+          side: node.isChained
+              ? BorderSide.none
+              : (Border(left: BorderSide(color: scheme.outline, width: 4))).top,
+        ),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,

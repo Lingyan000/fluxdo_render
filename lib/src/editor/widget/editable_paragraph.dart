@@ -21,6 +21,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 
 import '../../flatten/inline_flattener.dart';
+import '../../flatten/flatten_cache.dart';
 import '../../node/inline_node.dart' show ImageRun;
 import '../../render/block_text_styles.dart';
 import '../../render/emoji_handler.dart' show EmojiImageBuilder;
@@ -33,6 +34,8 @@ import '../model/editable_text_content.dart'
 import '../model/editor_state.dart';
 import '../model/inline_spin.dart' show InlineSyntaxHit, scanInlineSyntax;
 import '../../config/render_shapes.dart';
+import '../../config/render_style.dart';
+import '../../config/typography_spec.dart';
 
 /// 供单测观测 [EditableParagraph] 实际执行 `InlineFlattener.flatten` 的次数。
 @visibleForTesting
@@ -44,6 +47,8 @@ class EditableParagraph extends StatefulWidget {
     required this.block,
     required this.documentOrder,
     required this.baseStyle,
+    this.typographySpec = FluxdoTypographySpec.compact,
+    this.headingMargins,
     this.composing = TextRange.empty,
     this.revealMarkdownAt,
     this.syntaxHighlight = false,
@@ -62,6 +67,8 @@ class EditableParagraph extends StatefulWidget {
   final int documentOrder;
 
   final TextStyle baseStyle;
+  final FluxdoTypographySpec typographySpec;
+  final EdgeInsets? headingMargins;
 
   /// 行内图片原子(裸图)渲染 builder(FluxdoEditor 透传 NodeFactory 的
   /// imageContentBuilder,与岛内图同一管线);null 用子包默认。
@@ -146,6 +153,7 @@ class _EditableParagraphState extends State<EditableParagraph> {
       // 子包默认 builder 对相对 URL(编辑已有帖的 :name: cook 形态)
       // 加载失败 → 满屏 :face_savoring_food: 占位胶囊。
       emojiImageBuilder: widget.emojiImageBuilder,
+      typographyTheme: Theme.of(context),
     );
     if (sw != null && sw.elapsedMilliseconds > 4) {
       debugPrint('[EditorPerf] flatten ${sw.elapsedMilliseconds}ms '
@@ -156,16 +164,23 @@ class _EditableParagraphState extends State<EditableParagraph> {
 
   Color? _linkColor;
   Color? _delimiterColor;
+  FlattenThemeKey? _flattenThemeKey;
+  TextStyle? _themeTextStyle;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final scheme = Theme.of(context).colorScheme;
-    final nextLink = scheme.primary;
-    final nextDelimiter = scheme.outline;
-    if (nextLink != _linkColor || nextDelimiter != _delimiterColor) {
-      _linkColor = nextLink;
-      _delimiterColor = nextDelimiter;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final nextStyle = _effectiveStyle;
+    final key = FlattenThemeKey.fromTheme(theme);
+    if (key != _flattenThemeKey ||
+        scheme.outline != _delimiterColor ||
+        nextStyle != _themeTextStyle) {
+      _linkColor = scheme.primary;
+      _delimiterColor = scheme.outline;
+      _flattenThemeKey = key;
+      _themeTextStyle = nextStyle;
       _disposeResult();
     }
   }
@@ -179,6 +194,7 @@ class _EditableParagraphState extends State<EditableParagraph> {
         oldWidget.block.kind != widget.block.kind ||
         oldWidget.block.headingLevel != widget.block.headingLevel ||
         oldWidget.baseStyle != widget.baseStyle ||
+        oldWidget.typographySpec != widget.typographySpec ||
         oldWidget.syntaxHighlight != widget.syntaxHighlight ||
         oldWidget.hideUnrevealedDelimiters != widget.hideUnrevealedDelimiters;
     // 源视图隐藏定界符模式下，显隐签名由命中光标的全部 InlineSyntaxHit（clamp 后闭区间）
@@ -329,9 +345,19 @@ class _EditableParagraphState extends State<EditableParagraph> {
 
   /// 块有效字体样式(heading 缩放/加粗;FluxdoEditor 的 caret 行高与此
   /// 同源 —— 见其 _ensureCaretLineHeight 的 per-kind 缓存)。
-  TextStyle get _effectiveStyle => widget.block.isHeading
-      ? headingStyleFor(widget.baseStyle, widget.block.headingLevel)
-      : widget.baseStyle;
+  TextStyle get _effectiveStyle {
+    final theme = Theme.of(context);
+    return widget.block.isHeading
+        ? FluxdoRenderStyle.of(theme).applyHeading(
+            headingStyleFor(
+              widget.baseStyle,
+              widget.block.headingLevel,
+              typographySpec: widget.typographySpec,
+              colorScheme: theme.colorScheme,
+            ),
+          )
+        : FluxdoRenderStyle.of(theme).applyFontWeight(widget.baseStyle);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -505,11 +531,12 @@ class _EditableParagraphState extends State<EditableParagraph> {
         fontFeatures: const [FontFeature.tabularFigures()],
       );
       boxed = Padding(
-        padding: EdgeInsets.only(left: em * 1.5 * (block.depth + 1)),
+        padding: EdgeInsetsDirectional.only(
+          start: em * widget.typographySpec.cumulativeListIndentEm(block.depth),
+        ),
         child: HtmlListItem(
           textDirection: Directionality.of(context),
-          // 编辑态无序列表圆点/破折号与正文留 8px 呼吸间隙，避免紧贴首字（阅读态保持 kGapVsMarker）。
-          markerGap: block.ordered ? kGapVsMarker : 8.0,
+          markerGap: em * widget.typographySpec.listMarkerGapEm,
           marker: block.ordered
               ? Text(
                   '${widget.listMarkerOrdinal}.',
@@ -551,7 +578,7 @@ class _EditableParagraphState extends State<EditableParagraph> {
 
     // heading 上下 margin(阅读端 buildHeading 同款)。
     if (block.isHeading) {
-      final margin = em * kHeadingMargin[block.headingLevel - 1];
+      final level = block.headingLevel - 1;
       if (widget.syntaxHighlight &&
           widget.irActiveBlock &&
           widget.showIrHeadingPrefix) {
@@ -603,7 +630,12 @@ class _EditableParagraphState extends State<EditableParagraph> {
         );
       }
       boxed = Padding(
-        padding: EdgeInsets.symmetric(vertical: margin / 2),
+        padding:
+            widget.headingMargins ??
+            EdgeInsets.only(
+              top: em * FluxdoTypographySpec.headingTopMarginEm[level],
+              bottom: em * FluxdoTypographySpec.headingBottomMarginEm[level],
+            ),
         child: boxed,
       );
     }

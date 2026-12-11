@@ -140,6 +140,11 @@ class SelectionHitTester {
     if (root is! RenderBox || !root.attached || !root.hasSize) return null;
     final local = root.globalToLocal(global);
     if (!local.dx.isFinite || !local.dy.isFinite) return null;
+    // 离屏保活分块没有有效变换，转换结果是 Offset.zero。此时走共享
+    // 选区的几何命中，避免误选紧贴旧分块顶边的段落。
+    if (local == Offset.zero && root.getTransformTo(null).storage[15] == 0.0) {
+      return null;
+    }
     final result = BoxHitTestResult();
     if (!root.hitTest(result, position: local)) return null;
 

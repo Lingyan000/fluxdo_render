@@ -10,17 +10,13 @@ library;
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart'
-    show ValueListenable, setEquals, visibleForTesting;
+    show ValueListenable, listEquals, setEquals, visibleForTesting;
 import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:flutter/widgets.dart';
 
+import '../../config/typography_spec.dart';
 import '../../node/node.dart'
-    show
-        CodeBlockNode,
-        HorizontalRuleNode,
-        ImageGridNode,
-        ImageRun,
-        TableNode;
+    show CodeBlockNode, HorizontalRuleNode, ImageGridNode, ImageRun, TableNode;
 import '../../render/block_text_styles.dart' show headingStyleFor;
 import '../model/editor_block.dart';
 
@@ -104,6 +100,7 @@ double effectiveViewportContentWidth(double? viewportWidth) =>
 List<ViewportTopLevelEntry> buildViewportTopLevelEntries(
   List<EditorBlock> blocks, {
   required TextStyle baseStyle,
+  FluxdoTypographySpec typographySpec = FluxdoTypographySpec.compact,
   double? viewportWidth,
 }) {
   assert(() {
@@ -140,6 +137,7 @@ List<ViewportTopLevelEntry> buildViewportTopLevelEntries(
             runStart,
             i,
             baseStyle: baseStyle,
+            typographySpec: typographySpec,
             viewportWidth: viewportWidth,
           ),
         ),
@@ -157,6 +155,7 @@ List<ViewportTopLevelEntry> buildViewportTopLevelEntries(
           i,
           i + 1,
           baseStyle: baseStyle,
+          typographySpec: typographySpec,
           viewportWidth: viewportWidth,
         ),
       ),
@@ -172,6 +171,7 @@ double estimateTopLevelEntryHeight(
   int start,
   int end, {
   required TextStyle baseStyle,
+  FluxdoTypographySpec typographySpec = FluxdoTypographySpec.compact,
   double? viewportWidth,
 }) {
   final effectiveWidth = effectiveViewportContentWidth(viewportWidth);
@@ -180,6 +180,12 @@ double estimateTopLevelEntryHeight(
     total += _estimateSingleBlockHeight(
       blocks[i],
       baseStyle: baseStyle,
+      typographySpec: typographySpec,
+      textBlockMargins: editorTextBlockMargins(
+        blocks,
+        i,
+        baseStyle.fontSize ?? typographySpec.baseFontSize,
+      ),
       contentWidth: effectiveWidth,
     );
   }
@@ -194,18 +200,65 @@ double estimateTopLevelEntryHeight(
   return math.max(24.0, total);
 }
 
+/// 视口占位、实际编辑区和空段落提示共用块边距。
+EdgeInsets? editorTextBlockMargins(
+  List<EditorBlock> blocks,
+  int index,
+  double em,
+) {
+  final block = blocks[index];
+  if (block is! TextBlock) return null;
+  EditorBlock? siblingAt(int i) {
+    if (i < 0 || i >= blocks.length) return null;
+    final sibling = blocks[i];
+    return listEquals(sibling.containers, block.containers) ? sibling : null;
+  }
+
+  final previous = siblingAt(index - 1);
+  final next = siblingAt(index + 1);
+  if (!block.isHeading) {
+    return EdgeInsets.only(
+      top: previous is TextBlock && previous.isHeading ? 0 : 4,
+      bottom: next is TextBlock && next.isHeading ? 0 : 4,
+    );
+  }
+  final level = block.headingLevel - 1;
+  final inContainer = block.containers.isNotEmpty;
+  final top = switch (previous) {
+    TextBlock(isHeading: true) =>
+      FluxdoTypographySpec.consecutiveHeadingTopMarginEm,
+    null when inContainer => 0.0,
+    _ => FluxdoTypographySpec.headingTopMarginEm[level],
+  };
+  final bottom = switch (next) {
+    TextBlock(isHeading: true) => 0.0,
+    null when inContainer => 0.0,
+    _ => FluxdoTypographySpec.headingBottomMarginEm[level],
+  };
+  return EdgeInsets.only(top: top * em, bottom: bottom * em);
+}
+
 double _estimateSingleBlockHeight(
   EditorBlock block, {
   required TextStyle baseStyle,
+  required FluxdoTypographySpec typographySpec,
+  required EdgeInsets? textBlockMargins,
   required double contentWidth,
 }) {
   if (block is TextBlock) {
     final style = block.isHeading
-        ? headingStyleFor(baseStyle, block.headingLevel)
+        ? headingStyleFor(
+            baseStyle,
+            block.headingLevel,
+            typographySpec: typographySpec,
+          )
         : baseStyle;
-    final fontSize = style.fontSize ?? 14.0;
-    final lineHeight = fontSize * (style.height ?? 1.5);
-    final indent = block.isListItem ? fontSize * 1.5 * (block.depth + 1) : 0.0;
+    final fontSize = style.fontSize ?? typographySpec.baseFontSize;
+    final lineHeight =
+        fontSize * (style.height ?? typographySpec.bodyLineHeight);
+    final indent = block.isListItem
+        ? fontSize * typographySpec.cumulativeListIndentEm(block.depth)
+        : 0.0;
     final availWidth = math.max(120.0, contentWidth - indent);
     // 兼顾中英文混排宽度的保守估算每行字符数。
     final charsPerLine = math.max(8, (availWidth / (fontSize * 0.65)).floor());
@@ -224,8 +277,9 @@ double _estimateSingleBlockHeight(
         imageExtra += 180.0;
       }
     }
-    final headingMargin = block.isHeading ? fontSize * 0.45 : 0.0;
-    return lines * lineHeight + imageExtra + headingMargin + 8.0;
+    return lines * lineHeight +
+        imageExtra +
+        (textBlockMargins?.vertical ?? 8.0);
   }
   if (block is IslandBlock) {
     final node = block.node;
@@ -423,6 +477,7 @@ class EditorViewportVirtualizer {
     required List<EditorBlock> blocks,
     required Set<String> modifiedBlockIds,
     required TextStyle baseStyle,
+    FluxdoTypographySpec typographySpec = FluxdoTypographySpec.compact,
     double? viewportWidth,
     Set<String>? pinnedBlockIds,
     Set<String>? pinnedContainerGroupIds,
@@ -472,6 +527,7 @@ class EditorViewportVirtualizer {
         entry.startBlockIndex,
         entry.endBlockIndex,
         baseStyle: baseStyle,
+        typographySpec: typographySpec,
         viewportWidth: viewportWidth,
       );
       dirtyKeys.add(entry.itemKey);

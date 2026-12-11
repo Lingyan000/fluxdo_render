@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../config/render_palette.dart';
 import '../config/render_shapes.dart';
 import '../config/render_style.dart';
+import '../config/typography_spec.dart';
 import '../node/node.dart';
 import '../parser/paragraph_parser.dart';
 import '../render/code_block_handler.dart';
@@ -71,6 +72,7 @@ class FluxdoRender extends StatefulWidget {
     this.svgBuilder,
     this.onDownloadAttachment,
     this.baseTextStyle,
+    this.typographySpec,
     this.compact = false,
     this.screenshotMode = false,
     this.selectionEnabled = true,
@@ -84,6 +86,8 @@ class FluxdoRender extends StatefulWidget {
     this.selectionScopeId,
     this.chunkIndex = 0,
     this.chunkCount,
+    this.previousBlock,
+    this.nextBlock,
     this.trimTopMargin = false,
     this.trimBottomMargin = false,
     this.shrinkWrapWidth = false,
@@ -201,13 +205,15 @@ class FluxdoRender extends StatefulWidget {
   /// (主项目 launchContentLink 内部按 /uploads/ 路径仍能识别附件并下载/外开)。
   final AttachmentDownloadHandler? onDownloadAttachment;
 
-  /// 正文基准文字样式 —— 透传给默认 [NodeFactory]。为 null 时回退
-  /// `Theme.textTheme.bodyMedium`。正文注入含 contentFontScale 的样式,
-  /// 非正文各传自己的字号。传 [factory] 时以 factory 自带的为准。
+  /// 正文基准文字样式。可覆盖档位的字号、行高等属性。
+  /// 传 [factory] 时以 factory 自带的样式为准。
   final TextStyle? baseTextStyle;
 
-  /// 紧凑模式 —— 移除段落上下外边距,用于 bio / 回复预览 / 卡片等密集场景
-  /// (对齐 legacy DiscourseHtmlContent 的 compact)。透传给默认 [NodeFactory]。
+  /// 正文排版档位。优先继承正文栏档位，否则按窗口宽度选择，收缩宽度时回退紧凑档。
+  /// 传 [factory] 时使用工厂配置的档位。
+  final FluxdoTypographySpec? typographySpec;
+
+  /// 紧凑模式缩小段距，适用于预览和卡片。
   /// 传 [factory] 时以 factory 自带的 compact 为准。
   final bool compact;
 
@@ -257,6 +263,12 @@ class FluxdoRender extends StatefulWidget {
   /// 内部按 1 处理)。用于边缘自动滚精准识别是否已到本帖末尾。
   final int? chunkCount;
 
+  /// 相邻分块的末块与首块。真实块边界需两边均传入相邻节点，
+  /// 两边各承担同一折叠间距的一半。引用或 Callout 续片传入相邻容器节点。
+  /// 已有调用仅传 [chunkIndex]/[chunkCount] 时按本侧节点保留半距。
+  final BlockNode? previousBlock;
+  final BlockNode? nextBlock;
+
   /// 把首/末块的上/下外边距裁成 0。长帖分块时,若本 chunk 是「被切断的单段落」
   /// 的延续(首块接上一片)或前段(末块接下一片),裁掉接缝侧边距 → 拼接处与
   /// 连续渲染一致(无缝)。真正块边界(如 `<p>` 之间)的 chunk 不设,保留间距。
@@ -295,14 +307,14 @@ class _FluxdoRenderState extends State<FluxdoRender> {
   /// 失效时机:
   /// - _reparse(内容变了)
   /// - didUpdateWidget 检出渲染配置(handlers/样式/trim/chunkIndex)变化
-  /// - build 时 Theme / Directionality / MediaQuery.size 变化(NodeFactory
-  ///   同步路径读这三个 inherited —— 表格虚拟化限高用 size.height ——
-  ///   派生值内嵌在产出的 widget 里)
+  /// - 正文排版档位、主题、文字方向或视口高度变化。
   Widget? _cachedColumn;
   ThemeData? _cacheThemeRaw;
   _RenderThemeKey? _cacheThemeKey;
   TextDirection? _cacheDirectionality;
-  Size? _cacheMediaSize;
+  double? _cacheViewportHeight;
+  FluxdoTypographySpec? _cachedTypographySpec;
+  bool? _cachedWrapWidth;
 
   @override
   void initState() {
@@ -399,9 +411,14 @@ class _FluxdoRenderState extends State<FluxdoRender> {
       !identical(old.svgBuilder, widget.svgBuilder) ||
       !identical(old.onDownloadAttachment, widget.onDownloadAttachment) ||
       old.baseTextStyle != widget.baseTextStyle ||
+      old.typographySpec != widget.typographySpec ||
+      old.shrinkWrapWidth != widget.shrinkWrapWidth ||
       old.compact != widget.compact ||
       old.screenshotMode != widget.screenshotMode ||
       old.chunkIndex != widget.chunkIndex ||
+      old.chunkCount != widget.chunkCount ||
+      old.previousBlock != widget.previousBlock ||
+      old.nextBlock != widget.nextBlock ||
       old.trimTopMargin != widget.trimTopMargin ||
       old.trimBottomMargin != widget.trimBottomMargin;
 
@@ -440,13 +457,9 @@ class _FluxdoRenderState extends State<FluxdoRender> {
     if (_nodes.isEmpty) {
       return const SizedBox.shrink();
     }
-    // 无条件读 Theme/Directionality/MediaQuery.size:注册 inherited 依赖,
-    // 三者变化时本 widget 被标脏 → 走到这里检出变化 → 缓存失效重建
-    // (NodeFactory 同步路径把 theme / 表格限高等派生值直接嵌进 widget,
-    // 不能跨主题/屏幕尺寸复用)。
     final theme = Theme.of(context);
     final directionality = Directionality.of(context);
-    final mediaSize = MediaQuery.sizeOf(context);
+    final viewportHeight = MediaQuery.maybeSizeOf(context)?.height;
     var themeChanged = false;
     if (!identical(_cacheThemeRaw, theme)) {
       final nextThemeKey = _RenderThemeKey.fromTheme(theme);
@@ -458,14 +471,22 @@ class _FluxdoRenderState extends State<FluxdoRender> {
     }
     if (themeChanged ||
         _cacheDirectionality != directionality ||
-        _cacheMediaSize != mediaSize) {
+        _cacheViewportHeight != viewportHeight) {
       _cachedColumn = null;
       _cacheDirectionality = directionality;
-      _cacheMediaSize = mediaSize;
+      _cacheViewportHeight = viewportHeight;
     }
 
-    Widget column = _cachedColumn ?? _buildColumn(context);
-    _cachedColumn = column;
+    final spec =
+        widget.factory?.typographySpec ??
+        widget.typographySpec ??
+        FluxdoTypographyScope.maybeOf(context) ??
+        (widget.shrinkWrapWidth
+            ? FluxdoTypographySpec.compact
+            : FluxdoTypographySpec.forWidth(
+                MediaQuery.maybeSizeOf(context)?.width ?? 0,
+              ));
+    final column = _columnFor(context, spec, wrapWidth: widget.shrinkWrapWidth);
 
     final controller = _selectionController;
     if (controller == null) return _wrapScreenshot(column);
@@ -494,8 +515,26 @@ class _FluxdoRenderState extends State<FluxdoRender> {
     ));
   }
 
-  Widget _buildColumn(BuildContext context) {
-    final factory = widget.factory ??
+  Widget _columnFor(
+    BuildContext context,
+    FluxdoTypographySpec spec, {
+    required bool wrapWidth,
+  }) {
+    if (_cachedTypographySpec != spec || _cachedWrapWidth != wrapWidth) {
+      _cachedColumn = null;
+      _cachedTypographySpec = spec;
+      _cachedWrapWidth = wrapWidth;
+    }
+    return _cachedColumn ??= _buildColumn(context, spec, wrapWidth: wrapWidth);
+  }
+
+  Widget _buildColumn(
+    BuildContext context,
+    FluxdoTypographySpec spec, {
+    required bool wrapWidth,
+  }) {
+    final factory =
+        widget.factory ??
         NodeFactory(
           linkHandler: widget.linkHandler,
           emojiImageBuilder: widget.emojiImageBuilder,
@@ -522,25 +561,26 @@ class _FluxdoRenderState extends State<FluxdoRender> {
           svgBuilder: widget.svgBuilder,
           onDownloadAttachment: widget.onDownloadAttachment,
           baseTextStyle: widget.baseTextStyle,
+          typographySpec: spec,
           compact: widget.compact,
           screenshotMode: widget.screenshotMode,
           totalImagesInPost: _totalImagesInPost,
           chunkIndex: widget.chunkIndex,
           docOrders: _docOrders,
         );
-    return Column(
-      crossAxisAlignment: widget.shrinkWrapWidth
+    return factory.buildBlockList(
+      context,
+      _nodes,
+      previousBlock: widget.previousBlock,
+      nextBlock: widget.nextBlock,
+      hasPreviousChunk: widget.chunkIndex > 0,
+      hasNextChunk: widget.chunkIndex + 1 < (widget.chunkCount ?? 1),
+      trimTop: widget.trimTopMargin,
+      trimBottom: widget.trimBottomMargin,
+      mainAxisSize: MainAxisSize.max,
+      crossAxisAlignment: wrapWidth
           ? CrossAxisAlignment.start
           : CrossAxisAlignment.stretch,
-      children: [
-        for (int i = 0; i < _nodes.length; i++)
-          factory.build(
-            context,
-            _nodes[i],
-            trimTop: widget.trimTopMargin && i == 0,
-            trimBottom: widget.trimBottomMargin && i == _nodes.length - 1,
-          ),
-      ],
     );
   }
 }

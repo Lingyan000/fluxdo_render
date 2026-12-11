@@ -11,7 +11,7 @@ import 'package:fluxdo_render/fluxdo_render.dart';
 import 'package:fluxdo_render/src/editor/widget/editable_paragraph.dart';
 import 'package:fluxdo_render/src/editor/widget/editor_container_shell.dart';
 import 'package:fluxdo_render/src/render/list_item_layout.dart'
-    show HtmlListItem, ListMarkerDot, kGapVsMarker;
+    show HtmlListItem, ListMarkerDot;
 import 'package:material_ui/material_ui.dart';
 
 const TextStyle _kStyle = TextStyle(fontSize: 14, height: 1.5);
@@ -854,7 +854,7 @@ void main() {
       expect(readerBadge.framed, isFalse);
     });
 
-    testWidgets('P1-10: 编辑态无序列表增宽间隙且 IR 激活态 - 与圆点垂直对齐零跳动', (
+    testWidgets('P1-10: 编辑态无序列表使用档位间隙且 IR 激活态 - 与圆点垂直对齐零跳动', (
       tester,
     ) async {
       final focus = FocusNode(debugLabel: 'list-align');
@@ -886,8 +886,10 @@ void main() {
       await tester.pump();
 
       final listItem = tester.widget<HtmlListItem>(find.byType(HtmlListItem));
-      expect(listItem.markerGap, greaterThan(kGapVsMarker));
-      expect(listItem.markerGap, 8.0);
+      expect(
+        listItem.markerGap,
+        _kStyle.fontSize! * FluxdoTypographySpec.compact.listMarkerGapEm,
+      );
 
       final dotCenterY = tester.getCenter(find.byType(ListMarkerDot)).dy;
       final textLeftBefore = tester
