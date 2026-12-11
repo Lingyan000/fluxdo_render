@@ -1695,6 +1695,23 @@ _buildInlineSvg:viewBox/width/height 任一存在即视为内容 svg)。''',
     edgeCase: false,
   ),
   FixtureEntry(
+    relativePath: r'''table/header_only_long_1col.html''',
+    html: r'''<div class="md-table fullscreen-table-wrapper" dir="auto">
+<table>
+<thead>
+<tr>
+<th>这是一段被作者写成单列纯表头 Markdown 表格的较长正文内容，用于验证在没有 tbody 数据行时，表格能够按容器可用宽度自然铺满换行，不出现 200dp 窄条、外框或灰底盒子。</th>
+</tr>
+</thead>
+</table>
+</div>
+''',
+    notes: r'''单列仅含 thead、无 tbody 的长文本 Markdown 表格(| 长文 |\n|----|)。
+对齐网页端极简横线表风格:按视口可用宽度自然铺满换行,表头加粗,无灰底外框与多余分隔线。''',
+    source: r'''https://example.com/t/sample/1/tb6''',
+    edgeCase: true,
+  ),
+  FixtureEntry(
     relativePath: r'''table/md_table_wrapper.html''',
     html: r'''<div class="md-table">
 <table>
@@ -1756,7 +1773,7 @@ hasHeader=false。''',
 </table>
 ''',
     notes: r'''最简 2 列 2 行表格,thead + tbody。
-渲染:灰底表头加粗 + 边框 + 圆角。''',
+渲染:极简横线风格(表头保持正文色加粗 + 统一 1px 分隔线 + 首列对齐正文)。''',
     source: r'''https://example.com/t/sample/1/tb1''',
     edgeCase: false,
   ),

@@ -1,13 +1,14 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/node/node.dart';
+import 'package:fluxdo_render/src/render/inline_span_text.dart';
 import 'package:fluxdo_render/src/render/node_factory.dart';
 
-/// `_TableWidget` 行的 `IntrinsicHeight` 会对 cell 子树做固有尺寸测量,
-/// cell 内含不支持 intrinsic 的 render(LayoutBuilder / RenderViewport)时
-/// debug 直接抛 "does not support returning intrinsic dimensions",layout
-/// 中断后上层逐节点级联 "RenderBox was not laid out"。竖线改由
-/// `_TableColumnDividerPainter` 整表通高绘制后,这类 cell 内容必须安全。
+/// 表格布局与渲染回归测试:
+/// 1. cell 内含 LayoutBuilder / ListView 不触发固有尺寸异常;
+/// 2. 网页横线表风格(无外框灰底、表头加粗生效、分隔线挂在 tbody 上);
+/// 3. 自适应列宽(单列/少列长文按需利用富余宽度、短表紧凑、多列宽表受 200dp 约束、
+///    无界水平约束安全退化)。
 void main() {
   Future<void> pump(WidgetTester tester, Widget child) =>
       tester.pumpWidget(MaterialApp(home: Scaffold(body: child)));
@@ -86,7 +87,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('普通文本表格:列分隔竖线仍整表绘制(视觉回归防护)', (tester) async {
+  testWidgets('普通文本表格:网页横线风格 + 表头文字实际加粗', (tester) async {
     final factory = NodeFactory();
     const table = TableNode(
       id: 't_2',
@@ -112,24 +113,294 @@ void main() {
       ],
     );
 
-    await pump(tester, Builder(builder: (c) => factory.build(c, table)));
+    await pump(
+      tester,
+      SizedBox(
+        width: 400,
+        child: Builder(builder: (c) => factory.build(c, table)),
+      ),
+    );
 
     expect(tester.takeException(), isNull);
-    // 竖线由 CustomPaint(foregroundPainter) 承载;列分隔不再来自 cell 边框
-    expect(
-      find.byWidgetPredicate(
-        (w) => w is CustomPaint && w.foregroundPainter != null,
-      ),
-      findsAtLeastNWidgets(1),
-    );
     expect(find.byType(SingleChildScrollView), findsOneWidget);
+
+    // 表头段落真正拿到 FontWeight.bold,表体保持默认字重。
+    final spans = tester
+        .widgetList<InlineSpanText>(find.byType(InlineSpanText))
+        .toList();
+    expect(spans, hasLength(4));
+    expect(spans[0].baseStyle.fontWeight, FontWeight.bold);
+    expect(spans[1].baseStyle.fontWeight, FontWeight.bold);
+    expect(spans[2].baseStyle.fontWeight, isNot(FontWeight.bold));
+    expect(spans[3].baseStyle.fontWeight, isNot(FontWeight.bold));
+
+    // 短表格(各列 <= 200)保持紧凑,不被强行拉满 400px。
+    final tableSizedBox = tester.widgetList<SizedBox>(find.byType(SizedBox))
+        .where((w) => w.width != null && w.width! > 0 && w.width! < 400);
+    expect(tableSizedBox, isNotEmpty);
   });
 
-  testWidgets('图片 cell 参与列宽采样:<img width=229> 撑开列(不再缩进 44px)',
+  testWidgets('单列纯表头长文本表格:按视口宽铺满且无分隔线', (tester) async {
+    final factory = NodeFactory();
+    const longText =
+        '这是一段非常长的单列表头文本，在网页端会自动按正文容器宽度铺满换行，'
+        '并且因为没有 tbody，不会画任何外框、灰底或分隔横线。';
+    const table = TableNode(
+      id: 't_header_only',
+      columnCount: 1,
+      hasHeader: true,
+      rows: [
+        [
+          TableCellData(isHeader: true, children: [
+            ParagraphNode(id: 'h_0', inlines: [TextRun(longText)]),
+          ]),
+        ],
+      ],
+    );
+
+    await pump(
+      tester,
+      SizedBox(
+        width: 360,
+        child: Builder(builder: (c) => factory.build(c, table)),
+      ),
+    );
+
+    expect(tester.takeException(), isNull);
+    // 单列长文本左右顶格铺满容器宽 360(无外侧缩进),不再卡在 200。
+    final spanSize = tester.getSize(find.byType(InlineSpanText));
+    expect(spanSize.width, moreOrLessEquals(360, epsilon: 1));
+    // 无 tbody → 不存在带边框的 DecoratedBox。
+    expect(find.byType(DecoratedBox), findsNothing);
+    // 表头文字加粗。
+    final span = tester.widget<InlineSpanText>(find.byType(InlineSpanText));
+    expect(span.baseStyle.fontWeight, FontWeight.bold);
+  });
+
+  testWidgets('2 列短键+长值表格:短列不拉伸,长列吃满视口剩余宽度', (tester) async {
+    final factory = NodeFactory();
+    const longDesc =
+        '这是一段远超 200dp 的详细描述文本，应该充分利用右侧剩余空间而不是被死卡在 200dp 内折行。';
+    const table = TableNode(
+      id: 't_2col_asym',
+      columnCount: 2,
+      hasHeader: true,
+      rows: [
+        [
+          TableCellData(isHeader: true, children: [
+            ParagraphNode(id: 'h_0', inlines: [TextRun('键')]),
+          ]),
+          TableCellData(isHeader: true, children: [
+            ParagraphNode(id: 'h_1', inlines: [TextRun('说明')]),
+          ]),
+        ],
+        [
+          TableCellData(children: [
+            ParagraphNode(id: 'c_0', inlines: [TextRun('k')]),
+          ]),
+          TableCellData(children: [
+            ParagraphNode(id: 'c_1', inlines: [TextRun(longDesc)]),
+          ]),
+        ],
+      ],
+    );
+
+    await pump(
+      tester,
+      SizedBox(
+        width: 360,
+        child: Builder(builder: (c) => factory.build(c, table)),
+      ),
+    );
+
+    expect(tester.takeException(), isNull);
+    final spans = tester
+        .widgetList<InlineSpanText>(find.byType(InlineSpanText))
+        .toList();
+    // 第 1 列保持最小宽 60(left:0,right:10 → 内容宽 50),
+    // 第 2 列拿满剩余 300(left:10,right:0 → 内容宽 290)。
+    final col0Width = tester.getSize(find.byWidget(spans[0])).width;
+    final col1Width = tester.getSize(find.byWidget(spans[1])).width;
+    expect(col0Width, moreOrLessEquals(50, epsilon: 1));
+    expect(col1Width, moreOrLessEquals(290, epsilon: 1));
+  });
+
+  testWidgets('3 列中文长文本表格:在 360dp 视口内弹性折行一屏装下,不出横向滚动', (
+    tester,
+  ) async {
+    final factory = NodeFactory();
+    const table = TableNode(
+      id: 't_fit_3col_cjk',
+      columnCount: 3,
+      hasHeader: true,
+      rows: [
+        [
+          TableCellData(isHeader: true, children: [
+            ParagraphNode(id: 'h_0', inlines: [TextRun('行为')]),
+          ]),
+          TableCellData(isHeader: true, children: [
+            ParagraphNode(id: 'h_1', inlines: [TextRun('获得分数')]),
+          ]),
+          TableCellData(isHeader: true, children: [
+            ParagraphNode(id: 'h_2', inlines: [TextRun('备注说明')]),
+          ]),
+        ],
+        [
+          TableCellData(children: [
+            ParagraphNode(id: 'c_0', inlines: [TextRun('帖子被标记为解决方案')]),
+          ]),
+          TableCellData(children: [
+            ParagraphNode(id: 'c_1', inlines: [TextRun('+10')]),
+          ]),
+          TableCellData(children: [
+            ParagraphNode(
+              id: 'c_2',
+              inlines: [TextRun('每天登录论坛并且有效活跃可以获得十分奖励说明文案')],
+            ),
+          ]),
+        ],
+      ],
+    );
+
+    await pump(
+      tester,
+      SizedBox(
+        width: 360,
+        child: Builder(builder: (c) => factory.build(c, table)),
+      ),
+    );
+
+    expect(tester.takeException(), isNull);
+    final hScrollable = tester
+        .stateList<ScrollableState>(find.byType(Scrollable))
+        .firstWhere(
+          (s) => axisDirectionToAxis(s.axisDirection) == Axis.horizontal,
+        );
+    expect(
+      hScrollable.position.maxScrollExtent,
+      lessThanOrEqualTo(0.5),
+      reason: '3 列中文表最小可读宽之和 <= 360dp，应弹性压缩折行铺满一屏而不横滚',
+    );
+  });
+
+  testWidgets('5 列宽表格:最小可读宽超视口时受 200dp 上限约束并横向滚动', (tester) async {
+    final factory = NodeFactory();
+    const longText =
+        '这是一段明显超过两百像素的单元格内容文本用于测试多列宽表保持上限';
+    final table = TableNode(
+      id: 't_wide_5col',
+      columnCount: 5,
+      rows: [
+        [
+          for (var i = 0; i < 5; i++)
+            TableCellData(children: [
+              ParagraphNode(id: 'c_$i', inlines: [TextRun(longText)]),
+            ]),
+        ],
+      ],
+    );
+
+    await pump(
+      tester,
+      SizedBox(
+        width: 360,
+        child: Builder(builder: (c) => factory.build(c, table)),
+      ),
+    );
+
+    expect(tester.takeException(), isNull);
+    // 5 列最小可读宽之和 > 360 → 回退各列 200(首末列内容宽 190,中间列 180)并横滚。
+    final spans = tester
+        .widgetList<InlineSpanText>(find.byType(InlineSpanText))
+        .toList();
+    expect(tester.getSize(find.byWidget(spans[0])).width,
+        moreOrLessEquals(190, epsilon: 1));
+    expect(tester.getSize(find.byWidget(spans[1])).width,
+        moreOrLessEquals(180, epsilon: 1));
+    expect(tester.getSize(find.byWidget(spans[4])).width,
+        moreOrLessEquals(190, epsilon: 1));
+    final hScrollable = tester
+        .stateList<ScrollableState>(find.byType(Scrollable))
+        .firstWhere(
+          (s) => axisDirectionToAxis(s.axisDirection) == Axis.horizontal,
+        );
+    expect(hScrollable.position.maxScrollExtent, greaterThan(500));
+  });
+
+  testWidgets('3 列含不可断长英文/URL:最小宽撑破视口时自动进入横向滚动', (tester) async {
+    final factory = NodeFactory();
+    const longToken = 'https://example.com/very-long-unbreakable-endpoint';
+    const table = TableNode(
+      id: 't_wide_unbreakable_3col',
+      columnCount: 3,
+      rows: [
+        [
+          TableCellData(children: [
+            ParagraphNode(id: 'u_0', inlines: [TextRun(longToken)]),
+          ]),
+          TableCellData(children: [
+            ParagraphNode(id: 'u_1', inlines: [TextRun(longToken)]),
+          ]),
+          TableCellData(children: [
+            ParagraphNode(id: 'u_2', inlines: [TextRun(longToken)]),
+          ]),
+        ],
+      ],
+    );
+
+    await pump(
+      tester,
+      SizedBox(
+        width: 360,
+        child: Builder(builder: (c) => factory.build(c, table)),
+      ),
+    );
+
+    expect(tester.takeException(), isNull);
+    final hScrollable = tester
+        .stateList<ScrollableState>(find.byType(Scrollable))
+        .firstWhere(
+          (s) => axisDirectionToAxis(s.axisDirection) == Axis.horizontal,
+        );
+    expect(
+      hScrollable.position.maxScrollExtent,
+      greaterThan(200),
+      reason: '不可断长英文串撑破视口时应触发横向滚动',
+    );
+  });
+
+  testWidgets('无界水平约束下不抛异常,安全退回 60..200dp 列宽', (tester) async {
+    final factory = NodeFactory();
+    const longText = '这是一段在无界水平滚动容器内渲染的超长单列表格文本内容验证不会崩溃';
+    const table = TableNode(
+      id: 't_unbounded',
+      columnCount: 1,
+      rows: [
+        [
+          TableCellData(children: [
+            ParagraphNode(id: 'c_0', inlines: [TextRun(longText)]),
+          ]),
+        ],
+      ],
+    );
+
+    await pump(
+      tester,
+      SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Builder(builder: (c) => factory.build(c, table)),
+      ),
+    );
+
+    expect(tester.takeException(), isNull);
+    final spanSize = tester.getSize(find.byType(InlineSpanText));
+    expect(spanSize.width, moreOrLessEquals(200, epsilon: 1));
+  });
+
+  testWidgets('图片 cell 参与列宽采样:<img width=229> 在宽屏按原宽展示(不缩成 44px)',
       (tester) async {
-    // 对齐浏览器 table 布局:列宽按内容自然撑开。修复前列宽只采样
-    // 文本,纯图片 cell 退化到 minColWidth(60),图片按 max-width:100%
-    // 缩进 60-16=44px(229px 手机截图成缩略图)。
+    // 对齐浏览器 table 布局:列宽按内容自然撑开。
+    // 宽屏(800px)有富余空间时,图片列扩展至自然宽 229+16=245,图片按原宽 229 展示。
     final factory = NodeFactory(
       imageContentBuilder: (ctx, image, _) => SizedBox(
         key: const ValueKey('imgBox'),
@@ -157,9 +428,7 @@ void main() {
     await pump(tester, Builder(builder: (c) => factory.build(c, table)));
 
     expect(tester.takeException(), isNull);
-    // 图片列宽 = clamp(229+16, 60, 200) = 200,段落内图片可用宽 200-16=184
-    // (修复前 44)。
     final imgSize = tester.getSize(find.byKey(const ValueKey('imgBox')));
-    expect(imgSize.width, moreOrLessEquals(184, epsilon: 1));
+    expect(imgSize.width, moreOrLessEquals(229, epsilon: 1));
   });
 }

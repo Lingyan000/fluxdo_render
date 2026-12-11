@@ -16,6 +16,7 @@ import 'dart:ui' as ui show FragmentShader;
 
 import 'package:material_ui/material_ui.dart';
 
+import 'package:flutter/rendering.dart' show RenderProxyBox, ShaderMaskLayer;
 import 'package:flutter/services.dart';
 
 import '../flatten/inline_flattener.dart';
@@ -1482,8 +1483,14 @@ class NodeFactory {
   ///   表头:surfaceContainerHighest 灰底 + 加粗
   ///   每 cell:fixed 列宽(预算 60..200 clamp,前 10 行采样 TextPainter)
   ///   + 8px padding + 列右 1px 分隔线
-  ///   每行:底部 1px 分隔线
-  ///   行数 > [_kVirtualizeThreshold]:ListView.builder 行虚拟化 + 显示总行数
+  /// 表格渲染 — 极简横线风格与自适应列宽:
+  ///   - 列宽默认 60..200dp 采样;容器有富余空间且存在被 200dp 截断的列时,
+  ///     按缺口分配剩余宽度(单列/少列长文自动铺满正文区,短表与多列宽表不变)
+  ///   - 无外框、无列竖线、无表头灰底;表头保持正文色并加粗
+  ///   - 分隔线统一 1px outlineVariant 挂在表体上(表体顶边 + 行间分隔,末行不封底);
+  ///     仅含 thead 无 tbody 时天然无分隔线
+  ///   - 首列左对齐正文、末列右贴齐,列间留白 20dp;横向可滚动方向边缘 16dp 柔渐隐
+  ///   - 行数 > [_kTableVirtualizeThreshold]:ListView.builder 行虚拟化 + 显示总行数
   ///
   /// cell 内子节点走 _compactCopy 渲染(消除嵌套 paragraph 多余 margin)。
   Widget buildTable(BuildContext context, TableNode node) {
@@ -2967,13 +2974,20 @@ class _AudioPlaceholderCard extends StatelessWidget {
   }
 }
 
-/// 表格渲染常量,对齐 legacy table_builder.dart。
+/// 表格渲染常量:极简横线风格、统一 1px 分隔线、首列对齐与弹性自适应列宽。
 const double _kTableMinColWidth = 60;
 const double _kTableMaxColWidth = 200;
-const EdgeInsets _kTableCellPadding = EdgeInsets.all(8);
+const double _kTableReadableMinContent = 64;
+const double _kTableCellHorizontalInset = 10;
+const double _kTableHeaderTopPadding = 6;
+const double _kTableHeaderBottomPadding = 10;
+const double _kTableHeaderOnlyVerticalPadding = 4;
+const double _kTableBodyVerticalPadding = 10;
+const double _kTableBorderWidth = 1;
+const double _kTableScrollFadeWidth = 16;
 const int _kTableVirtualizeThreshold = 30;
 
-/// 表格 widget — 含列宽预算 + 水平滚动 + 表头特殊背景 + 大表格虚拟化。
+/// 表格 widget — 自适应列宽 + 水平滚动边缘柔渐隐 + 极简横线风格 + 大表格虚拟化。
 ///
 /// childFactory 是 NodeFactory 的 compact 副本(消除 cell 内 paragraph
 /// 多余 margin),build cell 时用它递归 build cell.children。
@@ -2982,14 +2996,59 @@ class _TableWidget extends StatelessWidget {
   final TableNode node;
   final NodeFactory childFactory;
 
+  static double _cellHorizontalPadding(int col, int columnCount) {
+    if (columnCount <= 1) return 0;
+    final left = col == 0 ? 0.0 : _kTableCellHorizontalInset;
+    final right = col == columnCount - 1 ? 0.0 : _kTableCellHorizontalInset;
+    return left + right;
+  }
+
+  static EdgeInsets _cellPadding({
+    required int col,
+    required int columnCount,
+    required bool isHeader,
+    required bool hasBody,
+  }) {
+    final left = col == 0 ? 0.0 : _kTableCellHorizontalInset;
+    final right = col == columnCount - 1 ? 0.0 : _kTableCellHorizontalInset;
+    if (isHeader) {
+      if (!hasBody) {
+        return EdgeInsets.fromLTRB(
+          left,
+          _kTableHeaderOnlyVerticalPadding,
+          right,
+          _kTableHeaderOnlyVerticalPadding,
+        );
+      }
+      return EdgeInsets.fromLTRB(
+        left,
+        _kTableHeaderTopPadding,
+        right,
+        _kTableHeaderBottomPadding,
+      );
+    }
+    return EdgeInsets.fromLTRB(
+      left,
+      _kTableBodyVerticalPadding,
+      right,
+      _kTableBodyVerticalPadding,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final borderColor = scheme.outlineVariant;
-    final columnWidths = _computeColumnWidths(theme);
-    // 外框 width=1 会从 totalWidth 扣 2px 给子级,加回避免两列表格 Row 溢出 1px
-    final totalWidth = columnWidths.fold<double>(0, (s, w) => s + w) + 2;
+    final baseStyle =
+        childFactory.baseTextStyle ??
+        theme.textTheme.bodyMedium ??
+        const TextStyle(fontSize: 14);
+    final headerChildFactory = childFactory._compactCopy(
+      baseTextStyle: baseStyle.copyWith(fontWeight: FontWeight.bold),
+    );
+    final metrics = _computeColumnMetrics(baseStyle);
+    final naturalTotal = metrics.natural.fold<double>(0, (s, w) => s + w);
 
     // 分离 header / body
     final headerRow = node.hasHeader && node.rows.isNotEmpty
@@ -2998,176 +3057,350 @@ class _TableWidget extends StatelessWidget {
     final bodyRows = node.hasHeader && node.rows.isNotEmpty
         ? node.rows.sublist(1)
         : node.rows;
+    final hasBody = bodyRows.isNotEmpty;
 
     // 截图模式关掉行虚拟化 → 全渲染,避免离屏截图截断大表格。
     final showInfoBar =
         bodyRows.length > _kTableVirtualizeThreshold &&
         !childFactory.screenshotMode;
-
-    Widget bodyWidget;
-    if (showInfoBar) {
-      // 大表格行虚拟化(viewport 外的行不构建)。
-      // 不设 itemExtent —— cell 内容多行(bullet 列表 / 多段)时被固定
-      // 高度强裁是 legacy 的 bug,这里让每行按 Text 自然撑高。
-      // 缺点:大表初始化时每个可见行都要 measure,但 60..200px 列宽下
-      // measure 成本可控(单 cell TextPainter 1ms 级)。
-      final maxHeight = MediaQuery.of(context).size.height * 0.6;
-      bodyWidget = SizedBox(
-        height: maxHeight,
-        child: ListView.builder(
-          itemCount: bodyRows.length,
-          itemBuilder: (ctx, i) => _buildRow(
-            ctx,
-            theme,
-            bodyRows[i],
-            columnWidths,
-            borderColor,
-            isHeader: false,
-            // 虚拟化分支下方有 infoBar,行永远不当 last;infoBar 自有
-            // top border 作为分隔
-            isLastRow: false,
-          ),
-        ),
-      );
-    } else {
-      bodyWidget = Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (var i = 0; i < bodyRows.length; i++)
-            _buildRow(
-              context,
-              theme,
-              bodyRows[i],
-              columnWidths,
-              borderColor,
-              isHeader: false,
-              isLastRow: i == bodyRows.length - 1,
-            ),
-        ],
-      );
-    }
-
-    // 容器对齐下放(legacy align 行为):表格盒子比视口窄时整体居中/靠右,
-    // 超宽时仍可横向滚动(ConstrainedBox minWidth 撑满,Align 才生效)。
     final tableAlign = node.textAlign;
-    final tableBox = Container(
-      width: totalWidth,
-      decoration: ShapeDecoration(shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(8), side: BorderSide(color: borderColor, width: 1),),),
-      child: ClipRSuperellipse(
-        borderRadius: context.renderShapes.borderRadius(8),
+    // 总自然宽超过单列默认上限或需对齐时,读视口宽做弹性适配(极短表不包 LayoutBuilder)。
+    final needsViewportWidth =
+        tableAlign != null || naturalTotal > _kTableMaxColWidth;
+
+    Widget buildTableContent(double? maxAvailableWidth) {
+      final columnWidths = _resolveColumnWidths(
+        metrics.natural,
+        metrics.minWidths,
+        maxAvailableWidth,
+      );
+      final totalWidth = columnWidths.fold<double>(0, (s, w) => s + w);
+
+      Widget? bodyWidget;
+      if (hasBody) {
+        final Widget rowsContent;
+        if (showInfoBar) {
+          // 大表格行虚拟化(viewport 外的行不构建)。
+          // 不设 itemExtent —— cell 内容多行(bullet 列表 / 多段)时让每行按内容自然撑高。
+          final maxHeight = MediaQuery.of(context).size.height * 0.6;
+          rowsContent = SizedBox(
+            height: maxHeight,
+            child: ListView.builder(
+              itemCount: bodyRows.length,
+              itemBuilder: (ctx, i) => _buildRow(
+                ctx,
+                bodyRows[i],
+                columnWidths,
+                borderColor,
+                headerChildFactory: headerChildFactory,
+                isHeader: false,
+                hasBody: true,
+                isLastRow: i == bodyRows.length - 1,
+              ),
+            ),
+          );
+        } else {
+          rowsContent = Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var i = 0; i < bodyRows.length; i++)
+                _buildRow(
+                  context,
+                  bodyRows[i],
+                  columnWidths,
+                  borderColor,
+                  headerChildFactory: headerChildFactory,
+                  isHeader: false,
+                  hasBody: true,
+                  isLastRow: i == bodyRows.length - 1,
+                ),
+            ],
+          );
+        }
+        // 分隔线统一 1px outlineVariant 挂在 tbody 上;
+        // 仅含 thead 无 tbody 时不渲染 bodyWidget,天然无多余分隔线。
+        bodyWidget = DecoratedBox(
+          decoration: BoxDecoration(
+            border: Border(
+              top: BorderSide(color: borderColor, width: _kTableBorderWidth),
+            ),
+          ),
+          child: rowsContent,
+        );
+      }
+
+      final tableBox = SizedBox(
+        width: totalWidth,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            // 列分隔竖线整表通高绘制(原为 cell 左边框 + IntrinsicHeight
-            // stretch 逐行撑满):cell 内容可以是任意块节点(SVG→LayoutBuilder、
-            // 嵌套大表格→ListView),IntrinsicHeight 的固有尺寸测量会对它们
-            // 抛 "does not support returning intrinsic dimensions",debug 下
-            // 整棵子树 layout 中断级联崩溃。通高绘制视觉等价,还省掉每行
-            // 双倍布局测量。infoBar 行无 cell 分割,不参与竖线。
-            CustomPaint(
-              foregroundPainter: _TableColumnDividerPainter(
-                columnWidths: columnWidths,
-                color: borderColor,
+            if (headerRow != null)
+              _buildRow(
+                context,
+                headerRow,
+                columnWidths,
+                borderColor,
+                headerChildFactory: headerChildFactory,
+                isHeader: true,
+                hasBody: hasBody,
+                isLastRow: !hasBody,
               ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (headerRow != null)
-                    _buildRow(
-                      context,
-                      theme,
-                      headerRow,
-                      columnWidths,
-                      borderColor,
-                      isHeader: true,
-                    ),
-                  bodyWidget,
-                ],
-              ),
-            ),
+            ?bodyWidget,
             if (showInfoBar)
               _buildInfoBar(context, theme, borderColor, node.rows.length),
           ],
         ),
-      ),
-    );
+      );
+
+      // 容器对齐下放(align 行为):表格盒子比视口窄时整体居中/靠右,
+      // 超宽时仍可横向滚动(有限宽下 ConstrainedBox minWidth 撑满,Align 才生效)。
+      final Widget scrollChild =
+          (tableAlign != null &&
+              maxAvailableWidth != null &&
+              maxAvailableWidth.isFinite)
+          ? ConstrainedBox(
+              constraints: BoxConstraints(minWidth: maxAvailableWidth),
+              child: Align(
+                alignment: tableAlign == TextAlign.right
+                    ? Alignment.centerRight
+                    : Alignment.center,
+                widthFactor: 1,
+                child: tableBox,
+              ),
+            )
+          : tableBox;
+
+      return _HorizontalScrollEdgeFade(
+        enabled: !childFactory.screenshotMode,
+        child: scrollChild,
+      );
+    }
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
-      child: tableAlign == null
-          ? SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: tableBox,
-            )
-          : LayoutBuilder(
-              builder: (context, constraints) => SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(minWidth: constraints.maxWidth),
-                  child: Align(
-                    alignment: tableAlign == TextAlign.right
-                        ? Alignment.centerRight
-                        : Alignment.center,
-                    widthFactor: 1,
-                    child: tableBox,
-                  ),
-                ),
+      child: needsViewportWidth
+          ? LayoutBuilder(
+              builder: (context, constraints) => buildTableContent(
+                constraints.maxWidth.isFinite ? constraints.maxWidth : null,
               ),
-            ),
+            )
+          : buildTableContent(null),
     );
   }
 
-  /// 用 TextPainter 采样前 10 行 cell.textContent 算列宽(对齐 legacy)。
-  /// TextPainter 比真 build 一次 widget 树快几个数量级,精度足够。
+  /// 用 TextPainter 采样前 10 行 cell 内容算各列的理想单行宽(natural)与
+  /// 可读最小宽(minWidths,含水平 padding)。
   ///
   /// 结果按 [node] 身份缓存(Expando,node 随 parse 缓存跨 rebuild 稳定):
   /// 大表格重 build(缓存失效的主题切换等)不再重复 rows×cols 次 layout。
   /// baseStyle 变化(字号/字体)时签名不匹配 → 重测。
-  static final Expando<({TextStyle style, List<double> widths})>
-  _columnWidthsCache = Expando('tableColumnWidths');
+  static final Expando<
+    ({TextStyle style, List<double> natural, List<double> minWidths})
+  >
+  _columnMetricsCache = Expando('tableColumnMetrics');
 
-  List<double> _computeColumnWidths(ThemeData theme) {
-    final baseStyle =
-        childFactory.baseTextStyle ??
-        theme.textTheme.bodyMedium ??
-        const TextStyle(fontSize: 14);
-    final cached = _columnWidthsCache[node];
-    if (cached != null && cached.style == baseStyle) return cached.widths;
-
-    final widths = List<double>.filled(node.columnCount, _kTableMinColWidth);
-    final sampleCount = node.rows.length < 11 ? node.rows.length : 11;
-    for (var i = 0; i < sampleCount; i++) {
-      final row = node.rows[i];
-      for (var col = 0; col < row.length && col < node.columnCount; col++) {
-        final cell = row[col];
-        final text = _cellText(cell);
-        // 图片 cell 文本为空,但 <img width> 声明了期望显示宽 —— 不参与
-        // 采样会退化到 minColWidth(60),229px 手机截图缩成 44px 缩略图。
-        // 对齐浏览器 table 布局:列宽按内容(文本或图片声明宽)自然撑开。
-        final imageW = _cellMaxImageWidth(cell);
-        if (text.isEmpty && imageW == null) continue;
-        var contentW = imageW ?? 0;
-        if (text.isNotEmpty) {
-          final style = cell.isHeader
-              ? baseStyle.copyWith(fontWeight: FontWeight.w600)
-              : baseStyle;
-          final painter = TextPainter(
-            text: TextSpan(text: text, style: style),
-            textDirection: TextDirection.ltr,
-            maxLines: 1,
-          )..layout();
-          if (painter.width > contentW) contentW = painter.width;
-          painter.dispose();
+  /// 单次线性扫描文本中最长的连续 ASCII 非空白片段(长英文词/URL/标识符),
+  /// 用于计算不可自由折行的最小宽度;短于 6 字符直接返回 null 跳过测宽。
+  static String? _longestUnbreakableToken(String text) {
+    var bestStart = -1;
+    var bestLen = 0;
+    var runStart = -1;
+    for (var i = 0; i < text.length; i++) {
+      final c = text.codeUnitAt(i);
+      if (c >= 0x21 && c <= 0x7E) {
+        if (runStart < 0) runStart = i;
+      } else if (runStart >= 0) {
+        final len = i - runStart;
+        if (len > bestLen) {
+          bestStart = runStart;
+          bestLen = len;
         }
-        final measured = contentW + _kTableCellPadding.horizontal;
-        if (measured > widths[col]) widths[col] = measured;
+        runStart = -1;
       }
     }
-    // clamp
-    for (var i = 0; i < node.columnCount; i++) {
-      widths[i] = widths[i].clamp(_kTableMinColWidth, _kTableMaxColWidth);
+    if (runStart >= 0) {
+      final len = text.length - runStart;
+      if (len > bestLen) {
+        bestStart = runStart;
+        bestLen = len;
+      }
     }
-    _columnWidthsCache[node] = (style: baseStyle, widths: widths);
+    if (bestLen < 6) return null;
+    // 超过 28 字符后测宽必然已触及 _kTableMaxColWidth,截断即可。
+    final end = bestStart + (bestLen > 28 ? 28 : bestLen);
+    return text.substring(bestStart, end);
+  }
+
+  static double _measureSingleLineWidth(String text, TextStyle style) {
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+    )..layout();
+    final width = painter.width;
+    painter.dispose();
+    return width;
+  }
+
+  ({List<double> natural, List<double> minWidths}) _computeColumnMetrics(
+    TextStyle baseStyle,
+  ) {
+    final cached = _columnMetricsCache[node];
+    if (cached != null && cached.style == baseStyle) {
+      return (natural: cached.natural, minWidths: cached.minWidths);
+    }
+
+    final count = node.columnCount;
+    final natural = List<double>.filled(count, _kTableMinColWidth);
+    final minContent = List<double>.filled(count, _kTableReadableMinContent);
+    final sampleCount = node.rows.length < 11 ? node.rows.length : 11;
+    final headerStyle = baseStyle.copyWith(fontWeight: FontWeight.bold);
+
+    for (var i = 0; i < sampleCount; i++) {
+      final row = node.rows[i];
+      for (var col = 0; col < row.length && col < count; col++) {
+        final cell = row[col];
+        final text = _cellText(cell);
+        final imageW = _cellMaxImageWidth(cell);
+        if (text.isEmpty && imageW == null) continue;
+
+        final pad = _cellHorizontalPadding(col, count);
+        var contentW = imageW ?? 0.0;
+        if (imageW != null && imageW > minContent[col]) {
+          minContent[col] = imageW;
+        }
+        if (text.isNotEmpty) {
+          final isHeaderCell = cell.isHeader || (node.hasHeader && i == 0);
+          final style = isHeaderCell ? headerStyle : baseStyle;
+          final lineW = _measureSingleLineWidth(text, style);
+          if (lineW > contentW) contentW = lineW;
+          final token = _longestUnbreakableToken(text);
+          if (token != null) {
+            final tokenW = _measureSingleLineWidth(token, style);
+            if (tokenW > minContent[col]) minContent[col] = tokenW;
+          }
+        }
+        final measured = contentW + pad;
+        if (measured > natural[col]) natural[col] = measured;
+      }
+    }
+
+    final minWidths = List<double>.generate(count, (col) {
+      final pad = _cellHorizontalPadding(col, count);
+      final readable = (minContent[col] + pad).clamp(
+        _kTableMinColWidth,
+        _kTableMaxColWidth,
+      );
+      return readable < natural[col] ? readable : natural[col];
+    });
+
+    final frozenNatural = List<double>.unmodifiable(natural);
+    final frozenMin = List<double>.unmodifiable(minWidths);
+    _columnMetricsCache[node] = (
+      style: baseStyle,
+      natural: frozenNatural,
+      minWidths: frozenMin,
+    );
+    return (natural: frozenNatural, minWidths: frozenMin);
+  }
+
+  /// 类 HTML `table-layout: auto` 的三段式弹性列宽解析:
+  /// 1. 无界约束:回退各列 60..200dp;
+  /// 2. 视口装得下全表自然宽(`sum(natural) <= W`):按自然宽紧凑展示,不强行拉满;
+  /// 3. 视口装得下可读最小宽(`sum(minWidths) <= W < sum(natural)`):水填充把剩余
+  ///    空间按有界权重分给未满自然宽的列,总宽精确贴合视口、自动换行、不出横滚;
+  /// 4. 实在挤不下(`sum(minWidths) > W`):回退 60..200dp 并触发横向滚动与边缘柔渐隐。
+  List<double> _resolveColumnWidths(
+    List<double> naturalWidths,
+    List<double> minWidths,
+    double? maxAvailableWidth,
+  ) {
+    final count = naturalWidths.length;
+    List<double> clampedBase() => List<double>.generate(
+      count,
+      (i) => naturalWidths[i].clamp(_kTableMinColWidth, _kTableMaxColWidth),
+    );
+    if (count == 0 ||
+        maxAvailableWidth == null ||
+        !maxAvailableWidth.isFinite) {
+      return clampedBase();
+    }
+
+    var naturalTotal = 0.0;
+    var minTotal = 0.0;
+    for (var i = 0; i < count; i++) {
+      naturalTotal += naturalWidths[i];
+      minTotal += minWidths[i];
+    }
+    if (naturalTotal <= maxAvailableWidth) {
+      return List<double>.of(naturalWidths);
+    }
+    if (minTotal > maxAvailableWidth) {
+      return clampedBase();
+    }
+
+    // 弹性区间:从可读最小宽起做水填充,每列严格落在 [minWidths[i], naturalWidths[i]] 内。
+    final widths = List<double>.of(minWidths);
+    var remaining = maxAvailableWidth - minTotal;
+    final active = List<bool>.generate(
+      count,
+      (i) => naturalWidths[i] > widths[i] + 1e-6,
+    );
+
+    while (remaining > 1e-4) {
+      var totalWeight = 0.0;
+      for (var i = 0; i < count; i++) {
+        if (!active[i]) continue;
+        // 权重用视口宽封顶,避免超长单列把中等宽列挤到最小下限。
+        final cappedNatural = naturalWidths[i] < maxAvailableWidth
+            ? naturalWidths[i]
+            : maxAvailableWidth;
+        final w = cappedNatural - widths[i];
+        totalWeight += w > 0 ? w : 1.0;
+      }
+      if (totalWeight <= 0) break;
+
+      var overflowed = false;
+      var distributed = 0.0;
+      for (var i = 0; i < count; i++) {
+        if (!active[i]) continue;
+        final cappedNatural = naturalWidths[i] < maxAvailableWidth
+            ? naturalWidths[i]
+            : maxAvailableWidth;
+        final w = cappedNatural - widths[i];
+        final share = remaining * ((w > 0 ? w : 1.0) / totalWeight);
+        final cap = naturalWidths[i] - widths[i];
+        if (share >= cap) {
+          widths[i] = naturalWidths[i];
+          distributed += cap;
+          active[i] = false;
+          overflowed = true;
+        } else {
+          widths[i] += share;
+          distributed += share;
+        }
+      }
+      remaining -= distributed;
+      if (!overflowed) break;
+    }
+
+    // 消除浮点累积误差,防止总宽超出视口亚像素触发无意义横滑或右缘渐隐。
+    var resolvedTotal = 0.0;
+    var widestFlex = -1;
+    for (var i = 0; i < count; i++) {
+      resolvedTotal += widths[i];
+      if (widths[i] > minWidths[i] &&
+          (widestFlex < 0 || widths[i] > widths[widestFlex])) {
+        widestFlex = i;
+      }
+    }
+    if (resolvedTotal > maxAvailableWidth && widestFlex >= 0) {
+      widths[widestFlex] =
+          (widths[widestFlex] - (resolvedTotal - maxAvailableWidth)).clamp(
+            minWidths[widestFlex],
+            double.infinity,
+          );
+    }
     return widths;
   }
 
@@ -3296,67 +3529,82 @@ class _TableWidget extends StatelessWidget {
 
   Widget _buildRow(
     BuildContext context,
-    ThemeData theme,
     List<TableCellData> row,
     List<double> columnWidths,
     Color borderColor, {
+    required NodeFactory headerChildFactory,
     required bool isHeader,
-    bool isLastRow = false,
+    required bool hasBody,
+    required bool isLastRow,
   }) {
-    return Container(
+    final rowWidget = Row(
+      crossAxisAlignment: isHeader
+          ? CrossAxisAlignment.end
+          : CrossAxisAlignment.start,
+      children: [
+        for (var col = 0; col < node.columnCount; col++)
+          _buildCell(
+            context,
+            col < row.length ? row[col] : null,
+            columnWidths[col],
+            col: col,
+            headerChildFactory: headerChildFactory,
+            isHeaderRow: isHeader,
+            hasBody: hasBody,
+          ),
+      ],
+    );
+    // 表头行无底边(分隔线由 tbody 顶边承载);数据行末行不封底线,其余行底边 1px。
+    // 行内不使用 IntrinsicHeight,避免 cell 内含 LayoutBuilder / ListView 时触发固有尺寸断言。
+    if (isHeader || isLastRow) return rowWidget;
+    return DecoratedBox(
       decoration: BoxDecoration(
-        color: isHeader ? theme.colorScheme.surfaceContainerHighest : null,
-        // 最后一行不画 bottom — 外层 Container 的 Border.all 已经有底边,
-        // 否则会出现双线毛刺。header 因为下方必有 body/infoBar,需要保留
-        // bottom 作为分隔。
-        border: isLastRow
-            ? null
-            : Border(bottom: BorderSide(color: borderColor, width: 1)),
+        border: Border(
+          bottom: BorderSide(color: borderColor, width: _kTableBorderWidth),
+        ),
       ),
-      // 无 IntrinsicHeight + stretch:原因见 _TableColumnDividerPainter。
-      // 行高由最高 cell 自然撑开,cell 自身无装饰依赖等高拉伸。
-      child: Row(
-        children: [
-          for (var col = 0; col < node.columnCount; col++)
-            _buildCell(
-              context,
-              theme,
-              col < row.length ? row[col] : null,
-              columnWidths[col],
-              isHeaderRow: isHeader,
-            ),
-        ],
-      ),
+      child: rowWidget,
     );
   }
 
   Widget _buildCell(
     BuildContext context,
-    ThemeData theme,
     TableCellData? cell,
     double width, {
+    required int col,
+    required NodeFactory headerChildFactory,
     required bool isHeaderRow,
+    required bool hasBody,
   }) {
+    if (cell == null) {
+      return SizedBox(width: width);
+    }
+    final useHeaderStyle = isHeaderRow || cell.isHeader;
+    final cellFactory = useHeaderStyle ? headerChildFactory : childFactory;
+    Widget content = Column(
+      // stretch(铺满 cell 宽):cell/容器下放的 textAlign 才能
+      // 在段落内生效;默认左对齐内容视觉上与 start 一致。
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final b in cell.children) cellFactory.build(context, b),
+      ],
+    );
+    if (useHeaderStyle) {
+      content = DefaultTextStyle.merge(
+        style: const TextStyle(fontWeight: FontWeight.bold),
+        child: content,
+      );
+    }
     return Container(
       width: width,
-      // 无左边框:列分隔竖线由 _TableColumnDividerPainter 整表统画。
-      padding: _kTableCellPadding,
-      child: cell == null
-          ? const SizedBox.shrink()
-          : DefaultTextStyle.merge(
-              style: (isHeaderRow || cell.isHeader)
-                  ? const TextStyle(fontWeight: FontWeight.w600)
-                  : const TextStyle(),
-              child: Column(
-                // stretch(铺满 cell 宽):cell/容器下放的 textAlign 才能
-                // 在段落内生效;默认左对齐内容视觉上与 start 一致。
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (final b in cell.children) childFactory.build(context, b),
-                ],
-              ),
-            ),
+      padding: _cellPadding(
+        col: col,
+        columnCount: node.columnCount,
+        isHeader: isHeaderRow,
+        hasBody: hasBody,
+      ),
+      child: content,
     );
   }
 
@@ -3384,42 +3632,172 @@ class _TableWidget extends StatelessWidget {
   }
 }
 
-/// 表格列分隔竖线(从表头贯穿到表尾的通高 1px 竖线)。
-///
-/// 原方案是 cell 左边框 + 行外套 IntrinsicHeight(stretch 撑满行高);但 cell
-/// 内容是任意块节点,SVG(LayoutBuilder)、嵌套大表格(ListView→RenderViewport)
-/// 等不支持固有尺寸测量,IntrinsicHeight 一探就问
-/// "does not support returning intrinsic dimensions" —— debug 断言中断
-/// layout 后,上层逐节点 "RenderBox was not laid out" 级联崩溃。竖线本来
-/// 就贯穿全表,整表画一次与逐 cell stretch 视觉完全等价。
-class _TableColumnDividerPainter extends CustomPainter {
-  _TableColumnDividerPainter({required this.columnWidths, required this.color});
+/// 表格横向滚动容器:仅在左/右侧存在可继续滚动的溢出内容时,于该侧边缘绘制
+/// [_kTableScrollFadeWidth] 宽的柔和透明渐隐,既消除硬切半字的割裂感,又提示可横滑。
+/// 短表、单列铺满表或截图模式下零 saveLayer、零子树重建。
+class _HorizontalScrollEdgeFade extends StatefulWidget {
+  const _HorizontalScrollEdgeFade({
+    required this.enabled,
+    required this.child,
+  });
 
-  final List<double> columnWidths;
-  final Color color;
+  final bool enabled;
+  final Widget child;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    if (columnWidths.length < 2) return;
-    final paint = Paint()..color = color;
-    var x = 0.0;
-    // 列边界处 1px 竖线,覆盖区域与原 cell 左边框(占 cell 内左缘 1px)一致
-    for (var i = 0; i < columnWidths.length - 1; i++) {
-      x += columnWidths[i];
-      canvas.drawRect(Rect.fromLTWH(x, 0, 1, size.height), paint);
+  State<_HorizontalScrollEdgeFade> createState() =>
+      _HorizontalScrollEdgeFadeState();
+}
+
+class _HorizontalScrollEdgeFadeState extends State<_HorizontalScrollEdgeFade> {
+  final ScrollController _controller = ScrollController();
+  bool _fadeLeft = false;
+  bool _fadeRight = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_syncFade);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _syncFade());
+  }
+
+  @override
+  void didUpdateWidget(covariant _HorizontalScrollEdgeFade oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.enabled && (_fadeLeft || _fadeRight)) {
+      _fadeLeft = false;
+      _fadeRight = false;
+    } else if (widget.enabled) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _syncFade());
     }
   }
 
   @override
-  bool shouldRepaint(_TableColumnDividerPainter oldDelegate) {
-    if (oldDelegate.color != color ||
-        oldDelegate.columnWidths.length != columnWidths.length) {
-      return true;
+  void dispose() {
+    _controller.removeListener(_syncFade);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _syncFade() {
+    if (!mounted || !widget.enabled || !_controller.hasClients) return;
+    final pos = _controller.position;
+    if (!pos.hasContentDimensions || !pos.hasPixels) return;
+    final max = pos.maxScrollExtent;
+    final nextLeft = max > 1 && pos.pixels > 2;
+    final nextRight = max > 1 && pos.pixels < max - 2;
+    if (nextLeft != _fadeLeft || nextRight != _fadeRight) {
+      setState(() {
+        _fadeLeft = nextLeft;
+        _fadeRight = nextRight;
+      });
     }
-    for (var i = 0; i < columnWidths.length; i++) {
-      if (oldDelegate.columnWidths[i] != columnWidths[i]) return true;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return NotificationListener<ScrollMetricsNotification>(
+      onNotification: (_) {
+        _syncFade();
+        return false;
+      },
+      child: _EdgeFadeMask(
+        fadeLeft: widget.enabled && _fadeLeft,
+        fadeRight: widget.enabled && _fadeRight,
+        child: SingleChildScrollView(
+          controller: _controller,
+          scrollDirection: Axis.horizontal,
+          child: widget.child,
+        ),
+      ),
+    );
+  }
+}
+
+class _EdgeFadeMask extends SingleChildRenderObjectWidget {
+  const _EdgeFadeMask({
+    required this.fadeLeft,
+    required this.fadeRight,
+    required super.child,
+  });
+
+  final bool fadeLeft;
+  final bool fadeRight;
+
+  @override
+  _RenderEdgeFadeMask createRenderObject(BuildContext context) =>
+      _RenderEdgeFadeMask(fadeLeft: fadeLeft, fadeRight: fadeRight);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderEdgeFadeMask renderObject,
+  ) {
+    renderObject
+      ..fadeLeft = fadeLeft
+      ..fadeRight = fadeRight;
+  }
+}
+
+class _RenderEdgeFadeMask extends RenderProxyBox {
+  _RenderEdgeFadeMask({required bool fadeLeft, required bool fadeRight})
+    : _fadeLeft = fadeLeft,
+      _fadeRight = fadeRight;
+
+  bool _fadeLeft;
+  bool get fadeLeft => _fadeLeft;
+  set fadeLeft(bool value) {
+    if (_fadeLeft == value) return;
+    _fadeLeft = value;
+    markNeedsCompositingBitsUpdate();
+    markNeedsPaint();
+  }
+
+  bool _fadeRight;
+  bool get fadeRight => _fadeRight;
+  set fadeRight(bool value) {
+    if (_fadeRight == value) return;
+    _fadeRight = value;
+    markNeedsCompositingBitsUpdate();
+    markNeedsPaint();
+  }
+
+  @override
+  bool get alwaysNeedsCompositing => _fadeLeft || _fadeRight;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final child = this.child;
+    if (child == null) return;
+    if ((!_fadeLeft && !_fadeRight) || size.width <= 0) {
+      layer = null;
+      context.paintChild(child, offset);
+      return;
     }
-    return false;
+    final w = size.width;
+    final fadeL = _fadeLeft
+        ? (_kTableScrollFadeWidth / w).clamp(0.0, 0.25)
+        : 0.0;
+    final fadeR = _fadeRight
+        ? (_kTableScrollFadeWidth / w).clamp(0.0, 0.25)
+        : 0.0;
+    final bounds = Offset.zero & size;
+    final shader = LinearGradient(
+      colors: [
+        if (_fadeLeft) Colors.transparent else Colors.white,
+        Colors.white,
+        Colors.white,
+        if (_fadeRight) Colors.transparent else Colors.white,
+      ],
+      stops: [0.0, fadeL, 1.0 - fadeR, 1.0],
+    ).createShader(bounds);
+    final maskLayer = (layer as ShaderMaskLayer?) ?? ShaderMaskLayer();
+    maskLayer
+      ..shader = shader
+      ..maskRect = offset & size
+      ..blendMode = BlendMode.dstIn;
+    layer = maskLayer;
+    context.pushLayer(maskLayer, super.paint, offset);
   }
 }
 
