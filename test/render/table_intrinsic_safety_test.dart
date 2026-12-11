@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fluxdo_render/src/config/render_style.dart';
 import 'package:fluxdo_render/src/node/node.dart';
 import 'package:fluxdo_render/src/render/inline_span_text.dart';
 import 'package:fluxdo_render/src/render/node_factory.dart';
@@ -217,12 +218,11 @@ void main() {
     final spans = tester
         .widgetList<InlineSpanText>(find.byType(InlineSpanText))
         .toList();
-    // 第 1 列保持最小宽 60(left:0,right:10 → 内容宽 50),
-    // 第 2 列拿满剩余 300(left:10,right:0 → 内容宽 290)。
+    // 纯浏览器策略：第 1 列仅含单字(min == max)，不浪费空间；第 2 列拿满其余全部宽度。
     final col0Width = tester.getSize(find.byWidget(spans[0])).width;
     final col1Width = tester.getSize(find.byWidget(spans[1])).width;
-    expect(col0Width, moreOrLessEquals(50, epsilon: 1));
-    expect(col1Width, moreOrLessEquals(290, epsilon: 1));
+    expect(col0Width, lessThan(40));
+    expect(col0Width + col1Width + 16, moreOrLessEquals(360, epsilon: 1));
   });
 
   testWidgets('3 列中文长文本表格:在 360dp 视口内弹性折行一屏装下,不出横向滚动', (
@@ -283,53 +283,97 @@ void main() {
     );
   });
 
-  testWidgets('5 列宽表格:最小可读宽超视口时受 200dp 上限约束并横向滚动', (tester) async {
+  testWidgets('4 列和 5 列「长表头+✓短数据」信任等级表:一屏全部展示不把右列挤出屏幕', (
+    tester,
+  ) async {
     final factory = NodeFactory();
-    const longText =
-        '这是一段明显超过两百像素的单元格内容文本用于测试多列宽表保持上限';
-    final table = TableNode(
-      id: 't_wide_5col',
-      columnCount: 5,
-      rows: [
-        [
-          for (var i = 0; i < 5; i++)
-            TableCellData(children: [
-              ParagraphNode(id: 'c_$i', inlines: [TextRun(longText)]),
-            ]),
-        ],
-      ],
-    );
-
-    await pump(
-      tester,
-      SizedBox(
-        width: 360,
-        child: Builder(builder: (c) => factory.build(c, table)),
-      ),
-    );
-
-    expect(tester.takeException(), isNull);
-    // 5 列最小可读宽之和 > 360 → 回退各列 200(首末列内容宽 190,中间列 180)并横滚。
-    final spans = tester
-        .widgetList<InlineSpanText>(find.byType(InlineSpanText))
-        .toList();
-    expect(tester.getSize(find.byWidget(spans[0])).width,
-        moreOrLessEquals(190, epsilon: 1));
-    expect(tester.getSize(find.byWidget(spans[1])).width,
-        moreOrLessEquals(180, epsilon: 1));
-    expect(tester.getSize(find.byWidget(spans[4])).width,
-        moreOrLessEquals(190, epsilon: 1));
-    final hScrollable = tester
-        .stateList<ScrollableState>(find.byType(Scrollable))
-        .firstWhere(
-          (s) => axisDirectionToAxis(s.axisDirection) == Axis.horizontal,
+    TableNode buildMatrix(int levelCount) => TableNode(
+          id: 't_matrix_$levelCount',
+          columnCount: 1 + levelCount,
+          hasHeader: true,
+          rows: [
+            [
+              const TableCellData(isHeader: true, children: [
+                ParagraphNode(id: 'mh_0', inlines: [TextRun('提升条件')]),
+              ]),
+              for (var l = 1; l <= levelCount; l++)
+                TableCellData(isHeader: true, children: [
+                  ParagraphNode(
+                    id: 'mh_$l',
+                    inlines: [TextRun('信任等级 $l（基本用户名称）')],
+                  ),
+                ]),
+            ],
+            [
+              const TableCellData(children: [
+                ParagraphNode(
+                  id: 'mc_0',
+                  inlines: [TextRun('必须至少访问了50%的天数（过去100天内）')],
+                ),
+              ]),
+              for (var l = 1; l <= levelCount; l++)
+                TableCellData(children: [
+                  ParagraphNode(id: 'mc_$l', inlines: const [TextRun('✓')]),
+                ]),
+            ],
+            // 回归防护：无标点无空格的纯中文长句在 SkParagraph 中 minIntrinsicWidth
+            // 会异常返回整句全宽，不能把右侧列挤出屏幕。
+            [
+              const TableCellData(children: [
+                ParagraphNode(
+                  id: 'mc_cjk_long',
+                  inlines: [
+                    TextRun('只能由管理员手动晋升并且需要经过社区长期活跃贡献综合评估审核通过'),
+                  ],
+                ),
+              ]),
+              for (var l = 1; l <= levelCount; l++)
+                TableCellData(children: [
+                  ParagraphNode(
+                    id: 'mc_cjk_$l',
+                    inlines: [TextRun(l == levelCount ? '✓' : '')],
+                  ),
+                ]),
+            ],
+          ],
         );
-    expect(hScrollable.position.maxScrollExtent, greaterThan(500));
+
+    for (final levels in [3, 4]) {
+      await pump(
+        tester,
+        SizedBox(
+          width: 358,
+          child: Builder(builder: (c) => factory.build(c, buildMatrix(levels))),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      final hScrollable = tester
+          .stateList<ScrollableState>(find.byType(Scrollable))
+          .firstWhere(
+            (s) => axisDirectionToAxis(s.axisDirection) == Axis.horizontal,
+          );
+      expect(
+        hScrollable.position.maxScrollExtent,
+        lessThanOrEqualTo(0.5),
+        reason: '${1 + levels} 列长表头短数据矩阵表应在 358dp 一屏内完整展示不横滚',
+      );
+      // 第 1 列（长条件列）宽度应明显宽于后面的 ✓ 列，不被长表头抢占空间。
+      final spans = tester
+          .widgetList<InlineSpanText>(find.byType(InlineSpanText))
+          .toList();
+      final condWidth = tester.getSize(find.byWidget(spans[0])).width;
+      final lv1Width = tester.getSize(find.byWidget(spans[1])).width;
+      expect(
+        condWidth,
+        greaterThan(lv1Width),
+        reason: '长内容列应分得比「长表头+✓」列更宽的空间',
+      );
+    }
   });
 
-  testWidgets('3 列含不可断长英文/URL:最小宽撑破视口时自动进入横向滚动', (tester) async {
+  testWidgets('不可断长英文/标识符多列表:min-content 之和超视口时横向滚动', (tester) async {
     final factory = NodeFactory();
-    const longToken = 'https://example.com/very-long-unbreakable-endpoint';
+    const longToken = 'super_long_unbreakable_endpoint_identifier_12345';
     const table = TableNode(
       id: 't_wide_unbreakable_3col',
       columnCount: 3,
@@ -365,11 +409,11 @@ void main() {
     expect(
       hScrollable.position.maxScrollExtent,
       greaterThan(200),
-      reason: '不可断长英文串撑破视口时应触发横向滚动',
+      reason: 'min-content 之和超过视口宽时应触发横向滚动',
     );
   });
 
-  testWidgets('无界水平约束下不抛异常,安全退回 60..200dp 列宽', (tester) async {
+  testWidgets('无界水平约束下不抛异常,按 max-content 展示', (tester) async {
     final factory = NodeFactory();
     const longText = '这是一段在无界水平滚动容器内渲染的超长单列表格文本内容验证不会崩溃';
     const table = TableNode(
@@ -394,7 +438,7 @@ void main() {
 
     expect(tester.takeException(), isNull);
     final spanSize = tester.getSize(find.byType(InlineSpanText));
-    expect(spanSize.width, moreOrLessEquals(200, epsilon: 1));
+    expect(spanSize.width, greaterThan(200));
   });
 
   testWidgets('图片 cell 参与列宽采样:<img width=229> 在宽屏按原宽展示(不缩成 44px)',
@@ -430,5 +474,187 @@ void main() {
     expect(tester.takeException(), isNull);
     final imgSize = tester.getSize(find.byKey(const ValueKey('imgBox')));
     expect(imgSize.width, moreOrLessEquals(229, epsilon: 1));
+  });
+
+  testWidgets('EmojiRun 按单字宽计量,不被长短码名称撑宽列宽', (tester) async {
+    final factory = NodeFactory();
+    const table = TableNode(
+      id: 't_emoji',
+      columnCount: 2,
+      hasHeader: true,
+      rows: [
+        [
+          TableCellData(isHeader: true, children: [
+            ParagraphNode(id: 'eh0', inlines: [TextRun('项')]),
+          ]),
+          TableCellData(isHeader: true, children: [
+            ParagraphNode(id: 'eh1', inlines: [TextRun('状态')]),
+          ]),
+        ],
+        [
+          TableCellData(children: [
+            ParagraphNode(id: 'eb0', inlines: [TextRun('A')]),
+          ]),
+          TableCellData(children: [
+            ParagraphNode(id: 'eb1', inlines: [
+              EmojiRun(name: 'white_check_mark', url: ''),
+            ]),
+          ]),
+        ],
+      ],
+    );
+
+    await pump(
+      tester,
+      SizedBox(
+        width: 360,
+        child: Builder(builder: (c) => factory.build(c, table)),
+      ),
+    );
+
+    expect(tester.takeException(), isNull);
+    // `:white_check_mark:` 有 18 个字符(约 >140px);按单字宽计量后整表应非常紧凑(<120px)
+    final rowWidth = tester.getSize(find.byType(Row).first).width;
+    expect(rowWidth, lessThan(120));
+  });
+
+  testWidgets('MediaQuery.textScaler 变化会同步影响表格列宽并区分缓存', (tester) async {
+    final factory = NodeFactory();
+    const table = TableNode(
+      id: 't_scaler',
+      columnCount: 2,
+      rows: [
+        [
+          TableCellData(children: [
+            ParagraphNode(id: 's0', inlines: [TextRun('HelloWorld')]),
+          ]),
+          TableCellData(children: [
+            ParagraphNode(id: 's1', inlines: [TextRun('Value12345')]),
+          ]),
+        ],
+      ],
+    );
+
+    Future<double> pumpAndMeasure(double scale) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+            child: Scaffold(
+              body: SizedBox(
+                width: 600,
+                child: Builder(builder: (c) => factory.build(c, table)),
+              ),
+            ),
+          ),
+        ),
+      );
+      return tester.getSize(find.byType(Row).first).width;
+    }
+
+    final width1x = await pumpAndMeasure(1.0);
+    final width15x = await pumpAndMeasure(1.5);
+    expect(width15x, greaterThan(width1x * 1.25));
+  });
+
+  testWidgets('FluxdoTableStyle.card 渲染圆角外框、灰底表头与列竖线', (tester) async {
+    final factory = NodeFactory();
+    const table = TableNode(
+      id: 't_card',
+      columnCount: 2,
+      hasHeader: true,
+      rows: [
+        [
+          TableCellData(isHeader: true, children: [
+            ParagraphNode(id: 'ch0', inlines: [TextRun('列一')]),
+          ]),
+          TableCellData(isHeader: true, children: [
+            ParagraphNode(id: 'ch1', inlines: [TextRun('列二')]),
+          ]),
+        ],
+        [
+          TableCellData(children: [
+            ParagraphNode(id: 'cb0', inlines: [TextRun('值1')]),
+          ]),
+          TableCellData(children: [
+            ParagraphNode(id: 'cb1', inlines: [TextRun('值2')]),
+          ]),
+        ],
+      ],
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(
+          extensions: const [
+            FluxdoRenderStyle(tableStyle: FluxdoTableStyle.card),
+          ],
+        ),
+        home: Scaffold(
+          body: SizedBox(
+            width: 360,
+            child: Builder(builder: (c) => factory.build(c, table)),
+          ),
+        ),
+      ),
+    );
+
+    expect(tester.takeException(), isNull);
+    expect(find.byType(ClipRSuperellipse), findsOneWidget);
+    // 卡片模式下表头行带有 surfaceContainerHighest 背景色
+    final theme = Theme.of(tester.element(find.byType(ClipRSuperellipse)));
+    final headerBgBoxes = tester
+        .widgetList<DecoratedBox>(find.byType(DecoratedBox))
+        .where((b) {
+          final dec = b.decoration;
+          return dec is BoxDecoration &&
+              dec.color == theme.colorScheme.surfaceContainerHighest;
+        });
+    expect(headerBgBoxes, isNotEmpty);
+  });
+
+  testWidgets('FluxdoTableWidthMode.fixed 限制每列宽度在 60..200dp', (tester) async {
+    final factory = NodeFactory();
+    const table = TableNode(
+      id: 't_fixed',
+      columnCount: 2,
+      hasHeader: true,
+      rows: [
+        [
+          TableCellData(isHeader: true, children: [
+            ParagraphNode(id: 'fh0', inlines: [TextRun('A')]),
+          ]),
+          TableCellData(isHeader: true, children: [
+            ParagraphNode(id: 'fh1', inlines: [
+              TextRun('这是一段很长很长很长很长很长很长很长很长的说明文本用于触发上限'),
+            ]),
+          ]),
+        ],
+      ],
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(
+          extensions: const [
+            FluxdoRenderStyle(
+              tableStyle: FluxdoTableStyle.minimal,
+              tableWidthMode: FluxdoTableWidthMode.fixed,
+            ),
+          ],
+        ),
+        home: Scaffold(
+          body: SizedBox(
+            width: 500,
+            child: Builder(builder: (c) => factory.build(c, table)),
+          ),
+        ),
+      ),
+    );
+
+    expect(tester.takeException(), isNull);
+    // 第一列被下限抬到 60dp，第二列被上限封在 200dp，总宽恰好 260dp
+    final rowWidth = tester.getSize(find.byType(Row).first).width;
+    expect(rowWidth, moreOrLessEquals(260, epsilon: 1));
   });
 }

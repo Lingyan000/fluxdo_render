@@ -19,7 +19,7 @@ import 'package:fluxdo_render/src/selection/selection_scope.dart';
 import 'package:fluxdo_render/src/widget/selection_content_layer.dart';
 
 void main() {
-  // 5 列宽表（最小可读宽之和超 320px 视口 → 稳定触发横向滚动）。
+  // 含不可断长标识符的宽表（纯浏览器策略下 sum(min-content) > 320px → 稳定触发横向滚动）。
   const wideTableHtmlCols = TableNode(
     id: 'tbl',
     columnCount: 5,
@@ -31,7 +31,7 @@ void main() {
           children: [
             ParagraphNode(
               id: 'h0',
-              inlines: [TextRun('行为说明列标题非常长撑满两百像素')],
+              inlines: [TextRun('column_alpha_wide')],
             ),
           ],
         ),
@@ -40,7 +40,7 @@ void main() {
           children: [
             ParagraphNode(
               id: 'h1',
-              inlines: [TextRun('获得分数列标题非常长撑满两百像素')],
+              inlines: [TextRun('column_beta_wide')],
             ),
           ],
         ),
@@ -49,7 +49,7 @@ void main() {
           children: [
             ParagraphNode(
               id: 'h2',
-              inlines: [TextRun('备注说明列标题非常长撑满两百像素')],
+              inlines: [TextRun('column_gamma_wide')],
             ),
           ],
         ),
@@ -58,7 +58,7 @@ void main() {
           children: [
             ParagraphNode(
               id: 'h3',
-              inlines: [TextRun('附加规则列标题非常长撑满两百像素')],
+              inlines: [TextRun('column_delta_wide')],
             ),
           ],
         ),
@@ -67,7 +67,7 @@ void main() {
           children: [
             ParagraphNode(
               id: 'h4',
-              inlines: [TextRun('生效范围列标题非常长撑满两百像素')],
+              inlines: [TextRun('column_epsilon_wide')],
             ),
           ],
         ),
