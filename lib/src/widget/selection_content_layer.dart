@@ -88,6 +88,10 @@ class _SelectionContentLayerState extends State<SelectionContentLayer>
   /// 上次滚动像素值,用于算单帧 delta 给 toolbar 做滞后补偿(消滚动抖动)。
   double _lastScrollPixels = 0;
 
+  /// 滚动滞后补偿归零的帧后同步状态:避免最后一次滚动/jumpTo 后补偿值残留在浮层上。
+  bool _scrollSettleScheduled = false;
+  int _scrollSettleGeneration = 0;
+
   /// 托柄拖动的边缘自动滚(外层页面 + 拖拽点所在块的内部滚动器,如代码块
   /// 横滚)。SDK 托柄拖出视口边缘会自动滚(每个 Scrollable 的
   /// _ScrollableSelectionContainerDelegate 自滚自轴),这里同语义:滚动一步
@@ -494,6 +498,91 @@ class _SelectionContentLayerState extends State<SelectionContentLayer>
     if (sel == null) return;
     _toolbar?.reposition(_exporter.export(sel), yCompensation: delta);
     _handles?.update(yCompensation: delta);
+    if (_toolbar != null || (_handles?.isShowing ?? false)) {
+      _scheduleScrollSettleSync();
+    }
+  }
+
+  /// 滚动停下后的下一帧兜底归零补偿并按最新布局几何对齐浮层:
+  /// 无论是 jumpTo 还是手松停滚,静止态下均不残留上一帧的补偿偏移。
+  void _scheduleScrollSettleSync() {
+    final gen = ++_scrollSettleGeneration;
+    if (_scrollSettleScheduled) return;
+    _scrollSettleScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollSettleScheduled = false;
+      if (!mounted) return;
+      if (gen != _scrollSettleGeneration) {
+        // 期间又有新滚动到来,顺延到最新一轮停滚后再归零。
+        _scheduleScrollSettleSync();
+        return;
+      }
+      final sel = widget.controller.selection;
+      if (sel == null || sel.isCollapsed) return;
+      _toolbar?.reposition(_exporter.export(sel));
+      _handles?.update();
+    });
+  }
+
+  static ScrollableState? _scrollableForNotification(
+    ScrollNotification notification,
+  ) {
+    final ctx = notification.context;
+    if (ctx == null || !ctx.mounted) return null;
+    if (ctx is StatefulElement && ctx.state is ScrollableState) {
+      return ctx.state as ScrollableState;
+    }
+    return Scrollable.maybeOf(ctx);
+  }
+
+  /// 监听后代内部滚动容器（表格横滚、代码块横/纵滚、虚拟化大表格纵滚）:
+  /// 同步刷新托管浮层的 SelectionContentLayer（含跨 chunk 场景）中的手柄与
+  /// 工具栏位置，绝不拦截事件冒泡。
+  bool _onInteriorScrollNotification(ScrollNotification notification) {
+    final sel = widget.controller.selection;
+    if (sel == null || sel.isCollapsed) return false;
+    final isUpdate = notification is ScrollUpdateNotification;
+    final isSettle =
+        notification is ScrollEndNotification ||
+        notification is ScrollMetricsNotification;
+    if (!isUpdate && !isSettle) return false;
+
+    final scrollable = _scrollableForNotification(notification);
+    var scopedComp = Offset.zero;
+    if (isUpdate) {
+      final delta = notification.scrollDelta ?? 0;
+      if (delta != 0) {
+        scopedComp = notification.metrics.axis == Axis.horizontal
+            ? Offset(delta, 0)
+            : Offset(0, delta);
+      }
+    }
+
+    final peers = _layersByController[widget.controller];
+    final targets = (peers == null || peers.isEmpty) ? [this] : peers;
+    for (final layer in targets) {
+      if (!layer.mounted) continue;
+      final hasToolbar = layer._toolbar != null;
+      final hasHandles = layer._handles?.isShowing ?? false;
+      if (!hasToolbar && !hasHandles) continue;
+      if (hasToolbar) {
+        layer._toolbar!.reposition(
+          layer._exporter.export(
+            sel,
+            scopedScrollable: isUpdate ? scrollable : null,
+            scopedCompensation: scopedComp,
+          ),
+        );
+      }
+      if (hasHandles) {
+        layer._handles!.update(
+          scopedScrollable: isUpdate ? scrollable : null,
+          scopedCompensation: scopedComp,
+        );
+      }
+      layer._scheduleScrollSettleSync();
+    }
+    return false;
   }
 
   @override
@@ -588,13 +677,16 @@ class _SelectionContentLayerState extends State<SelectionContentLayer>
             widget.controller.clear();
           }
         },
-        child: SelectionGestureLayer(
-          controller: widget.controller,
-          onSelectionChanged: _onSelectionChanged,
-          onHandlesShowRequest: _showHandlesEarly,
-          onToolbarToggleRequest: _toggleToolbar,
-          isOnSelectionHandle: _isPointOnAnyHandle,
-          child: widget.child,
+        child: NotificationListener<ScrollNotification>(
+          onNotification: _onInteriorScrollNotification,
+          child: SelectionGestureLayer(
+            controller: widget.controller,
+            onSelectionChanged: _onSelectionChanged,
+            onHandlesShowRequest: _showHandlesEarly,
+            onToolbarToggleRequest: _toggleToolbar,
+            isOnSelectionHandle: _isPointOnAnyHandle,
+            child: widget.child,
+          ),
         ),
       ),
     );

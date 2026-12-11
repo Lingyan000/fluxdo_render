@@ -102,9 +102,20 @@ class SelectionHandlesController {
   /// 防止把正在拖拽的手柄摘树。
   SelectionEndpoints? _lastBuiltAnchors;
 
-  /// 竖直滞后补偿(本帧 scroll delta)——滚动时 endpointAnchors 几何滞后一帧,
+  /// 竖直滞后补偿(本帧外层 scroll delta)——滚动时 endpointAnchors 几何滞后一帧,
   /// _build 把手柄竖直坐标减去它 → 与内容同帧对齐,消滚动抖动。拖动/显示时归零。
   double _yComp = 0;
+
+  /// 后代内部滚动容器（表格横滚、代码块横/纵滚等）单帧滞后补偿：
+  /// 仅作用于落在 [_scopedScrollable] 子树内的端点，避免误伤容器外的选区端点。
+  ScrollableState? _scopedScrollable;
+  Offset _scopedComp = Offset.zero;
+
+  void _resetCompensations() {
+    _yComp = 0;
+    _scopedScrollable = null;
+    _scopedComp = Offset.zero;
+  }
 
   bool get isShowing => _entry != null;
   bool get isDragging => _dragging != null;
@@ -128,7 +139,7 @@ class SelectionHandlesController {
   void show() {
     if (_disposed || !context.mounted) return;
     if (controller.selection == null) return;
-    _yComp = 0;
+    _resetCompensations();
     final existing = _entry;
     if (existing != null) {
       existing.markNeedsBuild();
@@ -141,11 +152,19 @@ class SelectionHandlesController {
     overlay.insert(entry);
   }
 
-  /// 选区变了 / 滚动了 → 刷新手柄位置。[yCompensation] = 本帧 scroll delta
-  /// (滚动跟随时由上层传入,消一帧滞后抖动;选区变化等非滚动场景传 0)。
-  void update({double yCompensation = 0}) {
+  /// 选区变了 / 滚动了 → 刷新手柄位置。
+  /// - [yCompensation]: 本帧外层页面纵滚 delta(消一帧滞后抖动;非滚动传 0)。
+  /// - [scopedScrollable] / [scopedCompensation]: 后代内部滚动容器的滚动 delta,
+  ///   仅对落在该容器内的端点生效。
+  void update({
+    double yCompensation = 0,
+    ScrollableState? scopedScrollable,
+    Offset scopedCompensation = Offset.zero,
+  }) {
     if (_disposed) return;
     _yComp = yCompensation;
+    _scopedScrollable = scopedScrollable;
+    _scopedComp = scopedCompensation;
     _entry?.markNeedsBuild();
   }
 
@@ -165,6 +184,7 @@ class SelectionHandlesController {
     _pointerGlobal = null;
     _dragDocPosition = null;
     _lastBuiltAnchors = null;
+    _resetCompensations();
     _startVisible = false;
     _endVisible = false;
     if (wasDragging) {
@@ -189,6 +209,7 @@ class SelectionHandlesController {
     _pointerGlobal = null;
     _dragDocPosition = null;
     _lastBuiltAnchors = null;
+    _resetCompensations();
     _startVisible = false;
     _endVisible = false;
     if (wasDragging) {
@@ -237,6 +258,7 @@ class SelectionHandlesController {
           _DragSide.start,
           anchors.start,
           anchors.startLineHeight,
+          blockId: anchors.startBlockId,
           viewport: viewport,
         ),
         _handle(
@@ -245,6 +267,7 @@ class SelectionHandlesController {
           _DragSide.end,
           anchors.end,
           anchors.endLineHeight,
+          blockId: anchors.endBlockId,
           viewport: viewport,
         ),
       ],
@@ -257,6 +280,7 @@ class SelectionHandlesController {
     _DragSide side,
     Offset anchorGlobal,
     double lineHeight, {
+    required SelectableBlockId? blockId,
     required Rect? viewport,
   }) {
     // start 手柄用 left 类型(把手在文字左下),end 用 right。
@@ -266,15 +290,30 @@ class SelectionHandlesController {
     final handleAnchor = controls.getHandleAnchor(type, lineHeight);
     final size = controls.getHandleSize(lineHeight);
 
-    final compensatedY = anchorGlobal.dy - _yComp;
-    final visible =
-        _dragging == side ||
+    final interiorComp =
+        (_scopedComp != Offset.zero &&
+            _exporter.isBlockInScrollable(blockId, _scopedScrollable))
+        ? _scopedComp
+        : Offset.zero;
+    final comp = Offset(interiorComp.dx, _yComp + interiorComp.dy);
+    final compensatedGlobal = anchorGlobal - comp;
+
+    final inOuterViewport =
         viewport == null ||
         (!viewport.isEmpty &&
-            compensatedY >= viewport.top &&
-            compensatedY <= viewport.bottom &&
-            anchorGlobal.dx >= viewport.left &&
-            anchorGlobal.dx <= viewport.right);
+            compensatedGlobal.dy >= viewport.top &&
+            compensatedGlobal.dy <= viewport.bottom &&
+            compensatedGlobal.dx >= viewport.left &&
+            compensatedGlobal.dx <= viewport.right);
+    final interiorClip = _exporter.interiorClipRect(blockId);
+    final inInteriorClip =
+        interiorClip == null ||
+        (!interiorClip.isEmpty &&
+            compensatedGlobal.dx >= interiorClip.left - 1.0 &&
+            compensatedGlobal.dx <= interiorClip.right + 1.0 &&
+            compensatedGlobal.dy >= interiorClip.top - 1.0 &&
+            compensatedGlobal.dy <= interiorClip.bottom + 1.0);
+    final visible = _dragging == side || (inOuterViewport && inInteriorClip);
     if (side == _DragSide.start) {
       _startVisible = visible;
     } else {
@@ -289,10 +328,11 @@ class SelectionHandlesController {
         : overlayBox.globalToLocal(anchorGlobal);
 
     // 命中区放大到 ≥44px(手指友好),手柄绘制居中其中。
-    // top 减 _yComp:抵消滚动时几何的一帧滞后 → 手柄与内容同帧对齐(消抖)。
+    // 减 comp:抵消外层/内部滚动时几何的一帧滞后 → 手柄与内容同帧对齐(消抖)。
     const touch = 44.0;
-    final left = local.dx - handleAnchor.dx - (touch - size.width) / 2;
-    final top = local.dy - handleAnchor.dy - (touch - size.height) / 2 - _yComp;
+    final left = local.dx - comp.dx - handleAnchor.dx - (touch - size.width) / 2;
+    final top =
+        local.dy - comp.dy - handleAnchor.dy - (touch - size.height) / 2;
     final handleKey = side == _DragSide.start ? _startHandleKey : _endHandleKey;
 
     return Positioned(
@@ -370,7 +410,7 @@ class SelectionHandlesController {
       _dragPosition = global;
       _dragLineHeight = 0;
     }
-    _yComp = 0; // 拖动不是滚动,无滞后补偿
+    _resetCompensations(); // 拖动不是滚动,无滞后补偿
     HapticFeedback.selectionClick();
     _showMagnifierAtDragPosition();
     onDragStart?.call();
@@ -421,7 +461,7 @@ class SelectionHandlesController {
     // 跨行后行高可能变(标题↔正文),按新 extent 刷新补偿量。
     final caret = _hit.caretRectAt(pos);
     if (caret != null && caret.height > 0) _dragLineHeight = caret.height;
-    _yComp = 0; // 拖动改选区,几何当前,无需补偿
+    _resetCompensations(); // 拖动改选区,几何当前,无需补偿
     _showMagnifierAtDragPosition(caretRect: caret);
     _entry?.markNeedsBuild();
   }
