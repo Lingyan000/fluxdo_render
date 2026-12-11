@@ -657,4 +657,106 @@ void main() {
     final rowWidth = tester.getSize(find.byType(Row).first).width;
     expect(rowWidth, moreOrLessEquals(260, epsilon: 1));
   });
+
+  testWidgets('注入 onOpenTableFullscreen 时右上角显示入口按钮并可触发回调，截图模式隐藏',
+      (tester) async {
+    TableNode? openedNode;
+    NodeFactory? openedFactory;
+    const table = TableNode(
+      id: 't_fullscreen',
+      columnCount: 2,
+      hasHeader: true,
+      rows: [
+        [
+          TableCellData(isHeader: true, children: [
+            ParagraphNode(id: 'fsh0', inlines: [TextRun('项')]),
+          ]),
+          TableCellData(isHeader: true, children: [
+            ParagraphNode(id: 'fsh1', inlines: [TextRun('值')]),
+          ]),
+        ],
+        [
+          TableCellData(children: [
+            ParagraphNode(id: 'fsb0', inlines: [TextRun('A')]),
+          ]),
+          TableCellData(children: [
+            ParagraphNode(id: 'fsb1', inlines: [TextRun('1')]),
+          ]),
+        ],
+      ],
+    );
+
+    final factory = NodeFactory(
+      onOpenTableFullscreen: (ctx, node, cellFactory) {
+        openedNode = node;
+        openedFactory = cellFactory;
+      },
+    );
+    await pump(
+      tester,
+      SizedBox(
+        width: 360,
+        child: Builder(builder: (c) => factory.build(c, table)),
+      ),
+    );
+
+    final btn = find.byIcon(Icons.open_in_full_rounded);
+    expect(btn, findsOneWidget);
+    await tester.tap(btn);
+    await tester.pump();
+    expect(openedNode, same(table));
+    // 传入全屏页的 cellFactory 不再携带全屏回调，防止嵌套表格套娃
+    expect(openedFactory?.onOpenTableFullscreen, isNull);
+
+    // 截图模式下自动隐藏按钮
+    final screenshotFactory = NodeFactory(
+      screenshotMode: true,
+      onOpenTableFullscreen: (_, _, _) {},
+    );
+    await pump(
+      tester,
+      SizedBox(
+        width: 360,
+        child: Builder(builder: (c) => screenshotFactory.build(c, table)),
+      ),
+    );
+    expect(find.byIcon(Icons.open_in_full_rounded), findsNothing);
+
+    // 超过 8 行的长表在表头上方和表尾共显示 2 个无底色极轻入口，点击顶部入口亦可触发
+    final longTable = TableNode(
+      id: 't_long_fullscreen',
+      columnCount: 2,
+      hasHeader: true,
+      rows: [
+        for (var i = 0; i < 10; i++)
+          [
+            TableCellData(
+              isHeader: i == 0,
+              children: [
+                ParagraphNode(id: 'l_${i}_0', inlines: [TextRun('行$i')]),
+              ],
+            ),
+            TableCellData(
+              isHeader: i == 0,
+              children: [
+                ParagraphNode(id: 'l_${i}_1', inlines: [TextRun('值$i')]),
+              ],
+            ),
+          ],
+      ],
+    );
+    openedNode = null;
+    await pump(
+      tester,
+      SizedBox(
+        width: 360,
+        child: Builder(builder: (c) => factory.build(c, longTable)),
+      ),
+    );
+    final longBtns = find.byIcon(Icons.open_in_full_rounded);
+    expect(longBtns, findsNWidgets(2));
+    await tester.tap(longBtns.first);
+    await tester.pump();
+    expect(openedNode, same(longTable));
+  });
 }

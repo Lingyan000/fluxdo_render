@@ -16,6 +16,7 @@ import 'package:fluxdo_render/src/selection/selection_exporter.dart';
 import 'package:fluxdo_render/src/selection/selection_geometry.dart';
 import 'package:fluxdo_render/src/selection/selection_registry.dart';
 import 'package:fluxdo_render/src/selection/selection_scope.dart';
+import 'package:fluxdo_render/src/widget/fluxdo_render.dart';
 import 'package:fluxdo_render/src/widget/selection_content_layer.dart';
 
 void main() {
@@ -385,5 +386,49 @@ void main() {
     expect(restored.startOffstage.offstage, isFalse);
     expect(restored.endOffstage.offstage, isFalse);
     expect(find.text('Copy'), findsOneWidget, reason: '滚回可视区后工具栏应自动恢复');
+  });
+
+  testWidgets('选区落在表格内时悬浮工具栏出现「全屏表格」并可打开，表外段落不出现',
+      (tester) async {
+    TableNode? openedTable;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              width: 360,
+              child: FluxdoRender(
+                cookedHtml:
+                    '<p>表外说明段落文本</p>'
+                    '<table><thead><tr><th>列一</th><th>列二</th></tr></thead>'
+                    '<tbody><tr><td>单元格测试内容</td><td>100</td></tr></tbody></table>',
+                onOpenTableFullscreen: (_, node, _) => openedTable = node,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final scope = tester.widget<SelectionScope>(find.byType(SelectionScope));
+    final controller = scope.controller;
+    final blocks = controller.registry.orderedBlocks();
+    // blocks[0] 是表外段落，blocks[3] 是「单元格测试内容」
+    final outerRect = controller.registry.byId(blocks.first.id)!.globalRect()!;
+    await longPressSelect(tester, outerRect.center);
+    expect(find.text('Copy'), findsOneWidget);
+    expect(find.text('全屏表格'), findsNothing);
+
+    // 改选表格内单元格文字：工具栏出现「全屏表格」
+    final cellRect = controller.registry.byId(blocks[3].id)!.globalRect()!;
+    await longPressSelect(tester, cellRect.center);
+    expect(find.text('全屏表格'), findsOneWidget);
+
+    await tester.tap(find.text('全屏表格'));
+    await tester.pumpAndSettle();
+    expect(openedTable, isNotNull);
+    expect(controller.selection, isNull);
   });
 }

@@ -31,6 +31,7 @@ class SelectionContentLayer extends StatefulWidget {
     required this.child,
     this.onDecryptRequest,
     this.decryptTextDetector,
+    this.resolveTableFullscreenAction,
     this.chunkIndex = 0,
   });
 
@@ -42,6 +43,10 @@ class SelectionContentLayer extends StatefulWidget {
   /// 「解密」回调与密文特征判定(主项目注入;null 时 toolbar 不显示该按钮)
   final DecryptRequestCallback? onDecryptRequest;
   final DecryptTextDetector? decryptTextDetector;
+
+  /// 根据当前选区解析表格全屏动作（选区落在表格内时返回打开全屏的回调）。
+  final VoidCallback? Function(DocumentSelection selection)?
+      resolveTableFullscreenAction;
   final Widget child;
 
   /// 本层所在 chunk 的文档序号(整帖渲染为 0)。用于尺寸变化后判断「本层是否
@@ -451,6 +456,18 @@ class _SelectionContentLayerState extends State<SelectionContentLayer>
               widget.controller.clear();
             },
       decryptTextDetector: widget.decryptTextDetector,
+      tableFullscreenActionResolver: widget.resolveTableFullscreenAction == null
+          ? null
+          : () {
+              final sel = widget.controller.selection;
+              if (sel == null) return null;
+              final action = widget.resolveTableFullscreenAction!(sel);
+              if (action == null) return null;
+              return () {
+                widget.controller.clear();
+                action();
+              };
+            },
       onCopied: () {
         widget.onCopyToast?.call();
         widget.controller.clear(); // 复制后清选区(与引用/复制引用一致)

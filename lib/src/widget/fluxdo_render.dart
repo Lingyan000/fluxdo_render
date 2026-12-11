@@ -28,6 +28,7 @@ import '../render/quote_avatar_handler.dart';
 import '../render/quote_card.dart';
 import '../render/svg_handler.dart';
 import '../selection/selection_data.dart';
+import '../selection/selection_geometry.dart';
 import '../selection/selection_registry.dart';
 import '../selection/selection_scope.dart';
 import '../selection/selection_scope_registry.dart';
@@ -71,6 +72,7 @@ class FluxdoRender extends StatefulWidget {
     this.mathInlineBuilder,
     this.svgBuilder,
     this.onDownloadAttachment,
+    this.onOpenTableFullscreen,
     this.baseTextStyle,
     this.typographySpec,
     this.compact = false,
@@ -205,6 +207,9 @@ class FluxdoRender extends StatefulWidget {
   /// (主项目 launchContentLink 内部按 /uploads/ 路径仍能识别附件并下载/外开)。
   final AttachmentDownloadHandler? onDownloadAttachment;
 
+  /// 表格点击全屏查看回调 —— 主项目注入。不传或截图模式下不显示全屏按钮。
+  final TableFullscreenHandler? onOpenTableFullscreen;
+
   /// 正文基准文字样式。可覆盖档位的字号、行高等属性。
   /// 传 [factory] 时以 factory 自带的样式为准。
   final TextStyle? baseTextStyle;
@@ -291,6 +296,14 @@ class _FluxdoRenderState extends State<FluxdoRender> {
 
   /// 节点/ListItem → 文档序(parse 后算,选区按它定全局视觉序)。
   Map<Object, int> _docOrders = const {};
+
+  /// 当前 chunk 中每个非嵌套表格覆盖的文档序闭区间 `[startOrder, endOrder]`，
+  /// 用于在选区落在表格内部时给悬浮工具栏提供「全屏表格」入口。
+  List<({TableNode node, int startOrder, int endOrder})> _tableOrderRanges =
+      const [];
+
+  /// 最近一次构建正文列时使用的 [NodeFactory]，供选区工具栏打开全屏表格时派生单元格工厂。
+  NodeFactory? _lastFactory;
 
   /// 自研选区控制器(selectionEnabled 时非 null)。
   /// scopeId 非 null 时为共享(SelectionScopeRegistry,跨 chunk),否则自建。
@@ -410,6 +423,7 @@ class _FluxdoRenderState extends State<FluxdoRender> {
       !identical(old.mathInlineBuilder, widget.mathInlineBuilder) ||
       !identical(old.svgBuilder, widget.svgBuilder) ||
       !identical(old.onDownloadAttachment, widget.onDownloadAttachment) ||
+      !identical(old.onOpenTableFullscreen, widget.onOpenTableFullscreen) ||
       old.baseTextStyle != widget.baseTextStyle ||
       old.typographySpec != widget.typographySpec ||
       old.shrinkWrapWidth != widget.shrinkWrapWidth ||
@@ -444,7 +458,152 @@ class _FluxdoRenderState extends State<FluxdoRender> {
         );
     _totalImagesInPost = countImageRuns(_nodes);
     _docOrders = assignDocumentOrder(_nodes);
+    _tableOrderRanges = _collectTableOrderRanges(_nodes, _docOrders);
     _cachedColumn = null;
+  }
+
+  /// 收集顶层（含引用/折叠/列表内，不含表格嵌套子表）表格的文档序范围。
+  static List<({TableNode node, int startOrder, int endOrder})>
+      _collectTableOrderRanges(List<BlockNode> nodes, Map<Object, int> orders) {
+    final result = <({TableNode node, int startOrder, int endOrder})>[];
+
+    int maxOrderInBlock(BlockNode block, int currentMax) {
+      var m = currentMax;
+      final o = orders[block];
+      if (o != null && o > m) m = o;
+      switch (block) {
+        case ListNode():
+          for (final item in block.items) {
+            final io = orders[item];
+            if (io != null && io > m) m = io;
+            if (item.children != null) {
+              for (final sub in item.children!) {
+                m = maxOrderInBlock(sub, m);
+              }
+            }
+            if (item.blocks != null) {
+              for (final b in item.blocks!) {
+                m = maxOrderInBlock(b, m);
+              }
+            }
+          }
+        case BlockquoteNode(:final children):
+        case QuoteCardNode(:final children):
+        case SpoilerBlockNode(:final children):
+        case CalloutNode(:final children):
+        case DetailsNode(:final children):
+        case PolicyNode(:final children):
+          for (final c in children) {
+            m = maxOrderInBlock(c, m);
+          }
+        case TableNode():
+          for (final row in block.rows) {
+            for (final cell in row) {
+              for (final c in cell.children) {
+                m = maxOrderInBlock(c, m);
+              }
+            }
+          }
+        case DefinitionListNode():
+          for (final item in block.items) {
+            final io = orders[item];
+            if (io != null && io > m) m = io;
+            for (final dd in item.definitions) {
+              for (final c in dd) {
+                m = maxOrderInBlock(c, m);
+              }
+            }
+          }
+        default:
+          break;
+      }
+      return m;
+    }
+
+    void visit(BlockNode node) {
+      if (node is TableNode) {
+        final start = orders[node];
+        if (start != null) {
+          result.add((
+            node: node,
+            startOrder: start,
+            endOrder: maxOrderInBlock(node, start),
+          ));
+        }
+        // 不再递归进单元格内的嵌套子表，保持与正文字段全屏入口语义一致。
+        return;
+      }
+      switch (node) {
+        case ListNode():
+          for (final item in node.items) {
+            if (item.children != null) {
+              for (final sub in item.children!) {
+                visit(sub);
+              }
+            }
+            if (item.blocks != null) {
+              for (final b in item.blocks!) {
+                visit(b);
+              }
+            }
+          }
+        case BlockquoteNode(:final children):
+        case QuoteCardNode(:final children):
+        case SpoilerBlockNode(:final children):
+        case CalloutNode(:final children):
+        case DetailsNode(:final children):
+        case PolicyNode(:final children):
+          for (final c in children) {
+            visit(c);
+          }
+        case DefinitionListNode():
+          for (final item in node.items) {
+            for (final dd in item.definitions) {
+              for (final c in dd) {
+                visit(c);
+              }
+            }
+          }
+        default:
+          break;
+      }
+    }
+
+    for (final n in nodes) {
+      visit(n);
+    }
+    return result;
+  }
+
+  VoidCallback? _resolveTableFullscreenForSelection(
+    DocumentSelection selection,
+  ) {
+    final handler =
+        widget.factory?.onOpenTableFullscreen ?? widget.onOpenTableFullscreen;
+    if (handler == null || widget.screenshotMode || _tableOrderRanges.isEmpty) {
+      return null;
+    }
+
+    TableNode? findTable(SelectableBlockId blockId) {
+      if (blockId.chunkIndex != widget.chunkIndex) return null;
+      final order = blockId.docOrder;
+      for (final entry in _tableOrderRanges) {
+        if (order >= entry.startOrder && order <= entry.endOrder) {
+          return entry.node;
+        }
+      }
+      return null;
+    }
+
+    final table =
+        findTable(selection.base.blockId) ??
+        findTable(selection.extent.blockId);
+    if (table == null) return null;
+    final cellFactory =
+        (_lastFactory ?? widget.factory ?? NodeFactory()).withBaseTextStyle(
+          null,
+        );
+    return () => handler(context, table, cellFactory);
   }
 
   /// 截图模式时在树上包 [ScreenshotMode],供 mermaid 等懒加载 builder 感知。
@@ -509,6 +668,7 @@ class _FluxdoRenderState extends State<FluxdoRender> {
           onCopyToast: widget.onCopyToast,
           onDecryptRequest: widget.onDecryptRequest,
           decryptTextDetector: widget.decryptTextDetector,
+          resolveTableFullscreenAction: _resolveTableFullscreenForSelection,
           child: column,
         ),
       ),
@@ -560,6 +720,7 @@ class _FluxdoRenderState extends State<FluxdoRender> {
           mathInlineBuilder: widget.mathInlineBuilder,
           svgBuilder: widget.svgBuilder,
           onDownloadAttachment: widget.onDownloadAttachment,
+          onOpenTableFullscreen: widget.onOpenTableFullscreen,
           baseTextStyle: widget.baseTextStyle,
           typographySpec: spec,
           compact: widget.compact,
@@ -568,6 +729,7 @@ class _FluxdoRenderState extends State<FluxdoRender> {
           chunkIndex: widget.chunkIndex,
           docOrders: _docOrders,
         );
+    _lastFactory = factory;
     return factory.buildBlockList(
       context,
       _nodes,

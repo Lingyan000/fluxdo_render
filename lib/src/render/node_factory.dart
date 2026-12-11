@@ -57,6 +57,96 @@ import '../config/render_palette.dart';
 import '../config/render_shapes.dart';
 import '../config/render_style.dart';
 
+/// 表格点击右上角全屏查看时的回调：交由宿主推入独立全屏表格页。
+///
+/// [cellFactory] 是已剥离嵌套全屏入口的 compact [NodeFactory]，完整保留宿主的
+/// 链接、图片、Emoji、Mention 等渲染能力，供全屏页无损渲染富文本单元格。
+typedef TableFullscreenHandler = void Function(
+  BuildContext context,
+  TableNode node,
+  NodeFactory cellFactory,
+);
+
+/// 提取表格单元格的纯文本内容（递归遍历块级与行内节点）。
+///
+/// [normalizeEmojiToChar] 为 true 时将 [EmojiRun] 记为单个全角字，供列宽采样使用；
+/// 为 false 时保留 `:name:` 形式，供全屏表格排序、搜索与导出使用。
+String extractTableCellPlainText(
+  TableCellData cell, {
+  bool normalizeEmojiToChar = false,
+}) {
+  final buf = StringBuffer();
+  void scanInlines(List<InlineNode> nodes) {
+    for (final n in nodes) {
+      switch (n) {
+        case TextRun(:final text):
+          buf.write(text);
+        case EmRun(:final children):
+        case StrongRun(:final children):
+        case StyledRun(:final children):
+        case ColoredRun(:final children):
+        case SizedRun(:final children):
+        case LinkRun(:final children):
+        case SpoilerRun(:final children):
+          scanInlines(children);
+        case InlineCodeRun(:final text):
+          buf.write(text);
+        case MentionRun(:final username):
+          buf.write('@$username');
+        case EmojiRun(:final name):
+          if (normalizeEmojiToChar) {
+            // Emoji 实际渲染为单枚方形图标(约 1.2em)，用单全角字占位，
+            // 避免 `:white_check_mark:` 这类长短码按 ASCII 长度错误撑宽列宽。
+            buf.write('汉');
+          } else if (name.isNotEmpty) {
+            buf.write(':$name:');
+          }
+        case LocalDateRun(:final fallbackText):
+          buf.write(fallbackText);
+        case ClickCountRun(:final count):
+          buf.write(count);
+        case MathInlineRun(:final latex):
+          buf.write(r'$' + latex + r'$');
+        case LineBreakRun():
+          buf.write('\n');
+        case ImageRun() || FootnoteRefRun():
+          break;
+      }
+    }
+  }
+
+  void scanBlock(BlockNode b) {
+    if (buf.isNotEmpty) buf.write('\n');
+    switch (b) {
+      case ParagraphNode(:final inlines):
+      case HeadingNode(:final inlines):
+        scanInlines(inlines);
+      case ListNode(:final items):
+        for (var i = 0; i < items.length; i++) {
+          if (i > 0) buf.write('\n');
+          scanInlines(items[i].inlines);
+        }
+      case BlockquoteNode(:final children):
+      case QuoteCardNode(:final children):
+      case SpoilerBlockNode(:final children):
+      case DetailsNode(:final children):
+      case CalloutNode(:final children):
+        for (final c in children) {
+          scanBlock(c);
+        }
+      case CodeBlockNode(:final code):
+        buf.write(code);
+      case _:
+        break;
+    }
+  }
+
+  for (final c in cell.children) {
+    scanBlock(c);
+  }
+  return buf.toString().trim();
+}
+
 class NodeFactory {
   NodeFactory({
     InlineFlattener? inlineFlattener,
@@ -84,6 +174,7 @@ class NodeFactory {
     this.mathInlineBuilder,
     this.svgBuilder,
     this.onDownloadAttachment,
+    this.onOpenTableFullscreen,
     this.baseTextStyle,
     this.typographySpec = FluxdoTypographySpec.compact,
     this.totalImagesInPost = 0,
@@ -229,6 +320,9 @@ class NodeFactory {
   /// 不传时附件 tap 降级到 [linkHandler](launchContentLink 内部仍识别 /uploads/)。
   final AttachmentDownloadHandler? onDownloadAttachment;
 
+  /// 表格点击全屏查看回调，主项目注入；为 null 或处于 [screenshotMode] 时不显示入口按钮。
+  final TableFullscreenHandler? onOpenTableFullscreen;
+
   /// 当前 post 内 ImageRun 总数,由 FluxdoRender 在 parse 完成后算出
   /// 并传入。透传到 ImageContentBuilder,主项目用于构造 gallery viewer。
   ///
@@ -244,12 +338,27 @@ class NodeFactory {
   /// [ScreenshotMode] InheritedWidget 感知,跳过 VisibilityDetector 立即加载。
   final bool screenshotMode;
 
+  /// 派生一个保留全部宿主回调、仅覆盖 [baseTextStyle] 的紧凑副本（供全屏表格字号缩放使用）。
+  NodeFactory withBaseTextStyle(TextStyle? baseTextStyle) => _compactCopy(
+    baseTextStyle: baseTextStyle,
+    disableTableFullscreen: true,
+  );
+
   /// 派生一个"紧凑"版本(给 buildBlockquote / buildQuoteCard / 等
   /// 渲染子节点用)。所有 handlers / builders 完全相同,只是 [compact]
   /// 切到 true;支持按需覆盖 [baseTextStyle]。
-  NodeFactory _compactCopy({TextStyle? baseTextStyle}) {
+  NodeFactory _compactCopy({
+    TextStyle? baseTextStyle,
+    bool disableTableFullscreen = false,
+  }) {
     final nextStyle = baseTextStyle ?? this.baseTextStyle;
-    if (compact && nextStyle == this.baseTextStyle) return this;
+    final nextTableFullscreen =
+        disableTableFullscreen ? null : onOpenTableFullscreen;
+    if (compact &&
+        nextStyle == this.baseTextStyle &&
+        identical(nextTableFullscreen, onOpenTableFullscreen)) {
+      return this;
+    }
     return NodeFactory(
       inlineFlattener: _inlineFlattener,
       linkHandler: linkHandler,
@@ -276,6 +385,7 @@ class NodeFactory {
       mathInlineBuilder: mathInlineBuilder,
       svgBuilder: svgBuilder,
       onDownloadAttachment: onDownloadAttachment,
+      onOpenTableFullscreen: nextTableFullscreen,
       baseTextStyle: nextStyle,
       typographySpec: typographySpec,
       screenshotMode: screenshotMode,
@@ -1576,7 +1686,11 @@ class NodeFactory {
   ///
   /// cell 内子节点走 _compactCopy 渲染(消除嵌套 paragraph 多余 margin)。
   Widget buildTable(BuildContext context, TableNode node) {
-    return _TableWidget(node: node, childFactory: _compactCopy());
+    return _TableWidget(
+      node: node,
+      childFactory: _compactCopy(disableTableFullscreen: true),
+      onOpenFullscreen: onOpenTableFullscreen,
+    );
   }
 
   /// Discourse policy 渲染 — `<div class="policy">`(对齐 legacy
@@ -3096,6 +3210,7 @@ const double _kTableFixedMinColWidth = 60;
 const double _kTableFixedMaxColWidth = 200;
 const double _kTableBorderWidth = 1;
 const double _kTableScrollFadeWidth = 16;
+const int _kTableTopFootnoteMinRows = 9;
 const int _kTableVirtualizeThreshold = 30;
 const int _kTableSampleRows = 30;
 
@@ -3105,9 +3220,14 @@ const int _kTableSampleRows = 30;
 /// childFactory 是 NodeFactory 的 compact 副本(消除 cell 内 paragraph
 /// 多余 margin),build cell 时用它递归 build cell.children。
 class _TableWidget extends StatelessWidget {
-  const _TableWidget({required this.node, required this.childFactory});
+  const _TableWidget({
+    required this.node,
+    required this.childFactory,
+    this.onOpenFullscreen,
+  });
   final TableNode node;
   final NodeFactory childFactory;
+  final TableFullscreenHandler? onOpenFullscreen;
 
   static double _cellHorizontalPadding(
     int col,
@@ -3365,9 +3485,43 @@ class _TableWidget extends StatelessWidget {
             )
           : tableBox;
 
-      return _HorizontalScrollEdgeFade(
+      final scrollWidget = _HorizontalScrollEdgeFade(
         enabled: !childFactory.screenshotMode,
         child: scrollChild,
+      );
+      final fullscreenHandler = onOpenFullscreen;
+      if (fullscreenHandler == null || childFactory.screenshotMode) {
+        return scrollWidget;
+      }
+      // 无底色极轻表注贴在表格底行下方靠右，不打断上文与表头的阅读流；
+      // 超过 8 行的长表在表头上方靠右同步放同款极轻入口，一看到表头就能快速进全屏。
+      final showTopAction = node.rows.length >= _kTableTopFootnoteMinRows;
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (showTopAction)
+            Align(
+              alignment: Alignment.centerRight,
+              child: _TableFootnoteAction(
+                rowCount: node.rows.length,
+                columnCount: node.columnCount,
+                isTop: true,
+                onOpenFullscreen: () =>
+                    fullscreenHandler(context, node, childFactory),
+              ),
+            ),
+          scrollWidget,
+          Align(
+            alignment: Alignment.centerRight,
+            child: _TableFootnoteAction(
+              rowCount: node.rows.length,
+              columnCount: node.columnCount,
+              onOpenFullscreen: () =>
+                  fullscreenHandler(context, node, childFactory),
+            ),
+          ),
+        ],
       );
     }
 
@@ -3669,74 +3823,8 @@ class _TableWidget extends StatelessWidget {
   }
 
   /// 从 cell.children 提纯文本(用于列宽测量,不参与实际渲染)
-  String _cellText(TableCellData cell) {
-    final buf = StringBuffer();
-    void scanInlines(List<InlineNode> nodes) {
-      for (final n in nodes) {
-        switch (n) {
-          case TextRun(:final text):
-            buf.write(text);
-          case EmRun(:final children):
-          case StrongRun(:final children):
-          case StyledRun(:final children):
-          case ColoredRun(:final children):
-          case SizedRun(:final children):
-          case LinkRun(:final children):
-          case SpoilerRun(:final children):
-            scanInlines(children);
-          case InlineCodeRun(:final text):
-            buf.write(text);
-          case MentionRun(:final username):
-            buf.write('@$username');
-          case EmojiRun():
-            // Emoji 实际渲染为单枚方形图标(约 1.2em)，用单全角字占位，
-            // 避免 `:white_check_mark:` 这类长短码按 ASCII 长度错误撑宽列宽。
-            buf.write('汉');
-          case LocalDateRun(:final fallbackText):
-            buf.write(fallbackText);
-          case ClickCountRun(:final count):
-            buf.write(count);
-          case MathInlineRun(:final latex):
-            buf.write(r'$' + latex + r'$');
-          case LineBreakRun():
-            buf.write('\n');
-          case ImageRun() || FootnoteRefRun():
-            break;
-        }
-      }
-    }
-
-    void scanBlock(BlockNode b) {
-      if (buf.isNotEmpty) buf.write('\n');
-      switch (b) {
-        case ParagraphNode(:final inlines):
-        case HeadingNode(:final inlines):
-          scanInlines(inlines);
-        case ListNode(:final items):
-          for (var i = 0; i < items.length; i++) {
-            if (i > 0) buf.write('\n');
-            scanInlines(items[i].inlines);
-          }
-        case BlockquoteNode(:final children):
-        case QuoteCardNode(:final children):
-        case SpoilerBlockNode(:final children):
-        case DetailsNode(:final children):
-        case CalloutNode(:final children):
-          for (final c in children) {
-            scanBlock(c);
-          }
-        case CodeBlockNode(:final code):
-          buf.write(code);
-        case _:
-          break;
-      }
-    }
-
-    for (final c in cell.children) {
-      scanBlock(c);
-    }
-    return buf.toString().trim();
-  }
+  String _cellText(TableCellData cell) =>
+      extractTableCellPlainText(cell, normalizeEmojiToChar: true);
 
   Widget _buildRow(
     BuildContext context,
@@ -3832,6 +3920,74 @@ class _TableWidget extends StatelessWidget {
           color: theme.colorScheme.onSurfaceVariant,
         ),
         textAlign: TextAlign.center,
+      ),
+    );
+  }
+}
+
+/// 表格底部的无底色极轻表注入口（如 `19×5 · ↗`），贴右排布且不参与正文选区；
+/// 长表（> 8 行）也会在顶部复用于表头上方，方便无需滚到底即可秒进全屏。
+class _TableFootnoteAction extends StatefulWidget {
+  const _TableFootnoteAction({
+    required this.rowCount,
+    required this.columnCount,
+    required this.onOpenFullscreen,
+    this.isTop = false,
+  });
+
+  final int rowCount;
+  final int columnCount;
+  final VoidCallback onOpenFullscreen;
+  final bool isTop;
+
+  @override
+  State<_TableFootnoteAction> createState() => _TableFootnoteActionState();
+}
+
+class _TableFootnoteActionState extends State<_TableFootnoteAction> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final fg = scheme.onSurfaceVariant.withValues(alpha: _hovered ? 0.92 : 0.6);
+
+    return SelectionContainer.disabled(
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onOpenFullscreen,
+          child: Padding(
+            padding: widget.isTop
+                ? const EdgeInsets.fromLTRB(8, 0, 2, 4)
+                : const EdgeInsets.fromLTRB(8, 5, 2, 2),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '${widget.rowCount}×${widget.columnCount}',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
+                    color: fg,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Text(
+                    '·',
+                    style: TextStyle(fontSize: 11, color: fg),
+                  ),
+                ),
+                Icon(Icons.open_in_full_rounded, size: 12.5, color: fg),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
