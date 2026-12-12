@@ -19,12 +19,14 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart' show RenderProxyBox, ShaderMaskLayer;
 import 'package:flutter/services.dart';
 
+import '../chunk/html_chunker.dart';
 import '../flatten/inline_flattener.dart';
 import '../node/node.dart';
 import '../selection/projection.dart';
 import '../widget/heading_anchor.dart';
 import 'block_spacing.dart';
 import 'block_text_styles.dart';
+import 'cached_paragraph_text.dart' show ParagraphEnv;
 import '../config/typography_spec.dart';
 import 'ai_content_badge.dart';
 import 'code_block_handler.dart';
@@ -44,6 +46,7 @@ import 'local_date_handler.dart';
 import 'math_handler.dart';
 import 'mention_handler.dart';
 import 'onebox_handler.dart';
+import 'paragraph_warmup.dart' show TableWarmupBoundary, WarmupContext;
 import 'policy_handler.dart';
 import 'chat_transcript_handler.dart';
 import 'poll_handler.dart';
@@ -53,9 +56,14 @@ import 'selectable_text_box.dart';
 import 'selectable_object_block.dart';
 import 'spoiler_effect.dart';
 import 'svg_handler.dart';
+import 'table_column_layout.dart';
+import 'table_content_row.dart';
+import 'table_scroll_link.dart';
 import '../config/render_palette.dart';
 import '../config/render_shapes.dart';
 import '../config/render_style.dart';
+
+export 'table_column_layout.dart' show extractTableCellPlainText;
 
 /// 表格点击右上角全屏查看时的回调：交由宿主推入独立全屏表格页。
 ///
@@ -66,86 +74,6 @@ typedef TableFullscreenHandler = void Function(
   TableNode node,
   NodeFactory cellFactory,
 );
-
-/// 提取表格单元格的纯文本内容（递归遍历块级与行内节点）。
-///
-/// [normalizeEmojiToChar] 为 true 时将 [EmojiRun] 记为单个全角字，供列宽采样使用；
-/// 为 false 时保留 `:name:` 形式，供全屏表格排序、搜索与导出使用。
-String extractTableCellPlainText(
-  TableCellData cell, {
-  bool normalizeEmojiToChar = false,
-}) {
-  final buf = StringBuffer();
-  void scanInlines(List<InlineNode> nodes) {
-    for (final n in nodes) {
-      switch (n) {
-        case TextRun(:final text):
-          buf.write(text);
-        case EmRun(:final children):
-        case StrongRun(:final children):
-        case StyledRun(:final children):
-        case ColoredRun(:final children):
-        case SizedRun(:final children):
-        case LinkRun(:final children):
-        case SpoilerRun(:final children):
-          scanInlines(children);
-        case InlineCodeRun(:final text):
-          buf.write(text);
-        case MentionRun(:final username):
-          buf.write('@$username');
-        case EmojiRun(:final name):
-          if (normalizeEmojiToChar) {
-            // Emoji 实际渲染为单枚方形图标(约 1.2em)，用单全角字占位，
-            // 避免 `:white_check_mark:` 这类长短码按 ASCII 长度错误撑宽列宽。
-            buf.write('汉');
-          } else if (name.isNotEmpty) {
-            buf.write(':$name:');
-          }
-        case LocalDateRun(:final fallbackText):
-          buf.write(fallbackText);
-        case ClickCountRun(:final count):
-          buf.write(count);
-        case MathInlineRun(:final latex):
-          buf.write(r'$' + latex + r'$');
-        case LineBreakRun():
-          buf.write('\n');
-        case ImageRun() || FootnoteRefRun():
-          break;
-      }
-    }
-  }
-
-  void scanBlock(BlockNode b) {
-    if (buf.isNotEmpty) buf.write('\n');
-    switch (b) {
-      case ParagraphNode(:final inlines):
-      case HeadingNode(:final inlines):
-        scanInlines(inlines);
-      case ListNode(:final items):
-        for (var i = 0; i < items.length; i++) {
-          if (i > 0) buf.write('\n');
-          scanInlines(items[i].inlines);
-        }
-      case BlockquoteNode(:final children):
-      case QuoteCardNode(:final children):
-      case SpoilerBlockNode(:final children):
-      case DetailsNode(:final children):
-      case CalloutNode(:final children):
-        for (final c in children) {
-          scanBlock(c);
-        }
-      case CodeBlockNode(:final code):
-        buf.write(code);
-      case _:
-        break;
-    }
-  }
-
-  for (final c in cell.children) {
-    scanBlock(c);
-  }
-  return buf.toString().trim();
-}
 
 class NodeFactory {
   NodeFactory({
@@ -1682,7 +1610,7 @@ class NodeFactory {
   ///   - 分隔线统一 1px outlineVariant 挂在表体上(表体顶边 + 行间分隔,末行不封底);
   ///     仅含 thead 无 tbody 时天然无分隔线
   ///   - 首列左对齐正文、末列右贴齐,列间留白 16dp;横向可滚动方向边缘 16dp 柔渐隐
-  ///   - 行数 > [_kTableVirtualizeThreshold]:ListView.builder 行虚拟化 + 显示总行数
+  ///   - 行数 > [HtmlChunker.tableScrollThreshold]:ListView.builder 行虚拟化 + 显示总行数
   ///
   /// cell 内子节点走 _compactCopy 渲染(消除嵌套 paragraph 多余 margin)。
   Widget buildTable(BuildContext context, TableNode node) {
@@ -3198,21 +3126,10 @@ class _AudioPlaceholderCard extends StatelessWidget {
 }
 
 /// 表格渲染常量:极简横线/卡片网格双风格与自适应/固定列宽模式。
-const double _kTableEmptyColWidth = 16;
-const double _kTableCellHorizontalInset = 8;
-const double _kTableHeaderTopPadding = 6;
-const double _kTableHeaderBottomPadding = 10;
-const double _kTableHeaderOnlyVerticalPadding = 4;
-const double _kTableBodyVerticalPadding = 10;
-const double _kTableCardCellPadding = 8;
+const double _kTableBorderWidth = TableColumnLayout.tableBorderWidth;
 const double _kTableCardBorderRadius = 8;
-const double _kTableFixedMinColWidth = 60;
-const double _kTableFixedMaxColWidth = 200;
-const double _kTableBorderWidth = 1;
 const double _kTableScrollFadeWidth = 16;
 const int _kTableTopFootnoteMinRows = 9;
-const int _kTableVirtualizeThreshold = 30;
-const int _kTableSampleRows = 30;
 
 /// 表格 widget — 支持极简横线与卡片网格两种视觉风格、自适应与固定限宽两种列宽策略，
 /// 配合水平滚动边缘柔渐隐与大表格虚拟化。
@@ -3228,54 +3145,6 @@ class _TableWidget extends StatelessWidget {
   final TableNode node;
   final NodeFactory childFactory;
   final TableFullscreenHandler? onOpenFullscreen;
-
-  static double _cellHorizontalPadding(
-    int col,
-    int columnCount, {
-    required bool isCard,
-  }) {
-    if (isCard) return _kTableCardCellPadding * 2;
-    if (columnCount <= 1) return 0;
-    final left = col == 0 ? 0.0 : _kTableCellHorizontalInset;
-    final right = col == columnCount - 1 ? 0.0 : _kTableCellHorizontalInset;
-    return left + right;
-  }
-
-  static EdgeInsets _cellPadding({
-    required int col,
-    required int columnCount,
-    required bool isCard,
-    required bool isHeader,
-    required bool hasBody,
-  }) {
-    if (isCard) {
-      return const EdgeInsets.all(_kTableCardCellPadding);
-    }
-    final left = col == 0 ? 0.0 : _kTableCellHorizontalInset;
-    final right = col == columnCount - 1 ? 0.0 : _kTableCellHorizontalInset;
-    if (isHeader) {
-      if (!hasBody) {
-        return EdgeInsets.fromLTRB(
-          left,
-          _kTableHeaderOnlyVerticalPadding,
-          right,
-          _kTableHeaderOnlyVerticalPadding,
-        );
-      }
-      return EdgeInsets.fromLTRB(
-        left,
-        _kTableHeaderTopPadding,
-        right,
-        _kTableHeaderBottomPadding,
-      );
-    }
-    return EdgeInsets.fromLTRB(
-      left,
-      _kTableBodyVerticalPadding,
-      right,
-      _kTableBodyVerticalPadding,
-    );
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -3294,11 +3163,14 @@ class _TableWidget extends StatelessWidget {
     final headerChildFactory = childFactory._compactCopy(
       baseTextStyle: headerBase,
     );
-    final metrics = _computeColumnMetrics(
-      renderStyle.applyFontWeight(baseStyle),
-      renderStyle.applyFontWeight(headerBase),
+    final whole = node.wholeTable;
+    final bodyStyle = renderStyle.applyFontWeight(baseStyle);
+    final headerStyle = renderStyle.applyFontWeight(headerBase);
+    final metrics = TableColumnLayout.measure(
+      whole,
+      bodyStyle,
+      headerStyle,
       textScaler,
-      isCard: isCard,
     );
 
     // 分离 header / body
@@ -3312,26 +3184,17 @@ class _TableWidget extends StatelessWidget {
 
     // 截图模式关掉行虚拟化 → 全渲染,避免离屏截图截断大表格。
     final showInfoBar =
-        bodyRows.length > _kTableVirtualizeThreshold &&
+        bodyRows.length > HtmlChunker.tableScrollThreshold &&
         !childFactory.screenshotMode;
     final tableAlign = node.textAlign;
 
     Widget buildTableContent(double? maxAvailableWidth) {
-      // 卡片外框左右各 1px 边框会从总宽扣除 2px 给子级，算内宽与总宽时对称处理。
       final frameExtra = isCard ? _kTableBorderWidth * 2 : 0.0;
-      final innerAvailableWidth = maxAvailableWidth == null
-          ? null
-          : (maxAvailableWidth - frameExtra).clamp(0.0, double.infinity);
-      final columnWidths = isFixedWidth
-          ? [
-              for (final w in metrics.maxWidths)
-                w.clamp(_kTableFixedMinColWidth, _kTableFixedMaxColWidth),
-            ]
-          : _resolveColumnWidths(
-              metrics.minWidths,
-              metrics.maxWidths,
-              innerAvailableWidth,
-            );
+      final columnWidths = metrics.widthsFor(
+        maxAvailableWidth,
+        isCard: isCard,
+        isFixedWidth: isFixedWidth,
+      );
       final totalWidth =
           columnWidths.fold<double>(0, (s, w) => s + w) + frameExtra;
 
@@ -3356,7 +3219,7 @@ class _TableWidget extends StatelessWidget {
                 isHeader: false,
                 hasBody: true,
                 // 虚拟化分支下方有 infoBar(自带顶边),卡片模式下末行也不需要重复画底边。
-                isLastRow: i == bodyRows.length - 1,
+                isLastRow: node.isLastSlice && i == bodyRows.length - 1,
                 headerBackgroundColor: scheme.surfaceContainerHighest,
               ),
             ),
@@ -3375,7 +3238,7 @@ class _TableWidget extends StatelessWidget {
                   isCard: isCard,
                   isHeader: false,
                   hasBody: true,
-                  isLastRow: i == bodyRows.length - 1,
+                  isLastRow: node.isLastSlice && i == bodyRows.length - 1,
                   headerBackgroundColor: scheme.surfaceContainerHighest,
                 ),
             ],
@@ -3384,7 +3247,8 @@ class _TableWidget extends StatelessWidget {
         // 分隔线统一 1px outlineVariant 挂在 tbody 上;
         // 仅含 thead 无 tbody 时不渲染 bodyWidget,天然无多余分隔线;
         // 卡片模式已有外框顶边,无表头时不再额外叠加顶边避免双线。
-        final showBodyTopBorder = !isCard || headerRow != null;
+        final showBodyTopBorder =
+            node.isFirstSlice && (!isCard || headerRow != null);
         bodyWidget = showBodyTopBorder
             ? DecoratedBox(
                 decoration: BoxDecoration(
@@ -3422,37 +3286,68 @@ class _TableWidget extends StatelessWidget {
 
       final Widget tableBox;
       if (isCard) {
-        final radius = context.renderShapes.borderRadius(
-          _kTableCardBorderRadius,
+        final corner = context.renderShapes.radius(_kTableCardBorderRadius);
+        final radius = BorderRadius.vertical(
+          top: node.isFirstSlice ? corner : Radius.zero,
+          bottom: node.isLastSlice ? corner : Radius.zero,
         );
-        tableBox = Container(
-          width: totalWidth,
-          decoration: ShapeDecoration(
-            shape: RoundedSuperellipseBorder(
-              borderRadius: radius,
-              side: BorderSide(color: borderColor, width: _kTableBorderWidth),
-            ),
-          ),
-          child: ClipRSuperellipse(
+        final frame = ShapeDecoration(
+          shape: RoundedSuperellipseBorder(
             borderRadius: radius,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                // 列分隔竖线整表通高绘制，避免 IntrinsicHeight 对含
-                // LayoutBuilder / ListView 的单元格抛固有尺寸异常。
-                CustomPaint(
-                  foregroundPainter: _TableColumnDividerPainter(
-                    columnWidths: columnWidths,
-                    color: borderColor,
-                  ),
-                  child: headerAndBody,
+            side: BorderSide(color: borderColor, width: _kTableBorderWidth),
+          ),
+        );
+        final content = ClipRSuperellipse(
+          borderRadius: radius,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // 列分隔竖线整表通高绘制，避免 IntrinsicHeight 对含
+              // LayoutBuilder / ListView 的单元格抛固有尺寸异常。
+              CustomPaint(
+                foregroundPainter: _TableColumnDividerPainter(
+                  columnWidths: columnWidths,
+                  color: borderColor,
                 ),
-                if (showInfoBar)
-                  _buildInfoBar(context, theme, borderColor, node.rows.length),
+                child: headerAndBody,
+              ),
+              if (showInfoBar)
+                _buildInfoBar(context, theme, borderColor, node.rows.length),
+            ],
+          ),
+        );
+        if (node.isFirstSlice && node.isLastSlice) {
+          tableBox = Container(
+            width: totalWidth,
+            decoration: frame,
+            child: content,
+          );
+        } else {
+          // 内部接缝把外框的横边移到裁剪区外，保留整表的左右边和首尾圆角。
+          tableBox = SizedBox(
+            width: totalWidth,
+            child: Stack(
+              children: [
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: node.isFirstSlice ? 0 : -_kTableBorderWidth,
+                  bottom: node.isLastSlice ? 0 : -_kTableBorderWidth,
+                  child: DecoratedBox(decoration: frame),
+                ),
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    _kTableBorderWidth,
+                    node.isFirstSlice ? _kTableBorderWidth : 0,
+                    _kTableBorderWidth,
+                    node.isLastSlice ? _kTableBorderWidth : 0,
+                  ),
+                  child: content,
+                ),
               ],
             ),
-          ),
-        );
+          );
+        }
       } else {
         tableBox = SizedBox(
           width: totalWidth,
@@ -3485,7 +3380,10 @@ class _TableWidget extends StatelessWidget {
             )
           : tableBox;
 
+      final link = TableScrollLink.of(context, node);
       final scrollWidget = _HorizontalScrollEdgeFade(
+        key: link == null ? null : ObjectKey(link),
+        link: link,
         enabled: !childFactory.screenshotMode,
         child: scrollChild,
       );
@@ -3495,7 +3393,8 @@ class _TableWidget extends StatelessWidget {
       }
       // 无底色极轻表注贴在表格底行下方靠右，不打断上文与表头的阅读流；
       // 超过 8 行的长表在表头上方靠右同步放同款极轻入口，一看到表头就能快速进全屏。
-      final showTopAction = node.rows.length >= _kTableTopFootnoteMinRows;
+      final showTopAction =
+          node.isFirstSlice && whole.rows.length >= _kTableTopFootnoteMinRows;
       return Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3504,327 +3403,49 @@ class _TableWidget extends StatelessWidget {
             Align(
               alignment: Alignment.centerRight,
               child: _TableFootnoteAction(
-                rowCount: node.rows.length,
+                rowCount: whole.rows.length,
                 columnCount: node.columnCount,
                 isTop: true,
                 onOpenFullscreen: () =>
-                    fullscreenHandler(context, node, childFactory),
+                    fullscreenHandler(context, whole, childFactory),
               ),
             ),
           scrollWidget,
-          Align(
-            alignment: Alignment.centerRight,
-            child: _TableFootnoteAction(
-              rowCount: node.rows.length,
-              columnCount: node.columnCount,
-              onOpenFullscreen: () =>
-                  fullscreenHandler(context, node, childFactory),
+          if (node.isLastSlice)
+            Align(
+              alignment: Alignment.centerRight,
+              child: _TableFootnoteAction(
+                rowCount: whole.rows.length,
+                columnCount: node.columnCount,
+                onOpenFullscreen: () =>
+                    fullscreenHandler(context, whole, childFactory),
+              ),
             ),
-          ),
         ],
       );
     }
 
     return LayoutBuilder(
-      builder: (context, constraints) => buildTableContent(
-        constraints.maxWidth.isFinite ? constraints.maxWidth : null,
-      ),
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        if (!width.isFinite) return buildTableContent(null);
+        final content = buildTableContent(width);
+        if (childFactory.screenshotMode) return content;
+        return TableWarmupBoundary(
+          sample: WarmupContext(
+            baseStyle: bodyStyle,
+            tableHeaderStyle: headerStyle,
+            theme: theme,
+            flattener: childFactory._inlineFlattener,
+            env: ParagraphEnv.of(context),
+            minWidth: width,
+            maxWidth: width,
+          ),
+          child: content,
+        );
+      },
     );
   }
-
-  /// 用 TextPainter 原生测量各列的 `min-content` 与 `max-content`(含水平 padding),
-  /// 对齐浏览器 CSS `table-layout: auto` 语义。
-  ///
-  /// 结果按 [node] 身份缓存(Expando,node 随 parse 缓存跨 rebuild 稳定);
-  /// 最多采样前 [_kTableSampleRows] 行,兼顾完整精度与超大表性能。
-  static final Expando<
-    ({
-      TextStyle style,
-      TextStyle headerStyle,
-      TextScaler textScaler,
-      bool isCard,
-      List<double> minWidths,
-      List<double> maxWidths,
-    })
-  >
-  _columnMetricsCache = Expando('tableColumnMetrics');
-
-  /// 按浏览器 UAX#14 断行语义测量单元格文本的真实 `min-content` 宽度。
-  ///
-  /// 不能直接信任 `TextPainter.minIntrinsicWidth`：Skia SkParagraph 在纯中文、
-  /// 无标点/空格的长句（如「只能由管理员手动晋升」或 30 字纯汉字）上会把整句
-  /// 当作单个不可断词，返回整句全宽而非单字宽，导致整列把其它列全部挤出屏幕。
-  ///
-  /// 这里按浏览器软断点（空白、CJK/全角字符、`/` 与 `-` 后）拆出最长不可断
-  /// 非 CJK 词，与单个 CJK 字宽取最大值，并受 [maxContentWidth] 封顶。
-  static double _measureBrowserMinContentWidth(
-    String text,
-    TextStyle style,
-    TextScaler textScaler,
-    double maxContentWidth,
-  ) {
-    var hasCjk = false;
-    var bestStart = -1;
-    var bestLen = 0;
-    var runStart = -1;
-
-    void finishRun(int end) {
-      if (runStart < 0) return;
-      final len = end - runStart;
-      if (len > bestLen) {
-        bestStart = runStart;
-        bestLen = len;
-      }
-      runStart = -1;
-    }
-
-    for (var i = 0; i < text.length; i++) {
-      final c = text.codeUnitAt(i);
-      if (c <= 0x20 || c == 0x00A0 || c == 0x3000) {
-        finishRun(i);
-      } else if (c >= 0x2E80) {
-        // CJK 汉字/假名/韩文/全角标点可自由折行，单独按单字宽计量。
-        hasCjk = true;
-        finishRun(i);
-      } else if (c == 0x2F /* / */ || c == 0x2D /* - */) {
-        // 浏览器允许在 `/` 与 `-` 后折行（符号留在前段末尾）。
-        if (runStart < 0) runStart = i;
-        finishRun(i + 1);
-      } else {
-        if (runStart < 0) runStart = i;
-      }
-    }
-    finishRun(text.length);
-
-    var minW = 0.0;
-    if (hasCjk) {
-      final cjkPainter = TextPainter(
-        text: TextSpan(text: '汉', style: style),
-        textDirection: TextDirection.ltr,
-        textScaler: textScaler,
-      )..layout();
-      minW = cjkPainter.maxIntrinsicWidth;
-      cjkPainter.dispose();
-    }
-    if (bestStart >= 0 && bestLen > 0) {
-      final token = text.substring(bestStart, bestStart + bestLen);
-      final tokenPainter = TextPainter(
-        text: TextSpan(text: token, style: style),
-        textDirection: TextDirection.ltr,
-        textScaler: textScaler,
-      )..layout();
-      if (tokenPainter.maxIntrinsicWidth > minW) {
-        minW = tokenPainter.maxIntrinsicWidth;
-      }
-      tokenPainter.dispose();
-    }
-    if (minW == 0 && maxContentWidth > 0) {
-      return maxContentWidth;
-    }
-    return minW < maxContentWidth ? minW : maxContentWidth;
-  }
-
-  ({List<double> minWidths, List<double> maxWidths}) _computeColumnMetrics(
-    TextStyle baseStyle,
-    TextStyle headerStyle,
-    TextScaler textScaler, {
-    required bool isCard,
-  }) {
-    final cached = _columnMetricsCache[node];
-    if (cached != null &&
-        cached.style == baseStyle &&
-        cached.headerStyle == headerStyle &&
-        cached.textScaler == textScaler &&
-        cached.isCard == isCard) {
-      return (minWidths: cached.minWidths, maxWidths: cached.maxWidths);
-    }
-
-    final count = node.columnCount;
-    final minContent = List<double>.filled(count, 0);
-    final maxContent = List<double>.filled(count, 0);
-    final sampleCount = node.rows.length < _kTableSampleRows
-        ? node.rows.length
-        : _kTableSampleRows;
-
-    for (var i = 0; i < sampleCount; i++) {
-      final row = node.rows[i];
-      final isHeaderRow = node.hasHeader && i == 0;
-      for (var col = 0; col < row.length && col < count; col++) {
-        final cell = row[col];
-        final text = _cellText(cell);
-        final imageW = _cellMaxImageWidth(cell);
-        if (text.isEmpty && imageW == null) continue;
-
-        var cellMin = imageW ?? 0.0;
-        var cellMax = imageW ?? 0.0;
-        if (text.isNotEmpty) {
-          final isHeaderCell = cell.isHeader || isHeaderRow;
-          final style = isHeaderCell ? headerStyle : baseStyle;
-          final painter = TextPainter(
-            text: TextSpan(text: text, style: style),
-            textDirection: TextDirection.ltr,
-            textScaler: textScaler,
-          )..layout();
-          final maxW = painter.maxIntrinsicWidth;
-          painter.dispose();
-          final minW = _measureBrowserMinContentWidth(
-            text,
-            style,
-            textScaler,
-            maxW,
-          );
-          if (minW > cellMin) cellMin = minW;
-          if (maxW > cellMax) cellMax = maxW;
-        }
-        if (cellMin > minContent[col]) minContent[col] = cellMin;
-        if (cellMax > maxContent[col]) maxContent[col] = cellMax;
-      }
-    }
-
-    final minWidths = List<double>.filled(count, 0);
-    final maxWidths = List<double>.filled(count, 0);
-    for (var col = 0; col < count; col++) {
-      final pad = _cellHorizontalPadding(col, count, isCard: isCard);
-      final minW = minContent[col] > 0
-          ? minContent[col] + pad
-          : (pad > _kTableEmptyColWidth ? pad : _kTableEmptyColWidth);
-      final maxW = maxContent[col] > 0 ? maxContent[col] + pad : minW;
-      minWidths[col] = minW;
-      maxWidths[col] = maxW < minW ? minW : maxW;
-    }
-
-    final frozenMin = List<double>.unmodifiable(minWidths);
-    final frozenMax = List<double>.unmodifiable(maxWidths);
-    _columnMetricsCache[node] = (
-      style: baseStyle,
-      headerStyle: headerStyle,
-      textScaler: textScaler,
-      isCard: isCard,
-      minWidths: frozenMin,
-      maxWidths: frozenMax,
-    );
-    return (minWidths: frozenMin, maxWidths: frozenMax);
-  }
-
-  /// 纯浏览器 CSS `table-layout: auto` 列宽分配:
-  /// 1. 无界约束或 `sum(max) <= W`:直接按 `maxWidths` 紧凑展示;
-  /// 2. `sum(min) >= W`:按 `minWidths` 撑开,由外层横向滚动容器承载;
-  /// 3. `sum(min) < W < sum(max)`:总宽锁定为 `W`,按 `(max - min)` 比例分配余量,
-  ///    数学上严格满足 `min[i] <= width[i] <= max[i]` 且总宽精确等于 `W`。
-  List<double> _resolveColumnWidths(
-    List<double> minWidths,
-    List<double> maxWidths,
-    double? maxAvailableWidth,
-  ) {
-    final count = maxWidths.length;
-    if (count == 0 ||
-        maxAvailableWidth == null ||
-        !maxAvailableWidth.isFinite) {
-      return List<double>.of(maxWidths);
-    }
-
-    var minTotal = 0.0;
-    var maxTotal = 0.0;
-    for (var i = 0; i < count; i++) {
-      minTotal += minWidths[i];
-      maxTotal += maxWidths[i];
-    }
-    if (maxTotal <= maxAvailableWidth) {
-      return List<double>.of(maxWidths);
-    }
-    if (minTotal >= maxAvailableWidth) {
-      return List<double>.of(minWidths);
-    }
-
-    final totalFlex = maxTotal - minTotal;
-    final ratio = (maxAvailableWidth - minTotal) / totalFlex;
-    final widths = List<double>.generate(
-      count,
-      (i) => minWidths[i] + (maxWidths[i] - minWidths[i]) * ratio,
-    );
-
-    // 消除浮点累积误差,避免总宽超出视口亚像素触发无意义横滑或右缘渐隐。
-    var resolvedTotal = 0.0;
-    var widestFlex = -1;
-    for (var i = 0; i < count; i++) {
-      resolvedTotal += widths[i];
-      if (widths[i] > minWidths[i] &&
-          (widestFlex < 0 || widths[i] > widths[widestFlex])) {
-        widestFlex = i;
-      }
-    }
-    if (resolvedTotal > maxAvailableWidth && widestFlex >= 0) {
-      widths[widestFlex] =
-          (widths[widestFlex] - (resolvedTotal - maxAvailableWidth)).clamp(
-            minWidths[widestFlex],
-            double.infinity,
-          );
-    }
-    return widths;
-  }
-
-  /// cell 内图片声明的显示宽(`<img width>`)最大值,用于列宽采样。
-  /// 无图片或未声明宽度返回 null;递归范围与 [_cellText] 一致。
-  double? _cellMaxImageWidth(TableCellData cell) {
-    double? maxW;
-    void visit(double? w) {
-      if (w != null && w > 0 && (maxW == null || w > maxW!)) maxW = w;
-    }
-
-    void scanInlines(List<InlineNode> nodes) {
-      for (final n in nodes) {
-        switch (n) {
-          case ImageRun(:final width):
-            visit(width);
-          case EmRun(:final children):
-          case StrongRun(:final children):
-          case StyledRun(:final children):
-          case ColoredRun(:final children):
-          case SizedRun(:final children):
-          case LinkRun(:final children):
-          case SpoilerRun(:final children):
-            scanInlines(children);
-          default:
-            break;
-        }
-      }
-    }
-
-    void scanBlock(BlockNode b) {
-      switch (b) {
-        case ParagraphNode(:final inlines):
-        case HeadingNode(:final inlines):
-          scanInlines(inlines);
-        case ListNode(:final items):
-          for (final item in items) {
-            scanInlines(item.inlines);
-          }
-        case BlockquoteNode(:final children):
-        case QuoteCardNode(:final children):
-        case SpoilerBlockNode(:final children):
-        case DetailsNode(:final children):
-        case CalloutNode(:final children):
-          for (final c in children) {
-            scanBlock(c);
-          }
-        case ImageGridNode(:final images):
-          for (final img in images) {
-            visit(img.width);
-          }
-        default:
-          break;
-      }
-    }
-
-    for (final c in cell.children) {
-      scanBlock(c);
-    }
-    return maxW;
-  }
-
-  /// 从 cell.children 提纯文本(用于列宽测量,不参与实际渲染)
-  String _cellText(TableCellData cell) =>
-      extractTableCellPlainText(cell, normalizeEmojiToChar: true);
 
   Widget _buildRow(
     BuildContext context,
@@ -3838,20 +3459,24 @@ class _TableWidget extends StatelessWidget {
     required bool isLastRow,
     required Color headerBackgroundColor,
   }) {
-    final rowWidget = Row(
-      // 对齐浏览器表格单元格默认 vertical-align: middle。
-      crossAxisAlignment: CrossAxisAlignment.center,
+    final rowWidget = TableContentRow(
+      widths: columnWidths,
+      padding: [
+        for (var col = 0; col < row.length && col < node.columnCount; col++)
+          TableColumnLayout.cellPadding(
+            col: col,
+            columnCount: node.columnCount,
+            isCard: isCard,
+            isHeader: isHeader,
+            hasBody: hasBody,
+          ),
+      ],
       children: [
-        for (var col = 0; col < node.columnCount; col++)
+        for (final cell in row.take(node.columnCount))
           _buildCell(
             context,
-            col < row.length ? row[col] : null,
-            columnWidths[col],
-            col: col,
-            headerChildFactory: headerChildFactory,
-            isCard: isCard,
-            isHeaderRow: isHeader,
-            hasBody: hasBody,
+            cell,
+            isHeader || cell.isHeader ? headerChildFactory : childFactory,
           ),
       ],
     );
@@ -3870,33 +3495,17 @@ class _TableWidget extends StatelessWidget {
     );
   }
 
+  // 单段没有块间距，直接复用原段落渲染（含行内样式、交互和选区）。
+  // 多段、列表、引用、内嵌表格等继续走完整的块级排版。
   Widget _buildCell(
     BuildContext context,
-    TableCellData? cell,
-    double width, {
-    required int col,
-    required NodeFactory headerChildFactory,
-    required bool isCard,
-    required bool isHeaderRow,
-    required bool hasBody,
-  }) {
-    if (cell == null) {
-      return SizedBox(width: width);
-    }
-    final useHeaderStyle = isHeaderRow || cell.isHeader;
-    final cellFactory = useHeaderStyle ? headerChildFactory : childFactory;
-    final content = cellFactory.buildBlockList(context, cell.children);
-    return Container(
-      width: width,
-      padding: _cellPadding(
-        col: col,
-        columnCount: node.columnCount,
-        isCard: isCard,
-        isHeader: isHeaderRow,
-        hasBody: hasBody,
-      ),
-      child: content,
-    );
+    TableCellData cell,
+    NodeFactory factory,
+  ) {
+    final only = cell.children.singleOrNull;
+    return only is ParagraphNode
+        ? factory.build(context, only)
+        : factory.buildBlockList(context, cell.children);
   }
 
   Widget _buildInfoBar(
@@ -3978,10 +3587,7 @@ class _TableFootnoteActionState extends State<_TableFootnoteAction> {
                 ),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 4),
-                  child: Text(
-                    '·',
-                    style: TextStyle(fontSize: 11, color: fg),
-                  ),
+                  child: Text('·', style: TextStyle(fontSize: 11, color: fg)),
                 ),
                 Icon(Icons.open_in_full_rounded, size: 12.5, color: fg),
               ],
@@ -4033,10 +3639,13 @@ class _TableColumnDividerPainter extends CustomPainter {
 /// 短表、单列铺满表或截图模式下零 saveLayer、零子树重建。
 class _HorizontalScrollEdgeFade extends StatefulWidget {
   const _HorizontalScrollEdgeFade({
+    super.key,
+    required this.link,
     required this.enabled,
     required this.child,
   });
 
+  final TableScrollLink? link;
   final bool enabled;
   final Widget child;
 
@@ -4046,7 +3655,8 @@ class _HorizontalScrollEdgeFade extends StatefulWidget {
 }
 
 class _HorizontalScrollEdgeFadeState extends State<_HorizontalScrollEdgeFade> {
-  final ScrollController _controller = ScrollController();
+  late final ScrollController _controller =
+      widget.link?.controller() ?? ScrollController();
   bool _fadeLeft = false;
   bool _fadeRight = false;
 
@@ -4092,6 +3702,13 @@ class _HorizontalScrollEdgeFadeState extends State<_HorizontalScrollEdgeFade> {
 
   @override
   Widget build(BuildContext context) {
+    final link = widget.link;
+    final scroll = SingleChildScrollView(
+      controller: _controller,
+      scrollDirection: Axis.horizontal,
+      clipBehavior: link != null ? Clip.none : Clip.hardEdge,
+      child: widget.child,
+    );
     return NotificationListener<ScrollMetricsNotification>(
       onNotification: (_) {
         _syncFade();
@@ -4100,14 +3717,30 @@ class _HorizontalScrollEdgeFadeState extends State<_HorizontalScrollEdgeFade> {
       child: _EdgeFadeMask(
         fadeLeft: widget.enabled && _fadeLeft,
         fadeRight: widget.enabled && _fadeRight,
-        child: SingleChildScrollView(
-          controller: _controller,
-          scrollDirection: Axis.horizontal,
-          child: widget.child,
-        ),
+        child: link == null
+            ? scroll
+            : NotificationListener<ScrollNotification>(
+                onNotification: link.isForwarded,
+                child: ClipRect(
+                  clipper: const _TableSliceClipper(),
+                  child: scroll,
+                ),
+              ),
       ),
     );
   }
+}
+
+/// 行组可能结束在小数像素上，横向裁剪时给底部分隔线留出抗锯齿范围。
+class _TableSliceClipper extends CustomClipper<Rect> {
+  const _TableSliceClipper();
+
+  @override
+  Rect getClip(Size size) =>
+      Rect.fromLTWH(0, 0, size.width, size.height + _kTableBorderWidth);
+
+  @override
+  bool shouldReclip(_TableSliceClipper oldClipper) => false;
 }
 
 class _EdgeFadeMask extends SingleChildRenderObjectWidget {
@@ -4193,7 +3826,19 @@ class _RenderEdgeFadeMask extends RenderProxyBox {
       ..maskRect = offset & size
       ..blendMode = BlendMode.dstIn;
     layer = maskLayer;
-    context.pushLayer(maskLayer, super.paint, offset);
+    context.pushLayer(maskLayer, _paintMaskedContent, offset);
+  }
+
+  void _paintMaskedContent(PaintingContext context, Offset offset) {
+    // 渐隐层会按子树的实际绘制范围收缩。若首笔就是文字，字形顶端可能落在
+    // 取整后的图层之外。先在空的遮罩层两角清空一个小方块，保留整块视口。
+    final paint = Paint()..blendMode = BlendMode.clear;
+    context.canvas.drawRect(offset & const Size.square(1), paint);
+    context.canvas.drawRect(
+      (offset + Offset(size.width - 1, size.height - 1)) & const Size.square(1),
+      paint,
+    );
+    super.paint(context, offset);
   }
 }
 

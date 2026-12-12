@@ -4,6 +4,7 @@ import 'package:fluxdo_render/src/config/render_style.dart';
 import 'package:fluxdo_render/src/node/node.dart';
 import 'package:fluxdo_render/src/render/inline_span_text.dart';
 import 'package:fluxdo_render/src/render/node_factory.dart';
+import 'package:fluxdo_render/src/render/table_content_row.dart';
 
 /// 表格布局与渲染回归测试:
 /// 1. cell 内含 LayoutBuilder / ListView 不触发固有尺寸异常;
@@ -514,7 +515,7 @@ void main() {
 
     expect(tester.takeException(), isNull);
     // `:white_check_mark:` 有 18 个字符(约 >140px);按单字宽计量后整表应非常紧凑(<120px)
-    final rowWidth = tester.getSize(find.byType(Row).first).width;
+    final rowWidth = tester.getSize(find.byType(TableContentRow).first).width;
     expect(rowWidth, lessThan(120));
   });
 
@@ -549,7 +550,7 @@ void main() {
           ),
         ),
       );
-      return tester.getSize(find.byType(Row).first).width;
+      return tester.getSize(find.byType(TableContentRow).first).width;
     }
 
     final width1x = await pumpAndMeasure(1.0);
@@ -654,7 +655,7 @@ void main() {
 
     expect(tester.takeException(), isNull);
     // 第一列被下限抬到 60dp，第二列被上限封在 200dp，总宽恰好 260dp
-    final rowWidth = tester.getSize(find.byType(Row).first).width;
+    final rowWidth = tester.getSize(find.byType(TableContentRow).first).width;
     expect(rowWidth, moreOrLessEquals(260, epsilon: 1));
   });
 

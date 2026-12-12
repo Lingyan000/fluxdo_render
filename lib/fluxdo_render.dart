@@ -41,6 +41,7 @@ export 'src/render/paragraph_warmup.dart'
         ParagraphWarmupScope,
         ParagraphWarmupStyle,
         ParagraphWarmupTracker,
+        TableWarmupCursor,
         WarmupContext;
 export 'src/render/spoiler_effect.dart' show SpoilerShader;
 export 'src/render/video_handler.dart';

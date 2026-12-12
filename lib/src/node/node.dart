@@ -1553,20 +1553,15 @@ class TableCellData {
 /// </table>
 /// ```
 ///
-/// 视觉对齐 legacy `table_builder.dart`:
-///   外:margin v8 + Container 灰边框 + 圆角 8 + 水平 SingleChildScrollView
-///   表头(若有):surfaceContainerHighest 灰底 + 加粗
-///   每 cell:fixed 列宽(预算 60..200 clamp)+ 8px padding + 列右 1px 分隔线
-///   每行:底部 1px 分隔线
-///   大表格(行数 > 30)用 ListView.builder 行虚拟化(子包简化:阈值
-///   作为 [virtualizeThreshold] 字段暴露,主项目可调)
-///
-/// **简化(相对 legacy)**:
-/// - 不实现 screenshotMode 分支(用 Table widget + FittedBox)— 主项目
-///   截图场景可单独走自定义渲染
-/// - 不持 `ScanBoundary`(主项目业务概念)
+/// 单元格保留完整的块级子树。长帖可按行拆成 [TableSliceNode]，
+/// 超出独立滚动阈值的表格保留自身的纵向列表。截图时展开展示整张表。
 @immutable
 class TableNode extends BlockNode {
+  /// 各分段用自己的行做文档序、图片计数与选区注册，用完整表计算列宽和全屏展示。
+  TableNode get wholeTable => this;
+  bool get isFirstSlice => true;
+  bool get isLastSlice => true;
+
   const TableNode({
     required super.id,
     required this.rows,
@@ -1587,7 +1582,7 @@ class TableNode extends BlockNode {
   final List<List<TableCellData>> rows;
 
   /// 列数 = `max(row.length for row in rows)`。
-  /// 不够列数的行右侧补 SizedBox.shrink(legacy 同处理)。
+  /// 缺列的行按相同列宽布局，末尾留空。
   final int columnCount;
 
   /// 是否有表头行(`<thead>` 存在 或 第一行全 `<th>`)。
@@ -1624,6 +1619,30 @@ class TableNode extends BlockNode {
       'TableNode($id, ${rows.length} rows × $columnCount cols'
       '${hasHeader ? ", with header" : ""}'
       '${textAlign == null ? "" : ", $textAlign"})';
+}
+
+/// 仅切分最外层的行。单元格及其任意深度的子树保留原对象和图片索引。
+class TableSliceNode extends TableNode {
+  TableSliceNode(this.wholeTable, int start, int end)
+      : isFirstSlice = start == 0,
+        isLastSlice = end == wholeTable.rows.length,
+        super(
+          id: wholeTable.id,
+          rowSourceIds: wholeTable.rowSourceIds.isEmpty
+              ? const []
+              : List.unmodifiable(wholeTable.rowSourceIds.getRange(start, end)),
+          rows: List.unmodifiable(wholeTable.rows.getRange(start, end)),
+          columnCount: wholeTable.columnCount,
+          hasHeader: start == 0 && wholeTable.hasHeader,
+          textAlign: wholeTable.textAlign,
+        );
+
+  @override
+  final TableNode wholeTable;
+  @override
+  final bool isFirstSlice;
+  @override
+  final bool isLastSlice;
 }
 
 /// Discourse policy 区块 — `<div class="policy" data-*="...">正文</div>`。

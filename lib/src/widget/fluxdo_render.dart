@@ -589,7 +589,7 @@ class _FluxdoRenderState extends State<FluxdoRender> {
       final order = blockId.docOrder;
       for (final entry in _tableOrderRanges) {
         if (order >= entry.startOrder && order <= entry.endOrder) {
-          return entry.node;
+          return entry.node.wholeTable;
         }
       }
       return null;

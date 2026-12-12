@@ -65,6 +65,7 @@ class HtmlChunker {
   static List<HtmlChunk> chunkDocument({
     required String html,
     required dom.DocumentFragment document,
+    bool splitTables = false,
   }) {
     final chunks = <HtmlChunk>[];
     final pendingBuffer = StringBuffer();
@@ -93,9 +94,14 @@ class HtmlChunker {
         // 检查是否是块级元素
         if (_isBlockElement(node)) {
           flushPending();
+          final type = _getChunkType(node);
+          if (splitTables && type == HtmlChunkType.table &&
+              _appendTableSlices(node, chunks)) {
+            continue;
+          }
           chunks.add(HtmlChunk(
             html: node.outerHtml,
-            type: _getChunkType(node),
+            type: type,
             index: chunks.length,
           ));
         } else {
@@ -207,6 +213,60 @@ class HtmlChunker {
     }
 
     return chunks;
+  }
+
+  /// 超过这个数据行数的表格已有独立的限高滚动视口，保持它的表头和信息栏。
+  static const tableScrollThreshold = 30;
+
+  /// 复用分块时的 DOM 决定列表项数，不提前解析单元格，也不复制表格原文。
+  /// 每组尽量不超过 32 格或 6 行，表头至少跟一行数据。只拆独立的标准表格，
+  /// 包含其他正文、嵌套表格或非常规行组时交由原解析器完整处理。
+  static bool _appendTableSlices(dom.Element root, List<HtmlChunk> chunks) {
+    var table = root;
+    if (root.localName != 'table') {
+      if (root.children.length != 1 ||
+          root.children.single.localName != 'table' ||
+          root.nodes.whereType<dom.Text>().any(
+            (n) => n.text.trim().isNotEmpty,
+          )) {
+        return false;
+      }
+      table = root.children.single;
+    }
+    if (table.querySelector('table') != null) return false;
+    final heads = table.getElementsByTagName('thead');
+    final bodies = table.getElementsByTagName('tbody');
+    if (heads.length > 1 || bodies.length != 1) return false;
+    final body = bodies.single.getElementsByTagName('tr');
+    if (body.length > tableScrollThreshold) return false;
+    final rows = [
+      if (heads.isNotEmpty) ...heads.single.getElementsByTagName('tr'),
+      ...body,
+    ];
+    if (rows.length < 4) return false;
+    final columns = rows.fold<int>(
+      0,
+      (max, row) => row.children.length > max ? row.children.length : max,
+    );
+    if (columns == 0 || (rows.length <= 8 && rows.length * columns <= 48)) {
+      return false;
+    }
+    final perGroup = (32 ~/ columns).clamp(2, 6);
+    final html = root.outerHtml;
+    for (var start = 0; start < rows.length; start += perGroup) {
+      final end = (start + perGroup).clamp(0, rows.length);
+      chunks.add(
+        HtmlChunk(
+          html: html,
+          type: HtmlChunkType.table,
+          index: chunks.length,
+          tableRows: (start: start, end: end, total: rows.length),
+          joinsPrevious: start != 0,
+          joinsNext: end != rows.length,
+        ),
+      );
+    }
+    return true;
   }
 
   /// 松散 inline 流元素(会与相邻 text 合并进同一段落,不自带块边距):

@@ -228,7 +228,7 @@ class _InlineSpanTextState extends State<InlineSpanText> {
         widget.maxLines == null &&
         widget.overflow == TextOverflow.clip;
 
-    final warmupStyle = useDirectPaint
+    final warmupStyle = useDirectPaint && !ParagraphWarmupScope.insideTable(context)
         ? ParagraphWarmupStyle(
             baseStyle: widget.baseStyle,
             theme: theme,
