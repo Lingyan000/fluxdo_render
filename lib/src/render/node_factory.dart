@@ -36,6 +36,7 @@ import 'footnote_handler.dart';
 import 'audio_handler.dart';
 import 'iframe_handler.dart';
 import 'image_grid_layout.dart';
+import 'image_grid_viewport.dart';
 import 'image_handler.dart';
 import 'video_handler.dart';
 import 'inline_span_text.dart';
@@ -1483,8 +1484,45 @@ class NodeFactory {
         final colWidth = (constraints.maxWidth - (cols - 1) * spacing) / cols;
         final columns = distributeGridImages(node.images, cols);
         final heights = gridEqualizedTileHeights(columns, colWidth, spacing);
+        // 各列已经等高，直接复用布局结果，短网格和离屏截图无需监听。
+        final height =
+            heights.first.fold<double>(0, (a, b) => a + b) +
+            (heights.first.length - 1) * spacing;
+        final deferred =
+            !screenshotMode &&
+            height > (MediaQuery.maybeSizeOf(context)?.height ?? 0);
+        final ranges = deferred
+            ? List.filled(node.images.length, (0.0, 0.0))
+            : null;
 
-        return Row(
+        List<Widget> buildColumn(int c) {
+          var top = 0.0;
+          final tiles = <Widget>[];
+          for (var r = 0; r < columns[c].length; r++) {
+            final height = heights[c][r];
+            final (index, image) = columns[c][r];
+            if (ranges != null) ranges[index] = (top, top + height);
+            tiles.add(
+              Padding(
+                key: deferred ? ValueKey(index) : null,
+                padding: EdgeInsets.only(
+                  bottom: r == columns[c].length - 1 ? 0 : spacing,
+                ),
+                child: _GridTile(
+                  image: image,
+                  viewportIndex: deferred ? index : null,
+                  tileHeight: height,
+                  imageContentBuilder: builder,
+                  totalImagesInPost: totalImagesInPost,
+                ),
+              ),
+            );
+            top += height + spacing;
+          }
+          return tiles;
+        }
+
+        final grid = Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             for (var c = 0; c < cols; c++) ...[
@@ -1492,25 +1530,14 @@ class NodeFactory {
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (var r = 0; r < columns[c].length; r++)
-                      Padding(
-                        padding: EdgeInsets.only(
-                          bottom: r == columns[c].length - 1 ? 0 : spacing,
-                        ),
-                        child: _GridTile(
-                          image: columns[c][r].$2,
-                          tileHeight: heights[c][r],
-                          imageContentBuilder: builder,
-                          totalImagesInPost: totalImagesInPost,
-                        ),
-                      ),
-                  ],
+                  children: buildColumn(c),
                 ),
               ),
             ],
           ],
         );
+        if (ranges == null) return grid;
+        return ImageGridViewport(ranges: ranges, child: grid);
       },
     );
   }
@@ -1830,12 +1857,14 @@ class _VideoPlaceholder extends StatelessWidget {
 class _GridTile extends StatelessWidget {
   const _GridTile({
     required this.image,
+    required this.viewportIndex,
     required this.tileHeight,
     required this.imageContentBuilder,
     required this.totalImagesInPost,
   });
 
   final ImageRun image;
+  final int? viewportIndex;
 
   /// 等高化后的瓦片高(gridEqualizedTileHeights 产出;与自然比例的差
   /// 由 cover 裁切吸收 —— 官方 flex-grow + object-fit:cover 同构)。
@@ -1856,7 +1885,11 @@ class _GridTile extends StatelessWidget {
         // 「放大后未裁切的整图矩形」(溢出瓦片),开合飞行落点错误,
         // 落地瞬间瓦片 clip 显形 = 突然被裁切。
         child: GridTileScope(
-          child: imageContentBuilder(context, image, totalImagesInPost),
+          deferLoading: ImageGridViewport.deferLoading(context, viewportIndex),
+          child: Builder(
+            builder: (context) =>
+                imageContentBuilder(context, image, totalImagesInPost),
+          ),
         ),
       ),
     );
