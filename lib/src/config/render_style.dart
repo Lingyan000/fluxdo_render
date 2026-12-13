@@ -34,6 +34,7 @@ class FluxdoRenderStyle extends ThemeExtension<FluxdoRenderStyle> {
     this.quoteBarWidth = 3.0,
     this.tableStyle = FluxdoTableStyle.minimal,
     this.tableWidthMode = FluxdoTableWidthMode.auto,
+    this.tableScrollPhysics,
   });
 
   static const FluxdoRenderStyle standard = FluxdoRenderStyle();
@@ -111,6 +112,9 @@ class FluxdoRenderStyle extends ThemeExtension<FluxdoRenderStyle> {
   /// 表格列宽分配方式。
   final FluxdoTableWidthMode tableWidthMode;
 
+  /// 宿主的表格横向滚动策略。未提供时沿用平台默认手势和惯性。
+  final ScrollPhysics? tableScrollPhysics;
+
   /// [theme] 注入的排版风格，未注入时为 [standard]。
   static FluxdoRenderStyle of(ThemeData theme) =>
       theme.extension<FluxdoRenderStyle>() ?? standard;
@@ -142,6 +146,7 @@ class FluxdoRenderStyle extends ThemeExtension<FluxdoRenderStyle> {
     double? quoteBarWidth,
     FluxdoTableStyle? tableStyle,
     FluxdoTableWidthMode? tableWidthMode,
+    ScrollPhysics? tableScrollPhysics,
   }) => FluxdoRenderStyle(
     fontWeightAxisMap: fontWeightAxisMap ?? this.fontWeightAxisMap,
     headingFontWeightAxisMap:
@@ -153,6 +158,7 @@ class FluxdoRenderStyle extends ThemeExtension<FluxdoRenderStyle> {
     quoteBarWidth: quoteBarWidth ?? this.quoteBarWidth,
     tableStyle: tableStyle ?? this.tableStyle,
     tableWidthMode: tableWidthMode ?? this.tableWidthMode,
+    tableScrollPhysics: tableScrollPhysics ?? this.tableScrollPhysics,
   );
 
   /// 版式是离散选择，主题切换时整体换档。
@@ -170,7 +176,8 @@ class FluxdoRenderStyle extends ThemeExtension<FluxdoRenderStyle> {
       other.quoteBackground == quoteBackground &&
       other.quoteBarWidth == quoteBarWidth &&
       other.tableStyle == tableStyle &&
-      other.tableWidthMode == tableWidthMode;
+      other.tableWidthMode == tableWidthMode &&
+      other.tableScrollPhysics == tableScrollPhysics;
 
   @override
   int get hashCode => Object.hash(
@@ -184,6 +191,7 @@ class FluxdoRenderStyle extends ThemeExtension<FluxdoRenderStyle> {
     quoteBarWidth,
     tableStyle,
     tableWidthMode,
+    tableScrollPhysics,
   );
 
   static bool _listEquals(List<String>? a, List<String>? b) {

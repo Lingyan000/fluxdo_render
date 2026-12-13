@@ -96,20 +96,26 @@ const _kTableSampleRows = 30;
 
 /// 各分段和空闲预热共享原表的列宽采样。仅保存数值，不持有页面、组件或交互回调。
 class TableColumnLayout {
-  TableColumnLayout._(this._style, this._headerStyle, this._scaler, int count)
-    : _min = List.filled(count, 0),
+  TableColumnLayout._(
+    this._style,
+    this._headerStyle,
+    this._scaler,
+    int count,
+    bool isFixedWidth,
+  ) : _min = isFixedWidth ? null : List.filled(count, 0),
       _max = List.filled(count, 0);
 
   static final _cache = Expando<TableColumnLayout>('tableColumnMetrics');
   final TextStyle _style;
   final TextStyle _headerStyle;
   final TextScaler _scaler;
-  final List<double> _min;
+  // 固定限宽只依赖最大内容宽度，跳过分词和额外的最小宽度排版。
+  final List<double>? _min;
   final List<double> _max;
   int _row = 0;
   int _column = 0;
   bool _done = false;
-  (double?, bool, bool)? _widthKey;
+  (double?, bool)? _widthKey;
   List<double>? _widths;
 
   /// 空闲预算耗尽时保留已测列，挂载时只补剩余部分。
@@ -118,11 +124,13 @@ class TableColumnLayout {
     TextStyle style,
     TextStyle headerStyle,
     TextScaler scaler, {
+    bool isFixedWidth = false,
     bool Function()? shouldYield,
   }) {
     final node = table.wholeTable;
     var layout = _cache[node];
     if (layout == null ||
+        (layout._min == null) != isFixedWidth ||
         layout._style != style ||
         layout._headerStyle != headerStyle ||
         layout._scaler != scaler) {
@@ -131,6 +139,7 @@ class TableColumnLayout {
         headerStyle,
         scaler,
         node.columnCount,
+        isFixedWidth,
       );
       _cache[node] = layout;
     }
@@ -141,6 +150,7 @@ class TableColumnLayout {
   bool get isComplete => _done;
 
   void _sample(TableNode node, bool Function()? shouldYield) {
+    final minimums = _min;
     final limit = node.rows.length.clamp(0, _kTableSampleRows);
     // 表头和正文分开复用相同文本、词和汉字的测量，只在本次采样内持有字符串。
     final samples = <(bool, String), double>{};
@@ -162,6 +172,10 @@ class TableColumnLayout {
       final row = node.rows[_row];
       for (; _column < row.length && _column < node.columnCount; _column++) {
         if (shouldYield?.call() ?? false) return;
+        // 不计内边距也已达到上限时，本列后续行不会再影响固定列宽。
+        if (minimums == null && _max[_column] >= _kTableFixedMaxColWidth) {
+          continue;
+        }
         final cell = row[_column];
         final text = _cellText(cell);
         final imageWidth = _cellMaxImageWidth(cell) ?? 0;
@@ -170,16 +184,20 @@ class TableColumnLayout {
         if (text.isNotEmpty) {
           final header = cell.isHeader || (node.hasHeader && _row == 0);
           final maxW = measureText(header, text);
-          final minW = _measureBrowserMinContentWidth(
-            text,
-            header,
-            measureText,
-            maxW,
-          );
-          if (minW > min) min = minW;
+          if (minimums != null) {
+            final minW = _measureBrowserMinContentWidth(
+              text,
+              header,
+              measureText,
+              maxW,
+            );
+            if (minW > min) min = minW;
+          }
           if (maxW > max) max = maxW;
         }
-        if (min > _min[_column]) _min[_column] = min;
+        if (minimums != null && min > minimums[_column]) {
+          minimums[_column] = min;
+        }
         if (max > _max[_column]) _max[_column] = max;
       }
       _column = 0;
@@ -187,43 +205,37 @@ class TableColumnLayout {
     _done = true;
   }
 
-  List<double> widthsFor(
-    double? availableWidth, {
-    required bool isCard,
-    required bool isFixedWidth,
-  }) {
+  List<double> widthsFor(double? availableWidth, {required bool isCard}) {
     assert(_done);
-    final key = (availableWidth, isCard, isFixedWidth);
+    final key = (_min == null ? null : availableWidth, isCard);
     if (key == _widthKey) return _widths!;
-    final widths = _resolve(availableWidth, isCard, isFixedWidth);
+    final widths = _resolve(availableWidth, isCard);
     _widthKey = key;
     return _widths = List.unmodifiable(widths);
   }
 
-  List<double> _resolve(
-    double? availableWidth,
-    bool isCard,
-    bool isFixedWidth,
-  ) {
-    final count = _min.length;
+  List<double> _resolve(double? availableWidth, bool isCard) {
+    final count = _max.length;
+    final minimums = _min;
+    if (minimums == null) {
+      return [
+        for (var col = 0; col < count; col++)
+          (_max[col] + _cellHorizontalPadding(col, count, isCard: isCard))
+              .clamp(_kTableFixedMinColWidth, _kTableFixedMaxColWidth),
+      ];
+    }
     final minWidths = List<double>.filled(count, 0);
     final maxWidths = List<double>.filled(count, 0);
     for (var col = 0; col < count; col++) {
       final pad = _cellHorizontalPadding(col, count, isCard: isCard);
-      final minW = _min[col] > 0
-          ? _min[col] + pad
+      final minW = minimums[col] > 0
+          ? minimums[col] + pad
           : (pad > _kTableEmptyColWidth ? pad : _kTableEmptyColWidth);
       final maxW = _max[col] > 0 ? _max[col] + pad : minW;
       minWidths[col] = minW;
       maxWidths[col] = maxW < minW ? minW : maxW;
     }
 
-    if (isFixedWidth) {
-      return [
-        for (final w in maxWidths)
-          w.clamp(_kTableFixedMinColWidth, _kTableFixedMaxColWidth),
-      ];
-    }
     final inner = availableWidth == null
         ? null
         : (availableWidth - (isCard ? tableBorderWidth * 2 : 0)).clamp(

@@ -23,7 +23,9 @@ import '../selection/selection_geometry.dart';
 import '../selection/selection_highlight_painter.dart';
 import '../selection/selection_registry.dart';
 import '../selection/selection_scope.dart';
+import 'cached_paragraph_text.dart';
 import 'inline_code_painter.dart';
+import 'paragraph_warmup.dart';
 
 class SelectableTextBox extends StatefulWidget {
   const SelectableTextBox({
@@ -66,7 +68,7 @@ class SelectableTextBox extends StatefulWidget {
 }
 
 class _SelectableTextBoxState extends State<SelectableTextBox> {
-  final GlobalKey _childKey = GlobalKey();
+  GlobalKey? _childKey;
   SelectableBlockHandle? _handle;
   SelectionController? _controller;
   bool _active = true;
@@ -77,12 +79,15 @@ class _SelectableTextBoxState extends State<SelectableTextBox> {
     debugLabel: widget.debugLabel,
   );
 
+  RenderObject? _childRenderObject() {
+    if (!_active || !mounted) return null;
+    final key = _childKey;
+    return (key == null ? context : key.currentContext)?.findRenderObject();
+  }
+
   /// 从 child 子树向下找第一个 RenderParagraph(代码块 highlighter 输出嵌套深)。
   RenderParagraph? _findParagraph() {
-    if (!_active || !mounted) return null;
-    final ctx = _childKey.currentContext;
-    if (ctx == null) return null;
-    final ro = ctx.findRenderObject();
+    final ro = _childRenderObject();
     if (ro == null) return null;
     return _firstParagraph(ro);
   }
@@ -103,10 +108,7 @@ class _SelectableTextBoxState extends State<SelectableTextBox> {
   /// BlockTextGeometry)优先,否则 RenderParagraph 包适配。两路径互斥
   /// (一个块只有一种文本渲染),深度优先首个命中即返回。
   BlockTextGeometry? _findGeometry() {
-    if (!_active || !mounted) return null;
-    final ctx = _childKey.currentContext;
-    if (ctx == null) return null;
-    final ro = ctx.findRenderObject();
+    final ro = _childRenderObject();
     if (ro == null) return null;
     return _firstGeometry(ro);
   }
@@ -231,7 +233,17 @@ class _SelectableTextBoxState extends State<SelectableTextBox> {
 
   @override
   Widget build(BuildContext context) {
-    Widget keyedChild = KeyedSubtree(key: _childKey, child: widget.child);
+    // 表格直绘段落没有需要跨包装层保活的子组件时，直接从当前元素找几何。
+    // 保留原段落、手势和选区句柄，带嵌入组件的内容仍用全局键维持子树。
+    final child = widget.child;
+    final compact =
+        child is CachedParagraphText &&
+        child.children.isEmpty &&
+        ParagraphWarmupScope.insideTable(context);
+    _childKey = compact ? null : (_childKey ?? GlobalKey());
+    Widget keyedChild = compact
+        ? child
+        : KeyedSubtree(key: _childKey, child: child);
 
     // 行内代码背景:文字下层自绘圆角灰底(跨行 RRect 合并),与选区无关 →
     // selectionEnabled 与否都画。代码**块**(codeLanguage != null,整块自带背景)

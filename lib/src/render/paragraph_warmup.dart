@@ -485,6 +485,11 @@ class ParagraphWarmup {
 /// 游标只记录数据位置，不在空闲回调之间持有 BuildContext 或交互对象。
 class TableWarmupCursor {
   int _remaining = 128;
+
+  // 列宽只保留数值，不占段落缓存。连续宽表可以多看几张，仍按每次
+  // 空闲回调的时间预算逐格让出；同一张表的多个分段只计一次。
+  int _measurementBudget = 1024;
+  TableNode? _measured;
   TableNode? _node;
   int _row = 0;
   int _column = 0;
@@ -497,11 +502,11 @@ class TableWarmupCursor {
     bool Function() expired,
     void Function(ParagraphNode, WarmupContext, int) warm,
   ) {
-    if (_remaining == 0) return true;
-    if (!identical(_node, node)) {
-      _node = node;
-      _row = _column = _block = 0;
-      _images = countImageRuns([node]);
+    final whole = node.wholeTable;
+    final cells = whole.rows.length * whole.columnCount;
+    if (_remaining == 0 &&
+        (cells > _measurementBudget || identical(_measured, whole))) {
+      return true;
     }
     final style = FluxdoRenderStyle.of(ctx.theme);
     final card = style.tableStyle == FluxdoTableStyle.card;
@@ -517,14 +522,21 @@ class TableWarmupCursor {
       ctx.baseStyle,
       headerStyle,
       ctx.env.textScaler,
+      isFixedWidth: style.tableWidthMode == FluxdoTableWidthMode.fixed,
       shouldYield: expired,
     );
     if (!metrics.isComplete) return false;
-    final widths = metrics.widthsFor(
-      ctx.maxWidth,
-      isCard: card,
-      isFixedWidth: style.tableWidthMode == FluxdoTableWidthMode.fixed,
-    );
+    if (!identical(_measured, whole)) {
+      _measurementBudget -= cells;
+      _measured = whole;
+    }
+    if (_remaining == 0) return true;
+    if (!identical(_node, node)) {
+      _node = node;
+      _row = _column = _block = 0;
+      _images = countImageRuns([node]);
+    }
+    final widths = metrics.widthsFor(ctx.maxWidth, isCard: card);
     for (; _row < node.rows.length; _row++) {
       final row = node.rows[_row];
       final header = node.hasHeader && _row == 0;

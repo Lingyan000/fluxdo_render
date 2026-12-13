@@ -16,7 +16,8 @@ import 'dart:ui' as ui show FragmentShader;
 
 import 'package:material_ui/material_ui.dart';
 
-import 'package:flutter/rendering.dart' show RenderProxyBox, ShaderMaskLayer;
+import 'package:flutter/rendering.dart'
+    show PipelineOwner, RenderProxyBox, ShaderMaskLayer;
 import 'package:flutter/services.dart';
 
 import '../chunk/html_chunker.dart';
@@ -57,6 +58,7 @@ import 'selectable_text_box.dart';
 import 'selectable_object_block.dart';
 import 'spoiler_effect.dart';
 import 'svg_handler.dart';
+import 'table_background_scope.dart';
 import 'table_column_layout.dart';
 import 'table_content_row.dart';
 import 'table_scroll_link.dart';
@@ -3204,6 +3206,7 @@ class _TableWidget extends StatelessWidget {
       bodyStyle,
       headerStyle,
       textScaler,
+      isFixedWidth: isFixedWidth,
     );
 
     // 分离 header / body
@@ -3223,11 +3226,7 @@ class _TableWidget extends StatelessWidget {
 
     Widget buildTableContent(double? maxAvailableWidth) {
       final frameExtra = isCard ? _kTableBorderWidth * 2 : 0.0;
-      final columnWidths = metrics.widthsFor(
-        maxAvailableWidth,
-        isCard: isCard,
-        isFixedWidth: isFixedWidth,
-      );
+      final columnWidths = metrics.widthsFor(maxAvailableWidth, isCard: isCard);
       final totalWidth =
           columnWidths.fold<double>(0, (s, w) => s + w) + frameExtra;
 
@@ -3416,6 +3415,7 @@ class _TableWidget extends StatelessWidget {
       final link = TableScrollLink.of(context, node);
       final scrollWidget = _HorizontalScrollEdgeFade(
         key: link == null ? null : ObjectKey(link),
+        node: node,
         link: link,
         enabled: !childFactory.screenshotMode,
         child: scrollChild,
@@ -3673,11 +3673,13 @@ class _TableColumnDividerPainter extends CustomPainter {
 class _HorizontalScrollEdgeFade extends StatefulWidget {
   const _HorizontalScrollEdgeFade({
     super.key,
+    required this.node,
     required this.link,
     required this.enabled,
     required this.child,
   });
 
+  final TableNode node;
   final TableScrollLink? link;
   final bool enabled;
   final Widget child;
@@ -3690,47 +3692,11 @@ class _HorizontalScrollEdgeFade extends StatefulWidget {
 class _HorizontalScrollEdgeFadeState extends State<_HorizontalScrollEdgeFade> {
   late final ScrollController _controller =
       widget.link?.controller() ?? ScrollController();
-  bool _fadeLeft = false;
-  bool _fadeRight = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller.addListener(_syncFade);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _syncFade());
-  }
-
-  @override
-  void didUpdateWidget(covariant _HorizontalScrollEdgeFade oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (!widget.enabled && (_fadeLeft || _fadeRight)) {
-      _fadeLeft = false;
-      _fadeRight = false;
-    } else if (widget.enabled) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _syncFade());
-    }
-  }
 
   @override
   void dispose() {
-    _controller.removeListener(_syncFade);
     _controller.dispose();
     super.dispose();
-  }
-
-  void _syncFade() {
-    if (!mounted || !widget.enabled || !_controller.hasClients) return;
-    final pos = _controller.position;
-    if (!pos.hasContentDimensions || !pos.hasPixels) return;
-    final max = pos.maxScrollExtent;
-    final nextLeft = max > 1 && pos.pixels > 2;
-    final nextRight = max > 1 && pos.pixels < max - 2;
-    if (nextLeft != _fadeLeft || nextRight != _fadeRight) {
-      setState(() {
-        _fadeLeft = nextLeft;
-        _fadeRight = nextRight;
-      });
-    }
   }
 
   @override
@@ -3739,28 +3705,67 @@ class _HorizontalScrollEdgeFadeState extends State<_HorizontalScrollEdgeFade> {
     final scroll = SingleChildScrollView(
       controller: _controller,
       scrollDirection: Axis.horizontal,
+      physics: FluxdoRenderStyle.of(Theme.of(context)).tableScrollPhysics,
       clipBehavior: link != null ? Clip.none : Clip.hardEdge,
-      child: widget.child,
+      child: widget.enabled
+          ? _ScrollContentBoundary(controller: _controller, child: widget.child)
+          : widget.child,
     );
-    return NotificationListener<ScrollMetricsNotification>(
-      onNotification: (_) {
-        _syncFade();
-        return false;
-      },
-      child: _EdgeFadeMask(
-        fadeLeft: widget.enabled && _fadeLeft,
-        fadeRight: widget.enabled && _fadeRight,
-        child: link == null
-            ? scroll
-            : NotificationListener<ScrollNotification>(
-                onNotification: link.isForwarded,
-                child: ClipRect(
-                  clipper: const _TableSliceClipper(),
-                  child: scroll,
-                ),
+    return _EdgeFadeMask(
+      controller: widget.enabled ? _controller : null,
+      background: TableBackgroundScope.opaqueColorOf(context, widget.node),
+      child: link == null
+          ? scroll
+          : NotificationListener<ScrollNotification>(
+              onNotification: link.isForwarded,
+              child: ClipRect(
+                clipper: const _TableSliceClipper(),
+                child: scroll,
               ),
-      ),
+            ),
     );
+  }
+}
+
+/// 横移后把内容与视口的裁剪、渐隐分开绘制。只竖滑经过的表格不增加合成层，
+/// 真正横滑时只平移内容层，图片加载、选区等变化仍由单元格驱动重绘。
+class _ScrollContentBoundary extends SingleChildRenderObjectWidget {
+  _ScrollContentBoundary({required this.controller, required super.child})
+    : super(key: ObjectKey(controller));
+
+  final ScrollController controller;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderScrollContentBoundary(controller);
+}
+
+class _RenderScrollContentBoundary extends RenderProxyBox {
+  _RenderScrollContentBoundary(this._controller);
+
+  final ScrollController _controller;
+  bool _moved = false;
+
+  @override
+  bool get isRepaintBoundary => _moved;
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    if (!_moved) _controller.addListener(_onMove);
+  }
+
+  @override
+  void detach() {
+    if (!_moved) _controller.removeListener(_onMove);
+    super.detach();
+  }
+
+  void _onMove() {
+    _controller.removeListener(_onMove);
+    _moved = true;
+    markNeedsCompositingBitsUpdate();
+    markNeedsPaint();
   }
 }
 
@@ -3778,17 +3783,17 @@ class _TableSliceClipper extends CustomClipper<Rect> {
 
 class _EdgeFadeMask extends SingleChildRenderObjectWidget {
   const _EdgeFadeMask({
-    required this.fadeLeft,
-    required this.fadeRight,
+    required this.controller,
+    required this.background,
     required super.child,
   });
 
-  final bool fadeLeft;
-  final bool fadeRight;
+  final ScrollController? controller;
+  final Color? background;
 
   @override
   _RenderEdgeFadeMask createRenderObject(BuildContext context) =>
-      _RenderEdgeFadeMask(fadeLeft: fadeLeft, fadeRight: fadeRight);
+      _RenderEdgeFadeMask(controller, background);
 
   @override
   void updateRenderObject(
@@ -3796,36 +3801,81 @@ class _EdgeFadeMask extends SingleChildRenderObjectWidget {
     _RenderEdgeFadeMask renderObject,
   ) {
     renderObject
-      ..fadeLeft = fadeLeft
-      ..fadeRight = fadeRight;
+      ..controller = controller
+      ..background = background;
   }
 }
 
 class _RenderEdgeFadeMask extends RenderProxyBox {
-  _RenderEdgeFadeMask({required bool fadeLeft, required bool fadeRight})
-    : _fadeLeft = fadeLeft,
-      _fadeRight = fadeRight;
+  _RenderEdgeFadeMask(this._controller, this._background);
 
-  bool _fadeLeft;
-  bool get fadeLeft => _fadeLeft;
-  set fadeLeft(bool value) {
-    if (_fadeLeft == value) return;
-    _fadeLeft = value;
-    markNeedsCompositingBitsUpdate();
+  ScrollController? _controller;
+  Color? _background;
+  bool _fadeLeft = false;
+  bool _fadeRight = false;
+
+  set background(Color? value) {
+    if (value == _background) return;
+    final wasComposited = alwaysNeedsCompositing;
+    _background = value;
+    if (wasComposited != alwaysNeedsCompositing) {
+      markNeedsCompositingBitsUpdate();
+    }
     markNeedsPaint();
   }
 
-  bool _fadeRight;
-  bool get fadeRight => _fadeRight;
-  set fadeRight(bool value) {
-    if (_fadeRight == value) return;
-    _fadeRight = value;
-    markNeedsCompositingBitsUpdate();
+  set controller(ScrollController? value) {
+    if (identical(value, _controller)) return;
+    if (attached) _controller?.removeListener(_syncFade);
+    _controller = value;
+    if (attached) _controller?.addListener(_syncFade);
+    markNeedsLayout();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _controller?.addListener(_syncFade);
+  }
+
+  @override
+  void detach() {
+    _controller?.removeListener(_syncFade);
+    super.detach();
+  }
+
+  // 横向视口布局完成就有真实范围，首帧直接画出渐隐。行组进入列表时
+  // 不必再等帧末回调重建滚动容器，横滑跨过阈值也只更新绘制。
+  @override
+  void performLayout() {
+    super.performLayout();
+    _syncFade();
+  }
+
+  void _syncFade() {
+    final controller = _controller;
+    final pos = controller != null && controller.hasClients
+        ? controller.position
+        : null;
+    final overflow = pos != null &&
+        pos.hasContentDimensions &&
+        pos.hasPixels &&
+        pos.maxScrollExtent > 1;
+    final left = overflow && pos.pixels > 2;
+    final right = overflow && pos.pixels < pos.maxScrollExtent - 2;
+    if (left == _fadeLeft && right == _fadeRight) return;
+    final wasComposited = alwaysNeedsCompositing;
+    _fadeLeft = left;
+    _fadeRight = right;
+    if (wasComposited != alwaysNeedsCompositing) {
+      markNeedsCompositingBitsUpdate();
+    }
     markNeedsPaint();
   }
 
   @override
-  bool get alwaysNeedsCompositing => _fadeLeft || _fadeRight;
+  bool get alwaysNeedsCompositing =>
+      _background == null && (_fadeLeft || _fadeRight);
 
   @override
   void paint(PaintingContext context, Offset offset) {
@@ -3837,12 +3887,42 @@ class _RenderEdgeFadeMask extends RenderProxyBox {
       return;
     }
     final w = size.width;
-    final fadeL = _fadeLeft
-        ? (_kTableScrollFadeWidth / w).clamp(0.0, 0.25)
-        : 0.0;
-    final fadeR = _fadeRight
-        ? (_kTableScrollFadeWidth / w).clamp(0.0, 0.25)
-        : 0.0;
+    final fade = (_kTableScrollFadeWidth / w).clamp(0.0, 0.25);
+    // 在不透明纯色底上，按 1 - 遮罩透明度叠回底色与 dstIn 渐隐等价。
+    // 仅绘制两侧窄条，避免每个可见行组都为整块视口分配离屏缓冲。
+    final background = _background;
+    if (background != null) {
+      layer = null;
+      context.paintChild(child, offset);
+      final width = w * fade;
+      final canvas = context.canvas;
+      void drawEdge(bool left) {
+        final rect = Rect.fromLTWH(
+          offset.dx + (left ? 0 : w - width),
+          offset.dy,
+          width,
+          size.height,
+        );
+        final shader = LinearGradient(
+          begin: left ? Alignment.centerLeft : Alignment.centerRight,
+          end: left ? Alignment.centerRight : Alignment.centerLeft,
+          colors: [background, background.withValues(alpha: 0)],
+        ).createShader(rect);
+        // 与 ShaderMaskLayer 一样按像素中心决定矩形覆盖范围，行组接缝不重复混色。
+        canvas.drawRect(
+          rect,
+          Paint()
+            ..isAntiAlias = false
+            ..shader = shader,
+        );
+      }
+
+      if (_fadeLeft) drawEdge(true);
+      if (_fadeRight) drawEdge(false);
+      return;
+    }
+    final fadeL = _fadeLeft ? fade : 0.0;
+    final fadeR = _fadeRight ? fade : 0.0;
     final bounds = Offset.zero & size;
     final shader = LinearGradient(
       colors: [

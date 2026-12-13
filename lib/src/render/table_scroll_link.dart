@@ -1,27 +1,46 @@
 import 'package:flutter/widgets.dart';
 
 import '../node/node.dart';
+import '../selection/selection_scope.dart';
 
 /// 同一纵向列表中的各行组共享横向位置。解析节点可被多页复用，
 /// 不能把控制器存在节点或全局解析缓存里。
 class TableScrollLink {
-  static final _lists = Expando<Expando<TableScrollLink>>();
+  static final _owners = Expando<Expando<TableScrollLink>>();
 
   static TableScrollLink? of(BuildContext context, TableNode node) {
     if (node is! TableSliceNode) return null;
     final owner = Scrollable.maybeOf(context, axis: Axis.vertical);
     if (owner == null) return null;
-    final tables = _lists[owner] ??= Expando<TableScrollLink>();
+    return forDocument(owner, node);
+  }
+
+  static TableScrollLink forDocument(Object owner, TableSliceNode node) {
+    final tables = _owners[owner] ??= Expando<TableScrollLink>();
     return tables[node.wholeTable] ??= TableScrollLink();
   }
+
+  // 有过横向操作的表格保留实时视口，避免缓存中混入旧列位置或边缘拉伸。
+  bool _pristine = true;
+  bool get pristine => _pristine;
 
   final _positions = <_TablePosition>{};
   double _offset = 0;
   BuildContext? _forwardingTo;
 
-  // 转发的通知只供各自视口的边缘效果使用，外层帖子列表只处理一次滚动起止。
-  bool isForwarded(ScrollNotification notification) =>
-      _forwardingTo != null && identical(notification.context, _forwardingTo);
+  // 各行组的滚动条和拉伸效果都要收到通知，外层列表只处理主动行组。
+  // 有选区时，各组的位移仍需冒泡给选区层，以便跨组托柄跟随各自的列。
+  bool isForwarded(ScrollNotification notification) {
+    final target = _forwardingTo;
+    if (target == null || !identical(notification.context, target)) {
+      return false;
+    }
+    if (notification is ScrollUpdateNotification) {
+      final selection = SelectionScope.maybeOfNoDepend(target)?.selection;
+      if (selection != null && !selection.isCollapsed) return false;
+    }
+    return true;
+  }
 
   ScrollController controller() => _TableController(this);
 
@@ -40,10 +59,14 @@ class TableScrollLink {
     if (!source.hasContentDimensions) return;
     // 共享当前回弹位移，但新挂载的分段不从越界处起步。
     _offset = _clamped(source);
-    for (final other in _positions) {
-      if (!identical(source, other) && other.hasContentDimensions) {
+    try {
+      for (final other in _positions) {
+        if (identical(source, other) || !other.hasContentDimensions) continue;
+        _forwardingTo = other.context.notificationContext;
         other.follow(source.pixels);
       }
+    } finally {
+      _forwardingTo = null;
     }
   }
 }
@@ -109,6 +132,7 @@ class _TablePosition extends ScrollPositionWithSingleContext {
 
   @override
   void didStartScroll() {
+    link._pristine = false;
     // 换到另一行接手拖动时，先停止原先的惯性，即使已经抵达边界没有位移。
     for (final other in link._positions) {
       if (!identical(other, this) && other.isScrollingNotifier.value) {
