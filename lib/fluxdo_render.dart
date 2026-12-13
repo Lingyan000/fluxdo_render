@@ -34,6 +34,7 @@ export 'src/render/audio_handler.dart';
 export 'src/render/cached_paragraph_text.dart'
     show ParagraphLayoutCache, CachedParagraphText;
 export 'src/render/glyph_prebaker.dart' show GlyphPrebaker;
+export 'src/widget/scroll_replay.dart' show ScrollReplayScope;
 export 'src/render/paragraph_warmup.dart'
     show
         ParagraphWarmup,

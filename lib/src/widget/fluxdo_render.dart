@@ -33,6 +33,7 @@ import '../selection/selection_registry.dart';
 import '../selection/selection_scope.dart';
 import '../selection/selection_scope_registry.dart';
 import 'screenshot_mode.dart';
+import 'scroll_replay.dart';
 import 'selection_content_layer.dart';
 
 /// 帖子渲染入口 widget。
@@ -645,10 +646,42 @@ class _FluxdoRenderState extends State<FluxdoRender> {
             : FluxdoTypographySpec.forWidth(
                 MediaQuery.maybeSizeOf(context)?.width ?? 0,
               ));
-    final column = _columnFor(context, spec, wrapWidth: widget.shrinkWrapWidth);
+    Widget column = _columnFor(
+      context,
+      spec,
+      wrapWidth: widget.shrinkWrapWidth,
+    );
 
     final controller = _selectionController;
     if (controller == null) return _wrapScreenshot(column);
+    if (!widget.screenshotMode &&
+        widget.factory == null &&
+        widget.parsedNodes != null &&
+        (widget.chunkCount ?? 0) > 1 &&
+        widget.selectionScopeId != null) {
+      column = wrapScrollReplay(
+        context,
+        nodes: _nodes,
+        selection: controller,
+        chunk: widget.chunkIndex,
+        style: (
+          ObjectKey(theme),
+          directionality,
+          viewportHeight,
+          spec,
+          widget.baseTextStyle,
+          widget.compact,
+          widget.shrinkWrapWidth,
+          widget.trimTopMargin,
+          widget.trimBottomMargin,
+          ObjectKey(widget.previousBlock),
+          ObjectKey(widget.nextBlock),
+          widget.chunkCount,
+          widget.onOpenTableFullscreen != null,
+        ),
+        child: column,
+      );
+    }
 
     // 选区树:Scope 下传 controller 给各 InlineSpanText(注册 + 高亮),
     // 顶层手势层管长按选区,toolbar 弹复制/引用浮层。
