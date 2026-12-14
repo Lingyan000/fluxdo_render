@@ -2,15 +2,19 @@ import 'package:flutter/widgets.dart';
 
 import '../node/node.dart';
 import '../selection/selection_scope.dart';
+import '../widget/render_interaction_state.dart';
 
-/// 同一纵向列表中的各行组共享横向位置。解析节点可被多页复用，
-/// 不能把控制器存在节点或全局解析缓存里。
+/// 同一正文的各行组共享横向位置。整帖销毁后，即使列表和解析节点都被复用，
+/// 新帖也有独立的位置。没有正文作用域的独立渲染沿用纵向列表的生命周期。
 class TableScrollLink {
   static final _owners = Expando<Expando<TableScrollLink>>();
 
   static TableScrollLink? of(BuildContext context, TableNode node) {
     if (node is! TableSliceNode) return null;
-    final owner = Scrollable.maybeOf(context, axis: Axis.vertical);
+    final document = context
+        .getInheritedWidgetOfExactType<RenderInteractionScope>()
+        ?.state;
+    final owner = document ?? Scrollable.maybeOf(context, axis: Axis.vertical);
     if (owner == null) return null;
     return forDocument(owner, node);
   }

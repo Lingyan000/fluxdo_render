@@ -195,6 +195,7 @@ class _FlattenPass {
     required this.mathInlineBuilder,
     required this.onDownloadAttachment,
     required this.emojiBaseSize,
+    required this.documentOrder,
     required this.baseFontFamily,
     required this.totalImagesInPost,
     required this.context,
@@ -211,6 +212,8 @@ class _FlattenPass {
   final MathInlineBuilder? mathInlineBuilder;
   final AttachmentDownloadHandler? onDownloadAttachment;
   final double emojiBaseSize;
+  final int documentOrder;
+  int spoilerIndex = 0;
   final String? baseFontFamily;
   final int totalImagesInPost;
 
@@ -269,6 +272,7 @@ class InlineFlattener {
     MathInlineBuilder? mathInlineBuilder,
     AttachmentDownloadHandler? onDownloadAttachment,
     int totalImagesInPost = 0,
+    int documentOrder = 0,
     BuildContext? context,
     ThemeData? typographyTheme,
   }) {
@@ -282,6 +286,7 @@ class InlineFlattener {
       mathInlineBuilder: mathInlineBuilder,
       onDownloadAttachment: onDownloadAttachment,
       emojiBaseSize: baseStyle.fontSize ?? 14,
+      documentOrder: documentOrder,
       baseFontFamily: baseStyle.fontFamily,
       totalImagesInPost: totalImagesInPost,
       context: context,
@@ -1176,10 +1181,12 @@ class InlineFlattener {
   ) {
     // 子节点提前 flatten 成 InlineSpan list,避免 _SpoilerInlineWidget
     // 内部还要依赖 InlineFlattener
+    // 同一段中相同文案的剧透也要独立，嵌套时按源码先后分配序号。
+    final nodeId = (p.documentOrder, p.spoilerIndex++);
     final spans = _build(children, p, inheritedColor: inheritedColor);
     return WidgetSpan(
       alignment: PlaceholderAlignment.middle,
-      child: _SpoilerInlineWidget(spans: spans),
+      child: _SpoilerInlineWidget(nodeId: nodeId, spans: spans),
     );
   }
 
@@ -1243,7 +1250,8 @@ class _FootnoteRefWidget extends StatelessWidget {
 
 /// 行内 spoiler 揭示交互 widget。
 class _SpoilerInlineWidget extends StatefulWidget {
-  const _SpoilerInlineWidget({required this.spans});
+  const _SpoilerInlineWidget({required this.nodeId, required this.spans});
+  final (int, int) nodeId;
   final List<InlineSpan> spans;
 
   @override
@@ -1258,8 +1266,8 @@ class _SpoilerInlineWidgetState extends State<_SpoilerInlineWidget>
   @override
   void initState() {
     super.initState();
-    initSpoilerTicker();
-    _initShader();
+    initSpoilerTicker(widget.nodeId);
+    if (!spoilerRevealed) _initShader();
   }
 
   void _initShader() {

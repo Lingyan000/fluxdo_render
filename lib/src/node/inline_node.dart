@@ -836,8 +836,7 @@ class ImageSrcsetCandidate {
 /// 渲染策略(对齐 legacy):
 /// - 未揭示:粒子云 + 不透明页面背景色完全遮盖文字(Ticker 驱动动画);
 ///   reduce-motion(MediaQuery.disableAnimations)时退化为静态灰块遮罩。
-/// - 揭示后:正常显示子节点(可再点击隐藏)。
-/// - 状态由 _SpoilerInlineWidget 内部 StatefulWidget 管,**不跨同份 cookedHtml 同步**。
+/// - 揭示后正常显示子节点。同一正文内按段落和行内序号恢复揭示状态。
 ///
 /// 粒子由 GPU fragment shader 程序化生成(见 render/spoiler_effect.dart)。
 @immutable

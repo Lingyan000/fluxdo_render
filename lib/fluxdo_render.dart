@@ -70,4 +70,10 @@ export 'src/selection/selection_viewport_insets.dart'
     show SelectionViewportInsetsScope;
 export 'src/widget/fluxdo_render.dart';
 export 'src/widget/heading_anchor.dart';
+export 'src/widget/render_interaction_state.dart'
+    show
+        RenderInteractionScope,
+        RenderInteractionState,
+        RenderScrollOffset,
+        RenderStateSlot;
 export 'src/widget/screenshot_mode.dart';

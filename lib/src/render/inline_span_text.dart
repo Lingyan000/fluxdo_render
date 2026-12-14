@@ -186,6 +186,7 @@ class _InlineSpanTextState extends State<InlineSpanText> {
         create: () => widget.flattener.flatten(
           effectiveInlines,
           widget.baseStyle,
+          documentOrder: widget.documentOrder,
           linkHandler: _handleLink,
           emojiImageBuilder: _InlineBuilders.buildEmoji,
           mentionTapHandler: _handleMention,
