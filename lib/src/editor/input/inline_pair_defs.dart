@@ -120,18 +120,16 @@ const List<(String, MarkKind, String)> kBbcodeMarkTags = [
   ('[s]', MarkKind.lineThrough, '[/s]'),
 ];
 
-/// (开标签, mark, 闭标签)。HTML 样式标签 —— 读端早就支持
-/// (InlineStyleKind.small/big/mark/superscript/subscript/monospace),
-/// 编辑态此前没有触发规则,手打字面标签不会即时渲染。
+/// (开标签, mark, 闭标签)。编辑态手打 HTML 样式标签时即时渲染。
 const List<(String, MarkKind, String)> kHtmlMarkTags = [
   ('<small>', MarkKind.smallStyle, '</small>'),
   ('<big>', MarkKind.bigStyle, '</big>'),
   ('<mark>', MarkKind.markStyle, '</mark>'),
   ('<sup>', MarkKind.superscript, '</sup>'),
   ('<sub>', MarkKind.subscript, '</sub>'),
-  ('<kbd>', MarkKind.monospaceStyle, '</kbd>'),
+  ('<kbd>', MarkKind.kbd, '</kbd>'),
   // 读端(paragraph_parser.dart)已有的简化映射,同 ins→underline /
-  // del→lineThrough / samp|tt→monospace(对齐 kbd)/ cite|dfn|var→em
+  // del→lineThrough / samp|tt→monospace / cite|dfn|var→em
   // (浏览器默认都是斜体)保持一致——复用既有 MarkKind,不新增渲染类型。
   ('<ins>', MarkKind.underline, '</ins>'),
   ('<del>', MarkKind.lineThrough, '</del>'),

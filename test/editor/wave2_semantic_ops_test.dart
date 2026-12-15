@@ -663,7 +663,7 @@ void main() {
       editor.updateSelection(
         EditorSelection.collapsed(EditorPosition(blockId: id, offset: 4)),
       );
-      // 软换行不继承 monospaceStyle，应落在 <kbd> 外侧
+      // 软换行不继承按键样式，应落在 <kbd> 外侧
       editor.insertText('\n');
       final children = session.tree.content.single.content;
       expect(children.length, 2);

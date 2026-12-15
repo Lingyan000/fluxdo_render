@@ -2436,8 +2436,11 @@ class ParagraphParser {
         out.add(StyledRun(
             kind: InlineStyleKind.mark,
             children: List.unmodifiable(children)));
-      case 'kbd' || 'samp' || 'tt':
-        // fwfh 默认这几个仅等宽字体(非带框按键),对齐之。
+      case 'kbd':
+        out.add(StyledRun(
+            kind: InlineStyleKind.kbd,
+            children: List.unmodifiable(children)));
+      case 'samp' || 'tt':
         out.add(StyledRun(
             kind: InlineStyleKind.monospace,
             children: List.unmodifiable(children)));

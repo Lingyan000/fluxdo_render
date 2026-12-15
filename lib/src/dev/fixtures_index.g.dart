@@ -1292,9 +1292,8 @@ background-color 底色、字色+底色组合 → ColoredRun。守护"红字不�
     relativePath: r'''paragraph/inline_styles.html''',
     html: r'''<p>行内样式合集:<u>下划线</u>、<s>删除线</s>、<del>已删</del>、<ins>新增</ins>、<small>小字</small>、<big>大字</big>、<mark>高亮</mark>、<kbd>Ctrl</kbd>+<kbd>V</kbd>、化学式 H<sub>2</sub>O 与公式 E=mc<sup>2</sup>。</p>
 ''',
-    notes: r'''行内样式标签合集(对齐 fwfh 默认):u/s/del/ins(下划/删除)、small/big
-(字号 0.833x / 1.2x)、mark(#ff0 高亮)、kbd(等宽)、sup/sub(上下标)。
-覆盖 StyledRun 各 kind,守护 fwfh 对齐。''',
+    notes: r'''行内样式标签合集：u/s/del/ins（下划线或删除线）、small/big
+（字号 0.833x / 1.2x）、mark（高亮）、kbd（按键）、sup/sub（上下标）。''',
     source: r'''https://example.com/t/sample/1/inlinestyles''',
     edgeCase: false,
   ),

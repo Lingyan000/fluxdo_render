@@ -142,14 +142,15 @@ class StrongRun extends InlineNode {
   String toString() => 'StrongRun(${children.length} children)';
 }
 
-/// 行内样式标签的样式种类(对齐 fwfh core_widget_factory 默认值)。
+/// 行内样式标签的样式种类。
 /// - [underline] `<u>`/`<ins>`:下划线
 /// - [lineThrough] `<s>`/`<strike>`/`<del>`:删除线
 /// - [small] `<small>`:字号 0.833x(fwfh smaller)
 /// - [big] `<big>`:字号 1.2x(fwfh larger)
 /// - [mark] `<mark>`:高亮(fwfh #ff0 底 / #000 字)
 /// - [superscript] `<sup>` / [subscript] `<sub>`:上/下标(0.833x + 垂直偏移)
-/// - [monospace] `<kbd>`/`<samp>`/`<tt>`:等宽字体(fwfh 默认仅等宽,非带框)
+/// - [monospace] `<samp>`/`<tt>`：等宽字体
+/// - [kbd] `<kbd>`：独立按键，文字可逐字选取
 enum InlineStyleKind {
   underline,
   lineThrough,
@@ -159,14 +160,14 @@ enum InlineStyleKind {
   superscript,
   subscript,
   monospace,
+  kbd,
 }
 
 /// 行内样式包裹节点 —— 统一承载 fwfh 默认支持但新引擎此前漏掉的一批样式标签
 /// (`<u>`/`<s>`/`<del>`/`<ins>`/`<small>`/`<big>`/`<mark>`/`<sup>`/`<sub>`/
 /// `<kbd>`/`<samp>`/`<tt>`)。形态同 [EmRun]/[StrongRun]:按 [kind] 应用样式,
 /// 可嵌套行内子节点。渲染分两类(见 InlineFlattener):
-/// - 纯 TextStyle 类(下划/删除/small/big/mark/monospace)→ TextSpan(随文换行、
-///   可选区);
+/// - 文字类 → TextSpan，按键的边框和底色绘制在文字下方；
 /// - 需占位类(superscript/subscript 垂直偏移)→ WidgetSpan(占 1 ￼,投影原子)。
 @immutable
 class StyledRun extends InlineNode {

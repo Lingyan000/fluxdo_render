@@ -307,6 +307,7 @@ const List<MarkKind> kMarkNestingOrder = [
   MarkKind.superscript,
   MarkKind.subscript,
   MarkKind.monospaceStyle,
+  MarkKind.kbd,
   MarkKind.inlineCode,
 ];
 
@@ -350,7 +351,8 @@ String? _htmlTagNameFor(MarkKind kind) => switch (kind) {
       MarkKind.markStyle => 'mark',
       MarkKind.superscript => 'sup',
       MarkKind.subscript => 'sub',
-      MarkKind.monospaceStyle => 'kbd',
+      MarkKind.kbd => 'kbd',
+      MarkKind.monospaceStyle => 'samp',
       _ => null,
     };
 
@@ -494,14 +496,16 @@ String _inlineToMarkdown(EditableTextContent content) {
     final toOpen = opens[offset];
     if (toOpen == null) return;
     // 定序:同区间 mark 尊重列表序(承载原 DOM 嵌套方向,详见
-    // compareSameSpanMarkOpen);区间不同(同起不同止)仍按固定嵌套序
-    // (spoiler/link 最外)。
+    // compareSameSpanMarkOpen)。按键和内部样式同起时，先开外层，
+    // 否则内层结束会提前闭合按键，把一个键拆成两个。其他位置沿用固定嵌套序。
+    final opensKey = toOpen.any((m) => m.kind == MarkKind.kbd);
     final sorted = [...toOpen]
       ..sort((a, b) {
         if (a.end == b.end) {
           return compareSameSpanMarkOpen(
               a, markListIndex[a] ?? 0, b, markListIndex[b] ?? 0);
         }
+        if (opensKey) return b.end.compareTo(a.end);
         return kMarkNestingOrder
             .indexOf(a.kind)
             .compareTo(kMarkNestingOrder.indexOf(b.kind));

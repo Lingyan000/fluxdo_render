@@ -36,6 +36,36 @@ TextBlock tb(
 void main() {
   _bareUrlTests();
   group('行内 mark', () {
+    test('组合键导入和导出都保留每个按键的边界', () {
+      const keys = '<kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>.</kbd>';
+      final p = ParagraphParser().parse('<p>$keys</p>').single as ParagraphNode;
+      final content = EditableTextContent.fromInlines(p.inlines);
+      expect(content.text, 'CtrlShift.');
+      expect(content.marks.map((m) => m.kind), List.filled(3, MarkKind.kbd));
+      expect(docToMarkdown([TextBlock(id: 'keys', content: content)]), keys);
+    });
+
+    test('按键内部分文字加粗，写回时仍是一枚键', () {
+      const html = '<p><kbd><strong>Sh</strong>ift</kbd></p>';
+      final p = ParagraphParser().parse(html).single as ParagraphNode;
+      final content = EditableTextContent.fromInlines(p.inlines);
+      expect(
+        docToMarkdown([TextBlock(id: 'key', content: content)]),
+        '<kbd>**Sh**ift</kbd>',
+      );
+    });
+
+    test('改写组合键中的首键保留嵌套层级和其他键', () {
+      const keys = '<kbd><kbd>Ctrl</kbd> + <kbd>C</kbd></kbd>';
+      final p = ParagraphParser().parse('<p>$keys</p>').single as ParagraphNode;
+      final content = EditableTextContent.fromInlines(p.inlines);
+      final edited = content.replace(0, 4, 'Alt');
+      expect(
+        docToMarkdown([TextBlock(id: 'keys', content: edited)]),
+        keys.replaceFirst('Ctrl', 'Alt'),
+      );
+    });
+
     test('粗体/斜体/删除线/行内代码/下划线', () {
       expect(
         docToMarkdown([
@@ -721,9 +751,10 @@ void main() {
         serializeIslandNode(const ParagraphNode(id: 'b', inlines: [
           StyledRun(kind: InlineStyleKind.superscript, children: [TextRun('2')]),
           StyledRun(kind: InlineStyleKind.mark, children: [TextRun('高亮')]),
-          StyledRun(kind: InlineStyleKind.monospace, children: [TextRun('K')]),
+          StyledRun(kind: InlineStyleKind.kbd, children: [TextRun('K')]),
+          StyledRun(kind: InlineStyleKind.monospace, children: [TextRun('s')]),
         ])),
-        '<sup>2</sup><mark>高亮</mark><kbd>K</kbd>',
+        '<sup>2</sup><mark>高亮</mark><kbd>K</kbd><samp>s</samp>',
       );
       expect(
         serializeIslandNode(const ParagraphNode(id: 'b', inlines: [

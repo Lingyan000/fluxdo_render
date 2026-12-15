@@ -236,7 +236,8 @@ String serializeIslandInlines(
           InlineStyleKind.small => '<small>$inner</small>',
           InlineStyleKind.big => '<big>$inner</big>',
           InlineStyleKind.mark => '<mark>$inner</mark>',
-          InlineStyleKind.monospace => '<kbd>$inner</kbd>',
+          InlineStyleKind.kbd => '<kbd>$inner</kbd>',
+          InlineStyleKind.monospace => '<samp>$inner</samp>',
         });
       case ClickCountRun():
         break; // 服务端注入的展示节点,raw 里不存在

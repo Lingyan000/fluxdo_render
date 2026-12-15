@@ -12,6 +12,8 @@
 /// 把渲染选区区间翻译成逻辑文本。
 library;
 
+import 'dart:ui' show TextRange;
+
 import 'package:flutter/foundation.dart';
 
 import '../flatten/soft_break.dart' show kSoftBreakChar;
@@ -36,6 +38,9 @@ enum ProjectionKind {
   /// 行内代码两侧注入的 NBSP 粘性内边距(见 kInlineCodePadChar)。
   /// 渲染占 1 字符、逻辑投影恒为空串(不属于内容,复制/引用不带出)。
   codePad,
+
+  /// 按键留白、换行点和连接符只参与排版，复制、引用和编辑时均为零宽。
+  keycapPad,
   emoji,
 
   /// WidgetSpan 版 mention(带状态 emoji 时仍走此路径):原子占位。
@@ -117,8 +122,9 @@ class ProjectionEntry {
 /// 一个段落(一个 RenderParagraph)的完整映射表。
 @immutable
 class RenderTextProjection {
-  RenderTextProjection(List<ProjectionEntry> entries)
+  RenderTextProjection(List<ProjectionEntry> entries, {List<TextRange>? keycaps})
     : entries = List.unmodifiable(entries),
+      keycaps = keycaps == null ? const [] : List.unmodifiable(keycaps),
       renderLength = entries.isEmpty ? 0 : entries.last.renderEnd;
 
   /// 按 renderStart 升序、连续覆盖整段(无空洞、无重叠)。
@@ -127,15 +133,15 @@ class RenderTextProjection {
   /// 总渲染长度,应 == RenderParagraph.text.toPlainText().length。
   final int renderLength;
 
-  /// 本段是否含行内代码区间。供 SelectableTextBox 决定是否挂灰底
-  /// painter —— 绝大多数段落无行内代码,不挂即省一个 RenderCustomPaint
-  /// 与其每次重录制的空跑 paint。entries 量级为段内 run 数,any 短路。
-  bool get hasInlineCode =>
-      entries.any((e) => e.kind == ProjectionKind.inlineCode);
+  /// 每个按键的渲染区间（含留白）。子节点照常逐字投影，嵌套样式共用一个框。
+  final List<TextRange> keycaps;
 
-  /// 本段是否含 TextSpan 版 mention 区间(药丸底色由 painter 自绘)。
-  bool get hasSpanMention =>
-      entries.any((e) => e.kind == ProjectionKind.mentionText);
+  /// 这些背景需要从 RenderParagraph 读取实际字形位置，不能走缓存直绘。
+  late final bool hasInlineBackground =
+      keycaps.isNotEmpty ||
+      entries.any((e) =>
+          e.kind == ProjectionKind.inlineCode ||
+          e.kind == ProjectionKind.mentionText);
 
   static final RenderTextProjection empty = RenderTextProjection(const []);
 

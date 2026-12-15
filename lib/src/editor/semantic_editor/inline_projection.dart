@@ -465,7 +465,7 @@ const _semanticHtmlStyles = <String, MarkKind>{
   'mark': MarkKind.markStyle,
   'sup': MarkKind.superscript,
   'sub': MarkKind.subscript,
-  'kbd': MarkKind.monospaceStyle,
+  'kbd': MarkKind.kbd,
   'u': MarkKind.underline,
   's': MarkKind.lineThrough,
   'strike': MarkKind.lineThrough,

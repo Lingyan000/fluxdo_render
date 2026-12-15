@@ -437,8 +437,7 @@ class ParagraphWarmup {
       // 直绘判据同 InlineSpanText；缓存 key 绝不能保留临时 flatten 产物。
       final projection = flat.projection;
       final data = flat.layoutData;
-      if (data != null &&
-          !projection.hasInlineCode && !projection.hasSpanMention) {
+      if (data != null && !projection.hasInlineBackground) {
         final missesBefore = ParagraphLayoutCache.misses;
         final entry = ParagraphLayoutCache.obtain(
           data,

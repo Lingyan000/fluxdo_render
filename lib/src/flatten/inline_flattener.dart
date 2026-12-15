@@ -32,6 +32,7 @@ import 'package:material_ui/material_ui.dart';
 import '../config/typography_spec.dart';
 import '../node/inline_node.dart';
 import '../render/content_tap_target.dart';
+import 'keycap.dart';
 import 'paragraph_layout_data.dart';
 import 'soft_break.dart';
 import '../render/emoji_handler.dart';
@@ -395,6 +396,14 @@ class InlineFlattener {
       // 必须排在 TextRun 之前(子类,switch 按序匹配)。IR 隐藏定界符绝不产出
       // 任何可见字符(正常路径已在 flatten/_build 跳过，此处仅作穷尽兜底)。
       HiddenSyntaxRun() => const TextSpan(),
+      // 连接符本身宽度为零，正好点在两字之间时无法命中链接。
+      KeycapPad(:final text) => TextSpan(
+        text: text,
+        style: node == kKeycapJoiner
+            ? const TextStyle(letterSpacing: 0.5)
+            : null,
+        recognizer: inheritedRecognizer,
+      ),
       // 淡色字面定界符:
       // 清 fontWeight/fontStyle(定界符本身不吃 mark 样式 —— `**` 不加粗、
       // `*` 不斜),颜色用 toInlines 传入的 delimiter color(主题 outline)。
@@ -801,8 +810,8 @@ class InlineFlattener {
     );
   }
 
-  /// 行内样式标签渲染(对齐 fwfh core_widget_factory 默认值)。
-  /// - TextSpan 类(underline/lineThrough/small/big/mark/monospace):随文换行、
+  /// 行内样式标签渲染。
+  /// - TextSpan 类(underline/lineThrough/small/big/mark/monospace/kbd):随文换行、
   ///   可选区,用 `TextStyle` 合并。
   /// - WidgetSpan 类(superscript/subscript):小字号 + `Transform` 垂直偏移,
   ///   占 1 ￼(projection 原子,见 projection_builder)。
@@ -817,12 +826,23 @@ class InlineFlattener {
     Color? inheritedColor,
   }) {
     final emojiBaseSize = p.emojiBaseSize;
-    List<InlineSpan> buildChildren() => _build(
-      children,
+    List<InlineSpan> buildChildren([List<InlineNode>? content]) => _build(
+      content ?? children,
       p,
       inheritedRecognizer: inheritedRecognizer,
       inheritedColor: inheritedColor,
     );
+
+    // 按键保留原来的文字和手势，底色与边框按排版后的区间绘制。
+    if (kind == InlineStyleKind.kbd) {
+      final content = keycapInlines(children);
+      return TextSpan(
+        style: content == null
+            ? null
+            : TextStyle(fontSize: emojiBaseSize * 0.875),
+        children: buildChildren(content),
+      );
+    }
 
     // 上/下标:小字号 + 垂直偏移(WidgetSpan)。对齐 fwfh:0.833x + super/sub。
     if (kind == InlineStyleKind.superscript ||
@@ -854,13 +874,12 @@ class InlineFlattener {
             ? const Color(0x40FACC15)
             : const Color(0x55FACC15),
       ),
-      // kbd/samp/tt:等宽字体,不带底色(fwfh/legacy 同款只给字体;
-      // 硬编码浅灰底在深色主题下是刺眼白块,阅读端视觉变更须单独拍板)。
       InlineStyleKind.monospace => const TextStyle(
           fontFamily: 'FiraCode',
           fontFamilyFallback: ['monospace', 'Menlo', 'Courier'],
         ),
-      // sup/sub 已在上面处理,这里不会到。
+      // 按键和上下标已在上面处理。
+      InlineStyleKind.kbd ||
       InlineStyleKind.superscript ||
       InlineStyleKind.subscript =>
         const TextStyle(),

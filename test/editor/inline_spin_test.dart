@@ -95,8 +95,23 @@ void main() {
             .marks
             .single
             .kind,
-        MarkKind.monospaceStyle,
+        MarkKind.kbd,
       );
+    });
+
+    test('连续按键折叠后各自独立，改一个键名不影响相邻按键', () {
+      final folded = spinInlineMarks(
+        content('<kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>.</kbd>'),
+        caret: 0,
+        guardAtCaret: false,
+      ).content;
+      List<String> labels(EditableTextContent value) => [
+        for (final m in value.marks)
+          if (m.kind == MarkKind.kbd) value.text.substring(m.start, m.end),
+      ];
+      expect(labels(folded), ['Ctrl', 'Shift', '.']);
+      expect(labels(folded.replace(4, 5, 's')), ['Ctrl', 'shift', '.']);
+      expect(labels(folded.replace(4, 9, 'Alt')), ['Ctrl', 'Alt', '.']);
     });
   });
 
