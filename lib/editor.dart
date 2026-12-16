@@ -10,6 +10,7 @@ library;
 
 export 'src/editor/extension/editor_extension.dart';
 export 'src/editor/input/editor_ime_client.dart' show EditorImeClient;
+export 'src/editor/input/editor_shortcut.dart';
 export 'src/editor/input/editor_key_handler.dart' show
         observeModifierKeyEvent,
         primaryModifierHeld,
