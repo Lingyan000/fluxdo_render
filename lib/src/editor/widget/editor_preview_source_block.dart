@@ -1119,8 +1119,9 @@ class _EditorPreviewSourceBlockState extends State<EditorPreviewSourceBlock>
                             focusNode: _focusNode,
                             enabled: !_committing,
                             style: codeStyle,
-                            maxLines: null,
-                            minLines: 3,
+                            // 图表上方的源码框在换行时保持稳定，长源码内部滚动。
+                            maxLines: live == null ? null : 5,
+                            minLines: live == null ? 3 : 5,
                             decoration: const InputDecoration(
                               filled: false,
                               isDense: true,
