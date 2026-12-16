@@ -79,6 +79,9 @@ typedef TableFullscreenHandler = void Function(
   NodeFactory cellFactory,
 );
 
+/// 站点扩展的配置与数据由宿主展示。
+typedef PluginBlockBuilder = Widget Function(BuildContext context, PluginBlockNode node);
+
 class NodeFactory {
   NodeFactory({
     InlineFlattener? inlineFlattener,
@@ -88,6 +91,7 @@ class NodeFactory {
     this.imageContentBuilder,
     this.codeBlockHighlighter,
     this.codeBlockBuilder,
+    this.pluginBlockBuilder,
     this.codeBlockCardBuilder,
     this.quoteAvatarBuilder,
     this.quoteCardBuilder,
@@ -180,6 +184,7 @@ class NodeFactory {
   /// 代码块整块 override,主项目注入(mermaid 等语言整块换成图表容器)。
   /// 返回 null / 不传时走默认代码块外壳 + [codeBlockHighlighter]。
   final CodeBlockBuilder? codeBlockBuilder;
+  final PluginBlockBuilder? pluginBlockBuilder;
 
   /// 代码块自定义卡片外壳(保留字符级选区),由宿主注入自定义顶栏/底色/交互。
   /// 返回 null / 不传时走子包默认代码块外壳。
@@ -299,6 +304,7 @@ class NodeFactory {
       imageContentBuilder: imageContentBuilder,
       codeBlockHighlighter: codeBlockHighlighter,
       codeBlockBuilder: codeBlockBuilder,
+      pluginBlockBuilder: pluginBlockBuilder,
       codeBlockCardBuilder: codeBlockCardBuilder,
       quoteAvatarBuilder: quoteAvatarBuilder,
       quoteCardBuilder: quoteCardBuilder,
@@ -545,6 +551,8 @@ class NodeFactory {
       ),
       HorizontalRuleNode() => buildHorizontalRule(context, node),
       BlankLineNode() => buildBlankLine(context, node),
+      PluginBlockNode() => pluginBlockBuilder?.call(context, node) ??
+          Text(node.attributes['name'] ?? node.attributes['group'] ?? node.kind.name),
       CodeBlockNode() => buildCodeBlock(context, node),
       QuoteCardNode() => buildQuoteCard(context, node),
       SpoilerBlockNode() => buildSpoilerBlock(context, node),

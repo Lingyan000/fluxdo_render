@@ -601,6 +601,18 @@ class SemanticTokenParser {
         _close();
         continue;
       }
+      // 只配对工具生成的独立目录标记，嵌套 HTML 和不完整标签维持原样。
+      if (type == 'html_block' && _top.type == 'doc' &&
+          value.trim() == '<div data-theme-toc="true">') {
+        final end = tokens.indexWhere((item) => item['type'] == 'html_block', i + 1);
+        if (end > i + 1 && (tokens[end]['content'] as String?)?.trim() == '</div>') {
+          _open('toc');
+          _parse(tokens.sublist(i + 1, end));
+          _close();
+          i = end;
+          continue;
+        }
+      }
       if (type == 'code_block' ||
           type == 'fence' ||
           type == 'html_block' ||

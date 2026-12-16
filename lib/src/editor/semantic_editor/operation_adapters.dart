@@ -935,6 +935,8 @@ SemanticNode _structureFrame(ContainerFrame frame, SemanticNode? old) {
           ),
         ];
       }
+    case TocFrame():
+      type = 'toc';
     case ExcerptFrame():
       type = 'excerpt';
     case SpoilerFrame():

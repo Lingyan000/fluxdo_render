@@ -474,6 +474,11 @@ class _SemanticSerializerState {
         renderContent(node);
         write('[/wrap]');
         closeBlock(node);
+      case 'toc':
+        write('<div data-theme-toc="true">\n\n');
+        renderContent(node);
+        write('</div>');
+        closeBlock(node);
       case 'excerpt':
       case 'spoiler':
         write('[${node.type}]\n');

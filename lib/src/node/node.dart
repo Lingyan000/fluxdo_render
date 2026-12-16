@@ -20,6 +20,8 @@ import 'inline_node.dart';
 
 export 'inline_node.dart';
 
+part 'plugin_block.dart';
+
 /// 所有块级节点的基类。
 ///
 /// 一份 cooked HTML 解析后产物是 `List<BlockNode>`。每个 BlockNode
@@ -2161,6 +2163,7 @@ List<ImageRun> collectImageRuns(List<BlockNode> nodes) {
         break;
       case BlankLineNode():
         break;
+      case PluginBlockNode():
       case CodeBlockNode():
         break;
       case OneboxNode():

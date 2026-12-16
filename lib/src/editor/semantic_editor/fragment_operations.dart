@@ -99,6 +99,7 @@ ContainerFrame _fragmentFrameId(ContainerFrame frame, String id) =>
         summary: f.summary,
         open: f.open,
       ),
+      TocFrame() => TocFrame(groupId: id),
       ExcerptFrame() => ExcerptFrame(groupId: id),
       SpoilerFrame() => SpoilerFrame(groupId: id),
       CalloutFrame f => CalloutFrame(

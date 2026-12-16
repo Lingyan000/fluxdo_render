@@ -16,6 +16,7 @@ import 'package:html/parser.dart' as html_parser;
 import 'dart:ui' show TextAlign, Color;
 
 import '../node/node.dart';
+import '../node/toc_extractor.dart';
 
 class ParagraphParser {
   ParagraphParser();
@@ -202,6 +203,45 @@ class ParagraphParser {
   }
 
 
+  /// 静态日历的日期由原有行内解析器提供。把日程放回所属日历，
+  /// 其余内容继续走普通块渲染，避免重复显示已提取的时间标签。
+  (List<CalendarRow>, List<BlockNode>) _extractCalendarRows(
+    List<BlockNode> content,
+    String Function() nextId,
+  ) {
+    final rows = <CalendarRow>[];
+    final remainder = <BlockNode>[];
+    for (final block in content) {
+      if (block is! ParagraphNode || !block.inlines.any((run) => run is LocalDateRun)) {
+        remainder.add(block);
+        continue;
+      }
+      // 仅提取有日期的行，说明文字、链接和无法识别的内容仍在正文展示。
+      var line = <InlineNode>[];
+      void finishLine() {
+        final dates = line.whereType<LocalDateRun>().toList();
+        if (dates.isEmpty || dates.length > 2 || line.any((run) => run is ImageRun)) {
+          if (line.isNotEmpty) remainder.add(ParagraphNode(id: nextId(), inlines: line));
+        } else {
+          final label = TocExtractor.plainTextOfInlines(
+            line.where((run) => run is! LocalDateRun).toList(),
+          ).replaceFirst(RegExp(r'\s*→\s*$'), '').trim();
+          rows.add((title: label, start: dates.first, end: dates.elementAtOrNull(1)));
+        }
+        line = [];
+      }
+      for (final run in block.inlines) {
+        if (run is LineBreakRun) {
+          finishLine();
+        } else {
+          line.add(run);
+        }
+      }
+      finishLine();
+    }
+    return (rows, remainder);
+  }
+
   /// 顶层 parse 调它处理 fragment.nodes;blockquote 递归调它处理 inner。
   ///
   /// 处理流程:
@@ -233,6 +273,39 @@ class ParagraphParser {
       switch (node) {
         case dom.Element():
           final tag = node.localName?.toLowerCase() ?? '';
+          if (tag == 'div') {
+            final kind = node.classes.contains('group-timezones')
+                ? PluginBlockKind.timezones
+                : node.classes.contains('calendar') && node.attributes.containsKey('data-calendar-type')
+                ? PluginBlockKind.calendar
+                : node.classes.contains('discourse-post-event')
+                ? PluginBlockKind.event
+                : null;
+            if (kind != null) {
+              flushInlines();
+              final attributes = <String, String>{};
+              for (final entry in node.attributes.entries) {
+                final key = entry.key.toString();
+                if (!key.startsWith('data-') || entry.value == 'undefined') continue;
+                final name = key.substring(5).replaceFirst(RegExp('^calendar-'), '')
+                    .replaceAllMapped(RegExp(r'-([a-z])'), (m) => m[1]!.toUpperCase());
+                attributes[name] = entry.value;
+              }
+              final id = nextId();
+              final content = _parseBlocks(node.nodes, nextId, nextImageIndex, depth: depth + 1);
+              final (rows, remainder) = kind == PluginBlockKind.calendar && attributes['type'] == 'static'
+                  ? _extractCalendarRows(content, nextId)
+                  : (const <CalendarRow>[], content);
+              out.add(PluginBlockNode(
+                id: id,
+                kind: kind,
+                attributes: Map.unmodifiable(attributes),
+                calendarRows: List.unmodifiable(rows),
+              ));
+              out.addAll(remainder);
+              continue;
+            }
+          }
           if (tag == 'div' &&
               node.classes.contains('graphviz') &&
               node.classes.contains('is-loading')) {
@@ -2725,6 +2798,7 @@ class ParagraphParser {
             format: attrs['data-format']?.trim(),
             displayedTimezone: attrs['data-displayed-timezone']?.trim(),
             countdown: attrs.containsKey('data-countdown'),
+            recurring: attrs['data-recurring']?.trim(),
             range: attrs['data-range']?.trim(),
             fallbackText: el.text.trim(),
           ));

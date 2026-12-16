@@ -104,6 +104,7 @@ void main() {
         HorizontalRuleNode() => 'hr',
         BlankLineNode() => 'blankLine',
         CodeBlockNode() => 'code',
+        PluginBlockNode() => 'pluginBlock',
         QuoteCardNode() => 'quoteCard',
         SpoilerBlockNode() => 'spoiler',
         OneboxNode() => 'onebox',

@@ -56,6 +56,7 @@ class FluxdoRender extends StatefulWidget {
     this.imageContentBuilder,
     this.codeBlockHighlighter,
     this.codeBlockBuilder,
+    this.pluginBlockBuilder,
     this.codeBlockCardBuilder,
     this.quoteAvatarBuilder,
     this.quoteCardBuilder,
@@ -138,6 +139,7 @@ class FluxdoRender extends StatefulWidget {
   /// 代码块整块 override —— 主项目注入(mermaid 等语言整块换成图表容器)。
   /// 返回 null / 不传时走默认代码块外壳 + [codeBlockHighlighter]。
   final CodeBlockBuilder? codeBlockBuilder;
+  final PluginBlockBuilder? pluginBlockBuilder;
 
   /// 代码块自定义卡片外壳(保留字符级选区) —— 主项目注入自定义顶栏/底色/交互。
   final CodeBlockCardBuilder? codeBlockCardBuilder;
@@ -412,6 +414,7 @@ class _FluxdoRenderState extends State<FluxdoRender> {
       !identical(old.imageContentBuilder, widget.imageContentBuilder) ||
       !identical(old.codeBlockHighlighter, widget.codeBlockHighlighter) ||
       !identical(old.codeBlockBuilder, widget.codeBlockBuilder) ||
+      !identical(old.pluginBlockBuilder, widget.pluginBlockBuilder) ||
       !identical(old.codeBlockCardBuilder, widget.codeBlockCardBuilder) ||
       !identical(old.quoteAvatarBuilder, widget.quoteAvatarBuilder) ||
       !identical(old.quoteCardBuilder, widget.quoteCardBuilder) ||
@@ -753,6 +756,7 @@ class _FluxdoRenderState extends State<FluxdoRender> {
           imageContentBuilder: widget.imageContentBuilder,
           codeBlockHighlighter: widget.codeBlockHighlighter,
           codeBlockBuilder: widget.codeBlockBuilder,
+          pluginBlockBuilder: widget.pluginBlockBuilder,
           codeBlockCardBuilder: widget.codeBlockCardBuilder,
           quoteAvatarBuilder: widget.quoteAvatarBuilder,
           quoteCardBuilder: widget.quoteCardBuilder,

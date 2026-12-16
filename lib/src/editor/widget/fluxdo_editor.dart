@@ -138,6 +138,7 @@ class FluxdoEditor extends StatefulWidget {
     this.onTableStructureMenuRequested,
     this.onCodeBlockEdited,
     this.excerptLabel = 'Excerpt',
+    this.tocLabel = 'Contents',
     this.onPreviewSourceCommit,
     this.previewSourceExtractor,
     this.draftPreviewBuilder,
@@ -263,6 +264,7 @@ class FluxdoEditor extends StatefulWidget {
   onCodeBlockEdited;
 
   final String excerptLabel;
+  final String tocLabel;
 
   /// 复杂孤岛（公式 / Mermaid / 原始 HTML）原地源码编辑异步提交回调。
   final Future<bool> Function(IslandBlock block, String source)?
@@ -2023,6 +2025,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
               : EditorContainerShell(
                   frame: frame,
                   excerptLabel: widget.excerptLabel,
+                  tocLabel: widget.tocLabel,
                   onContextMenu: shellContextMenu,
                   onSecondaryTapUp: secondaryTap,
                   onTitleTap: shellTitleTap,

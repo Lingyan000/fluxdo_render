@@ -75,6 +75,7 @@ class SemanticSchema {
   static const blocks = {
     'footnote_block',
     'excerpt',
+    'toc',
     'table',
     'image_grid',
     'wrap',
@@ -345,6 +346,7 @@ class SemanticSchema {
       'image_grid',
       'wrap',
       'excerpt',
+      'toc',
     }.contains(n.type)) {
       allowed = blocks;
     }

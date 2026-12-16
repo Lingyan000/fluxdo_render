@@ -476,7 +476,7 @@ List<BlockNode> _wrapInFrame(
   List<BlockNode> children,
   String Function() nextId,
 ) => switch (frame) {
-  ExcerptFrame() => children,
+  ExcerptFrame() || TocFrame() => children,
   QuoteFrame() => [
     BlockquoteNode(
       aiGenerated: frame.aiGenerated,

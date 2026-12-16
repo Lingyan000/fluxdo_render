@@ -30,9 +30,11 @@ class EditorContainerShell extends StatelessWidget {
     this.onSelect,
     this.irActiveQuote = false,
     this.excerptLabel = 'Excerpt',
+    this.tocLabel = 'Contents',
   });
 
   final String excerptLabel;
+  final String tocLabel;
   final ContainerFrame frame;
   final List<Widget> children;
 
@@ -165,9 +167,14 @@ class EditorContainerShell extends StatelessWidget {
           ),
         );
 
+      case TocFrame():
       case ExcerptFrame():
       case SpoilerFrame():
-        final excerpt = frame is ExcerptFrame;
+        final (key, icon, label) = switch (frame) {
+          TocFrame() => ('toc', Icons.toc_rounded, tocLabel),
+          ExcerptFrame() => ('excerpt', Icons.short_text_rounded, excerptLabel),
+          _ => ('spoiler', Icons.visibility_off_outlined, '剧透'),
+        };
         return DecoratedBox(
           decoration: ShapeDecoration(
             color: scheme.onSurface.withValues(alpha: 0.06),
@@ -184,11 +191,7 @@ class EditorContainerShell extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 _TitleRow(
-                  key: ValueKey(
-                    excerpt
-                        ? 'excerpt-frame-title-row'
-                        : 'spoiler-frame-title-row',
-                  ),
+                  key: ValueKey('$key-frame-title-row'),
                   onTap: onSelect,
                   onContextMenu: onContextMenu,
                   onSecondaryTapUp: onSecondaryTapUp,
@@ -197,15 +200,13 @@ class EditorContainerShell extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Icon(
-                        excerpt
-                            ? Icons.short_text_rounded
-                            : Icons.visibility_off_outlined,
+                        icon,
                         size: 13,
                         color: scheme.onSurfaceVariant,
                       ),
                       const SizedBox(width: 4),
                       Text(
-                        excerpt ? excerptLabel : '剧透',
+                        label,
                         style: TextStyle(
                           fontSize: 11,
                           color: scheme.onSurfaceVariant,

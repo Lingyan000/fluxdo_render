@@ -38,6 +38,10 @@ BlockNode? _projectSemanticBlock(SemanticNode n, String id) {
       );
     case 'code_block':
     case 'html_block':
+      if (n.type == 'html_block') {
+        final plugin = PluginBlockNode.fromSource(id, n.textContent);
+        if (plugin != null) return plugin;
+      }
       final params = n.attrs['params'] as String? ?? '';
       final options = n.attrs['aiFenceOptions'] as String?;
       final (language, _) = _splitCodeFenceParams(params, options);
@@ -224,6 +228,9 @@ SemanticNode? _synchronizeSemanticBlock(
   BlockNode next,
 ) {
   if (old.runtimeType != next.runtimeType) return null;
+  if (old is PluginBlockNode && next is PluginBlockNode && next.source != null) {
+    return old == next ? source : _replaceBlockText(source, next.source!);
+  }
   if (old is CodeBlockNode && next is CodeBlockNode) {
     if (source.type == 'graphviz') {
       if (old == next) return source;
@@ -542,6 +549,9 @@ SemanticNode _semanticNodeFromBlock(BlockNode block) {
       );
   List<SemanticNode> text(String value) =>
       value.isEmpty ? [] : [SemanticNode('text', text: value)];
+  if (block is PluginBlockNode && block.source != null) {
+    return SemanticNode('html_block', content: text(block.source!));
+  }
   if (block is CodeBlockNode) {
     if (block.graphvizEngine != null) {
       return SemanticNode(

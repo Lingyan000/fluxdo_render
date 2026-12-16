@@ -129,6 +129,8 @@ String _serializeFrame(ContainerFrame frame, List<EditorBlock> run, int level) {
       final attribution = parts.isEmpty ? '' : '="${parts.join(', ')}"';
       final open = '[quote$attribution${frame.aiGenerated ? ' ai' : ''}]';
       return '$open\n$inner\n[/quote]';
+    case TocFrame():
+      return '<div data-theme-toc="true">\n\n$inner\n\n</div>';
     case ExcerptFrame():
       return '[excerpt]\n$inner\n[/excerpt]';
     case SpoilerFrame():
@@ -672,6 +674,7 @@ String _escapeLineStarts(String text) {
 /// 标题(.poll-title)俱全,可从 [PollNode.rawHtml] 重建 `[poll]` BBCode
 /// (语法经 cook 探针实测)—— rawHtml 非空即可序列化。
 bool islandSerializable(BlockNode node) => switch (node) {
+      PluginBlockNode(:final source) => source != null,
       PollNode(:final rawHtml) => rawHtml.isNotEmpty,
       ChatTranscriptNode() || PolicyNode() => false,
       _ => true,
@@ -690,6 +693,8 @@ String serializeIslandNode(BlockNode node) {
       return serializeIslandInlines(inlines);
     case HeadingNode(:final level, :final inlines):
       return '${'#' * level} ${serializeIslandInlines(inlines)}';
+    case PluginBlockNode(:final source):
+      return source ?? '';
     case CodeBlockNode(:final code, :final language, :final rawHtml, :final rawMarkdown):
       if (rawHtml || rawMarkdown) return code;
       if (node.graphvizEngine case final engine?) {

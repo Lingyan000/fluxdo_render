@@ -130,6 +130,21 @@ class QuoteCardFrame extends ContainerFrame {
   String toString() => 'QuoteCard#$groupId(@$username)';
 }
 
+/// 主题目录标记只包裹说明正文，不把起止标签暴露给编辑器。
+@immutable
+class TocFrame extends ContainerFrame {
+  const TocFrame({required super.groupId});
+
+  @override
+  TocFrame withGroupId(String groupId) => TocFrame(groupId: groupId);
+
+  @override
+  bool operator ==(Object other) => other is TocFrame && groupId == other.groupId;
+
+  @override
+  int get hashCode => Object.hash(TocFrame, groupId);
+}
+
 /// 摘录只指定帖子摘要的来源，内部正文保持可编辑。
 @immutable
 class ExcerptFrame extends ContainerFrame {

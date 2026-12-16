@@ -66,6 +66,7 @@ const _expandableContainers = {
   'callout',
   'wrap',
   'excerpt',
+  'toc',
   'spoiler',
   'blockquote',
   'quote',
@@ -206,6 +207,8 @@ class SemanticEditorProjection {
     } else if (n.type == 'wrap') {
       // wrap 无额外显示 frame；嵌套归属与属性由来源路径保留。
       nextFrames = frames;
+    } else if (n.type == 'toc') {
+      nextFrames = [...frames, TocFrame(groupId: 'semantic_frame_$path')];
     } else if (n.type == 'excerpt') {
       nextFrames = [...frames, ExcerptFrame(groupId: 'semantic_frame_$path')];
     } else if (n.type == 'spoiler') {
