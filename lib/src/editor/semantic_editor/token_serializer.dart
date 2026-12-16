@@ -15,11 +15,36 @@ const _flankingSensitiveMarks = {'em', 'strong', 'strikethrough'};
 const _inlineContainerTypes = {'paragraph', 'heading', 'table_cell', 'html_inline'};
 
 /// 提取自 PM MarkdownSerializerState 的延迟闭块及 mark 核心。
-/// 与探针隔离：无脚注、无 JS 怪值转换，只接受生产 schema。
+/// 只接受生产 schema，脚注显示编号与 Markdown 标签独立。
 /// 不修剪输出：扩展显式写入的尾换行属于序列化协议。
 String serializeSemantic(SemanticNode doc, {bool strictFootnotes = false}) {
   final normalized = doc.type == 'doc' ? _expelBoundaryPunctuation(doc) : doc;
   final state = _SemanticSerializerState();
+  // 只有单次引用的单段行内脚注可以就地回写。命名、共享和多段定义保留引用关系。
+  final sections = normalized.content.where((n) => n.type == 'footnote_block');
+  if (sections.isNotEmpty) {
+    final refs = <int, int>{};
+    void count(SemanticNode node) {
+      if (node.type == 'footnote_ref') {
+        refs.update(node.attrs['id'] as int, (n) => n + 1, ifAbsent: () => 1);
+      }
+      for (final child in node.content) {
+        count(child);
+      }
+    }
+    count(normalized);
+    for (final entry in sections.expand((n) => n.content)) {
+      final id = entry.attrs['id'] as int;
+      if (entry.attrs['label'] != null || refs[id] != 1 ||
+          entry.content.length != 1 || entry.content.single.type != 'paragraph') {
+        continue;
+      }
+      final body = _SemanticSerializerState()..renderInline(entry.content.single, false);
+      if (body.out.isNotEmpty && !body.out.contains('\n')) {
+        state.inlineFootnotes[id] = body.out;
+      }
+    }
+  }
   state.renderContent(normalized);
   return state.out;
 }
@@ -183,6 +208,7 @@ bool _contains(List<SemanticMark> set, SemanticMark mark) =>
 
 /// 对应 to_markdown.ts 的延迟闭块、行前缀和可交换 mark 状态机。
 class _SemanticSerializerState {
+  final inlineFootnotes = <int, String>{};
   String delim = '', out = '';
   SemanticNode? closed;
   bool? inAutolink;
@@ -387,9 +413,21 @@ class _SemanticSerializerState {
               : '[ ]',
         );
       case 'footnote_ref':
-        write('[^${a['label'] ?? (a['id'] as int) + 1}]');
+        final body = inlineFootnotes[a['id']];
+        write(
+          body == null
+              ? '[^${a['label'] ?? (a['id'] as int) + 1}]'
+              : '^[$body]',
+        );
       case 'footnote_block':
-        renderContent(node);
+        renderContent(
+          node.copy(
+            content: [
+              for (final note in node.content)
+                if (!inlineFootnotes.containsKey(note.attrs['id'])) note,
+            ],
+          ),
+        );
       case 'footnote':
         wrapBlock(
           '    ',
@@ -436,10 +474,12 @@ class _SemanticSerializerState {
         renderContent(node);
         write('[/wrap]');
         closeBlock(node);
+      case 'excerpt':
       case 'spoiler':
-        write('[spoiler]\n');
+        write('[${node.type}]\n');
         renderContent(node);
-        write('[/spoiler]');
+        if (node.type == 'excerpt') flushClose(1);
+        write('[/${node.type}]');
         closeBlock(node);
       case 'image_grid':
         write(
@@ -541,6 +581,17 @@ class _SemanticSerializerState {
           if (a['ai'] == true) write('[!AI]\n');
           renderContent(node);
         });
+      case 'graphviz':
+        final engine = a['data-engine'] ?? 'dot';
+        final tag = engine == 'dot'
+            ? '[graphviz]'
+            : '[graphviz engine=$engine]';
+        text(
+          a['rawMarkdown'] as String? ??
+              '$tag\n${node.textContent}\n[/graphviz]',
+          false,
+        );
+        closeBlock(node);
       case 'code_block':
         final fenceChar = a['fence'] == '~' ? '~' : '`';
         final fencePattern = fenceChar == '~'

@@ -26,10 +26,13 @@ class EditorContainerShell extends StatelessWidget {
     required this.children,
     this.onTitleTap,
     this.onContextMenu,
+    this.onSecondaryTapUp,
     this.onSelect,
     this.irActiveQuote = false,
+    this.excerptLabel = 'Excerpt',
   });
 
+  final String excerptLabel;
   final ContainerFrame frame;
   final List<Widget> children;
 
@@ -37,6 +40,7 @@ class EditorContainerShell extends StatelessWidget {
   /// null = 标题不可改(quote 的 username 行是引用元数据,不开放)。
   final VoidCallback? onTitleTap;
   final VoidCallback? onContextMenu;
+  final GestureTapUpCallback? onSecondaryTapUp;
 
   /// 单击容器标题行选中整卡(如 QuoteCardFrame)；未传时 QuoteCardFrame
   /// 回退复用 [onTitleTap] 或 [onContextMenu]。
@@ -94,6 +98,7 @@ class EditorContainerShell extends StatelessWidget {
                         child: _ShellContextHotspot(
                           key: const ValueKey('quote-frame-context-hotspot'),
                           onContextMenu: onContextMenu!,
+                          onSecondaryTapUp: onSecondaryTapUp,
                         ),
                       ),
                     ],
@@ -115,6 +120,7 @@ class EditorContainerShell extends StatelessWidget {
                   key: const ValueKey('quote-card-title-row'),
                   onTap: onSelect ?? onTitleTap ?? onContextMenu,
                   onContextMenu: onContextMenu,
+                  onSecondaryTapUp: onSecondaryTapUp,
                   padding: const EdgeInsets.only(bottom: 4),
                   child: Text(
                     '$name:',
@@ -150,6 +156,7 @@ class EditorContainerShell extends StatelessWidget {
                         child: _ShellContextHotspot(
                           key: const ValueKey('quote-card-context-hotspot'),
                           onContextMenu: onContextMenu!,
+                          onSecondaryTapUp: onSecondaryTapUp,
                         ),
                       ),
                     ],
@@ -158,8 +165,9 @@ class EditorContainerShell extends StatelessWidget {
           ),
         );
 
+      case ExcerptFrame():
       case SpoilerFrame():
-        // 编辑态剧透壳:淡遮罩底纹 + 顶部小标签(内容可见可编辑)
+        final excerpt = frame is ExcerptFrame;
         return DecoratedBox(
           decoration: ShapeDecoration(
             color: scheme.onSurface.withValues(alpha: 0.06),
@@ -176,21 +184,28 @@ class EditorContainerShell extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 _TitleRow(
-                  key: const ValueKey('spoiler-frame-title-row'),
+                  key: ValueKey(
+                    excerpt
+                        ? 'excerpt-frame-title-row'
+                        : 'spoiler-frame-title-row',
+                  ),
                   onTap: onSelect,
                   onContextMenu: onContextMenu,
+                  onSecondaryTapUp: onSecondaryTapUp,
                   padding: const EdgeInsets.only(bottom: 4),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Icon(
-                        Icons.visibility_off_outlined,
+                        excerpt
+                            ? Icons.short_text_rounded
+                            : Icons.visibility_off_outlined,
                         size: 13,
                         color: scheme.onSurfaceVariant,
                       ),
                       const SizedBox(width: 4),
                       Text(
-                        '剧透',
+                        excerpt ? excerptLabel : '剧透',
                         style: TextStyle(
                           fontSize: 11,
                           color: scheme.onSurfaceVariant,
@@ -222,6 +237,7 @@ class EditorContainerShell extends StatelessWidget {
                 _TitleRow(
                   onTap: onTitleTap,
                   onContextMenu: onContextMenu,
+                  onSecondaryTapUp: onSecondaryTapUp,
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -289,6 +305,7 @@ class EditorContainerShell extends StatelessWidget {
                   _TitleRow(
                     onTap: onTitleTap,
                     onContextMenu: onContextMenu,
+                    onSecondaryTapUp: onSecondaryTapUp,
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -352,12 +369,14 @@ class _TitleRow extends StatelessWidget {
     required this.onTap,
     required this.child,
     this.onContextMenu,
+    this.onSecondaryTapUp,
     this.padding = const EdgeInsets.symmetric(vertical: 2),
   });
 
   final VoidCallback? onTap;
   final Widget child;
   final VoidCallback? onContextMenu;
+  final GestureTapUpCallback? onSecondaryTapUp;
   final EdgeInsetsGeometry padding;
 
   @override
@@ -365,7 +384,9 @@ class _TitleRow extends StatelessWidget {
     final padded = padding == EdgeInsets.zero
         ? child
         : Padding(padding: padding, child: child);
-    if (onTap == null && onContextMenu == null) return padded;
+    if (onTap == null && onContextMenu == null && onSecondaryTapUp == null) {
+      return padded;
+    }
     return MetaData(
       metaData: kEditorSelfManagedRegion,
       child: Material(
@@ -373,7 +394,8 @@ class _TitleRow extends StatelessWidget {
         child: InkWell(
           onTap: onTap,
           onLongPress: onContextMenu,
-          onSecondaryTap: onContextMenu,
+          onSecondaryTap: onSecondaryTapUp == null ? onContextMenu : null,
+          onSecondaryTapUp: onSecondaryTapUp,
           customBorder: RoundedSuperellipseBorder(
             borderRadius: context.renderShapes.borderRadius(4),
           ),
@@ -389,9 +411,11 @@ class _ShellContextHotspot extends StatelessWidget {
   const _ShellContextHotspot({
     super.key,
     required this.onContextMenu,
+    this.onSecondaryTapUp,
   });
 
   final VoidCallback onContextMenu;
+  final GestureTapUpCallback? onSecondaryTapUp;
 
   @override
   Widget build(BuildContext context) => MetaData(
@@ -399,7 +423,8 @@ class _ShellContextHotspot extends StatelessWidget {
     child: GestureDetector(
       behavior: HitTestBehavior.opaque,
       onLongPress: onContextMenu,
-      onSecondaryTap: onContextMenu,
+      onSecondaryTap: onSecondaryTapUp == null ? onContextMenu : null,
+      onSecondaryTapUp: onSecondaryTapUp,
       child: const SizedBox.expand(),
     ),
   );

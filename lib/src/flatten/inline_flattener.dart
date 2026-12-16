@@ -241,7 +241,16 @@ class _FlattenPass {
 }
 
 class InlineFlattener {
-  const InlineFlattener();
+  const InlineFlattener({
+    this.canToggleChecklist = false,
+    this.editFootnotes = false,
+  });
+
+  /// 在编辑器中，脚注由外层文本手势接管，避免和阅读弹窗争抢点击。
+  final bool editFootnotes;
+
+  /// 仅编辑器接管复选框点击，正文和预览保持只读。
+  final bool canToggleChecklist;
 
   /// 把 inline 节点列表压平,根 span 用 baseStyle 作 fallback。
   ///
@@ -530,16 +539,21 @@ class InlineFlattener {
             ? _buildMentionTextSpan(node, p)
             : _buildMentionSpan(node, p),
       ImageRun() => _buildImageSpan(
-          node,
-          p,
-          inheritedRecognizer: inheritedRecognizer,
-        ),
-      SpoilerRun(:final children) => _buildSpoilerSpan(children, p, inheritedColor),
+        node,
+        p,
+        inheritedRecognizer: inheritedRecognizer,
+      ),
+      SpoilerRun(:final children) => _buildSpoilerSpan(
+        children,
+        p,
+        inheritedColor,
+      ),
       FootnoteRefRun() => _buildFootnoteRefSpan(
         node,
         p.footnoteHandler,
         p.emojiBaseSize,
       ),
+      ChecklistRun() => _buildChecklistSpan(node, p),
       LocalDateRun() => _buildLocalDateSpan(
         node,
         p.localDateBuilder,
@@ -548,6 +562,27 @@ class InlineFlattener {
       ClickCountRun() => _buildClickCountSpan(node),
       MathInlineRun() => _buildMathInlineSpan(node, p.mathInlineBuilder),
     };
+  }
+
+  WidgetSpan _buildChecklistSpan(ChecklistRun node, _FlattenPass p) {
+    final icon = Semantics(
+      checked: node.checked,
+      child: Icon(
+        node.checked
+            ? Icons.check_box_rounded
+            : Icons.check_box_outline_blank_rounded,
+        size: p.emojiBaseSize * 1.2,
+        color: node.checked && !node.permanent
+            ? p.typographyTheme?.colorScheme.primary
+            : p.typographyTheme?.colorScheme.onSurfaceVariant,
+      ),
+    );
+    return WidgetSpan(
+      alignment: PlaceholderAlignment.middle,
+      child: canToggleChecklist && !node.permanent
+          ? MouseRegion(cursor: SystemMouseCursors.click, child: icon)
+          : icon,
+    );
   }
 
   /// hashtag 药丸:图标 + 名称,外面包一层圆角底(对齐网页端 cooked 的
@@ -1222,7 +1257,7 @@ class InlineFlattener {
       alignment: PlaceholderAlignment.middle,
       child: _FootnoteRefWidget(
         node: node,
-        handler: footnoteHandler,
+        handler: editFootnotes ? null : footnoteHandler,
         fontSize: baseSize * 0.75,
       ),
     );
@@ -1237,16 +1272,13 @@ class _FootnoteRefWidget extends StatelessWidget {
     required this.fontSize,
   });
   final FootnoteRefRun node;
-  final FootnoteTapHandler handler;
+  final FootnoteTapHandler? handler;
   final double fontSize;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return ContentTapTarget(
-      onTap: () => handler(context, node.fnId, node.contentHtml),
-      behavior: HitTestBehavior.opaque,
-      child: Padding(
+    final label = Padding(
         padding: const EdgeInsets.symmetric(horizontal: 2),
         child: Transform.translate(
           offset: const Offset(0, -3),
@@ -1262,7 +1294,15 @@ class _FootnoteRefWidget extends StatelessWidget {
             ),
           ),
         ),
-      ),
+      );
+    final onTap = handler;
+    if (onTap == null) {
+      return MouseRegion(cursor: SystemMouseCursors.click, child: label);
+    }
+    return ContentTapTarget(
+      onTap: () => onTap(context, node.fnId, node.contentHtml),
+      behavior: HitTestBehavior.opaque,
+      child: label,
     );
   }
 }

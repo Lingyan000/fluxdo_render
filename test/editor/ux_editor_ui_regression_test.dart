@@ -934,7 +934,7 @@ void main() {
       expect(textLeftAfter, textLeftBefore);
     });
 
-    testWidgets('P1-13 & P2-15: 图片原子选中态传给 EditableParagraph 绘主色描边 + 暗色尾段提示对比度', (
+    testWidgets('选中图片显示描边，点击图下留白可直接续写普通段落', (
       tester,
     ) async {
       final focus = FocusNode(debugLabel: 'img-border-trailing-hint');
@@ -974,12 +974,7 @@ void main() {
       );
       await tester.pump();
 
-      // 暗色下尾段提示基于 onSurfaceVariant，alpha 位于 0.5~0.55
-      final trailingText = tester.widget<Text>(find.text('点击此处继续输入'));
-      final expectedColor = darkTheme.colorScheme.onSurfaceVariant.withValues(
-        alpha: 0.55,
-      );
-      expect(trailingText.style?.color, expectedColor);
+      expect(find.text('点击此处继续输入'), findsNothing);
 
       // 未选图片时 selectedImageOffset 为 null
       expect(
@@ -1012,6 +1007,13 @@ void main() {
         isTrue,
         reason: '选中行内图片原子时须挂载前景描边绘制器',
       );
+      await tester.tap(find.byKey(const ValueKey('editor-trailing-paragraph')));
+      await tester.pump();
+      expect(state.blocks, hasLength(2));
+      expect(state.selection!.extent.blockId, state.blocks.last.id);
+      expect(state.endsWithBlankLine, isTrue);
+      state.undo();
+      expect(state.blocks, hasLength(1));
     });
   });
 }

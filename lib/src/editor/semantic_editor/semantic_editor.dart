@@ -65,6 +65,7 @@ const _semanticKindToType = {
 const _expandableContainers = {
   'callout',
   'wrap',
+  'excerpt',
   'spoiler',
   'blockquote',
   'quote',
@@ -205,6 +206,8 @@ class SemanticEditorProjection {
     } else if (n.type == 'wrap') {
       // wrap 无额外显示 frame；嵌套归属与属性由来源路径保留。
       nextFrames = frames;
+    } else if (n.type == 'excerpt') {
+      nextFrames = [...frames, ExcerptFrame(groupId: 'semantic_frame_$path')];
     } else if (n.type == 'spoiler') {
       nextFrames = [...frames, SpoilerFrame(groupId: 'semantic_frame_$path')];
     } else if (n.type == 'blockquote') {
@@ -292,19 +295,6 @@ class SemanticEditorProjection {
     final atoms = <int, InlineNode>{};
     final softBreaks = <int>{};
     for (final c in n.content) {
-      if (c.type == 'check') {
-        if (!_validSemanticAttrs(c.attrs, booleans: {'checked', 'permanent'})) return null;
-        final projected = _inline(SemanticNode('paragraph', content: [
-          SemanticNode('text', text: c.attrs['permanent'] == true ? '[X]' :
-            c.attrs['checked'] == true ? '[x]' : '[ ]', marks: c.marks),
-        ]));
-        if (projected == null) return null;
-        final start = text.length;
-        text.write(projected.text);
-        marks.addAll(projected.marks.map((m) => m.copyWith(
-          start: start + m.start, end: start + m.end)));
-        continue;
-      }
       if (c.type == 'html_inline') {
         final nested = _projectSemanticHtml(c);
         if (nested == null) return null;
@@ -398,7 +388,8 @@ class SemanticEditorProjection {
         if (inPlace != null) {
           return _buildFastPathSnapshot(current, inPlace);
         }
-      } else if (intent.command != 'addImageAtomToGrid' &&
+      } else if (intent.command != 'toggleChecklist' &&
+          intent.command != 'addImageAtomToGrid' &&
           _canSynchronizeInPlaceWithIntent(current)) {
         final inPlace = _synchronizeInPlace(
           current,
@@ -719,13 +710,44 @@ class SemanticEditorProjection {
     EditableTextContent next, {
     bool allowNewAtoms = false,
   }) {
-    if (parent.content.any((n) => n.type == 'html_inline' || n.type == 'check')) {
+    if (parent.content.any((n) => n.type == 'html_inline')) {
       return _rewriteSemanticNested(
         parent,
         old,
         next,
         allowNewAtoms: allowNewAtoms,
       );
+    }
+    // 纯 HTML 样式以成对标签保存。先生成带常规 marks 的内容，再按投影
+    // 坐标包裹样式，跨越加粗、链接等边界时仍保留其原始语义。
+    final html = next.marks
+        .where((m) => !_semanticKindToType.containsKey(m.kind))
+        .firstOrNull;
+    if (html != null) {
+      final tag = _semanticHtmlStyles.entries
+          .where((e) => e.value == html.kind)
+          .firstOrNull
+          ?.key;
+      if (tag != null && html.end > html.start) {
+        final inner = EditableTextContent(
+          text: next.text,
+          marks: [...next.marks]..remove(html),
+          atoms: next.atoms,
+          softBreaks: next.softBreaks,
+        );
+        final base = parent.copy(
+          content: _rewrite(parent, old, inner, allowNewAtoms: allowNewAtoms),
+        );
+        return [
+          ..._sliceSemanticInline(base, 0, html.start),
+          SemanticNode(
+            'html_inline',
+            attrs: {'tag': tag},
+            content: _sliceSemanticInline(base, html.start, html.end),
+          ),
+          ..._sliceSemanticInline(base, html.end, next.length),
+        ];
+      }
     }
     for (final offset in next.softBreaks) {
       if (offset < 0 ||
@@ -1656,14 +1678,16 @@ SemanticEditorProjection? _pruneOrphanFootnotesPlan(
   final used = <String>{};
   final frames = <String, ContainerFrame>{};
   final entries =
-      <(
-        EditorBlock generated,
-        SemanticNode? source,
-        String? path,
-        EditorBlock? prior,
-        EditorBlock? shrunkFootnoteBlock,
-        String id,
-      )>[];
+      <
+        (
+          EditorBlock generated,
+          SemanticNode? source,
+          String? path,
+          EditorBlock? prior,
+          EditorBlock? shrunkFootnoteBlock,
+          String id,
+        )
+      >[];
   for (final generated in projected._blocks) {
     final source = projected._sources[generated.id];
     final path = projected._paths[generated.id];
@@ -1684,7 +1708,8 @@ SemanticEditorProjection? _pruneOrphanFootnotesPlan(
           .firstOrNull;
     }
     // 缩减条目后的 footnote_block 复用共享残留条目的原岛 id，避免块身份漂移。
-    final shrunkFootnoteBlock = prior == null && source?.type == 'footnote_block'
+    final shrunkFootnoteBlock =
+        prior == null && source?.type == 'footnote_block'
         ? current._blocks
               .where(
                 (b) =>
@@ -1798,9 +1823,8 @@ class _SemanticBinding
     if (!previous._sources.values.any((n) => n.type == 'footnote_block')) {
       return;
     }
-    final removed = _collectFootnoteRefIds(
-      previous,
-    ).difference(_collectFootnoteRefIds(next));
+    final removed = _collectFootnoteRefIds(previous)
+        .difference(_collectFootnoteRefIds(next));
     if (removed.isNotEmpty) {
       _pendingRemovedFootnoteRefs.addAll(removed);
     }

@@ -354,10 +354,21 @@ class CodeBlockNode extends BlockNode {
     this.language,
     this.rawHtml = false,
     this.rawMarkdown = false,
+    this.graphvizEngine,
   });
 
   /// 可靠 token 来源片段，不是 HTML，也不加代码围栏。
   final bool rawMarkdown;
+
+  /// 仅 `[graphviz]` 标签带有布局引擎，普通 dot 围栏仍是代码。
+  final String? graphvizEngine;
+
+  bool get isMermaid {
+    final lang = language?.trim().toLowerCase();
+    return lang == 'mermaid' || lang?.startsWith('mermaid ') == true;
+  }
+
+  bool get isDiagram => graphvizEngine != null || isMermaid;
 
   /// 编辑器导入的 HTML 源码块，导出时不加代码围栏。
   final bool rawHtml;
@@ -379,10 +390,19 @@ class CodeBlockNode extends BlockNode {
           aiGenerated == other.aiGenerated &&
           code == other.code &&
           language == other.language &&
-          rawHtml == other.rawHtml && rawMarkdown == other.rawMarkdown;
+          graphvizEngine == other.graphvizEngine &&
+          rawHtml == other.rawHtml &&
+          rawMarkdown == other.rawMarkdown;
 
   @override
-  int get hashCode => Object.hash(aiGenerated, code, language, rawHtml, rawMarkdown);
+  int get hashCode => Object.hash(
+    aiGenerated,
+    code,
+    language,
+    rawHtml,
+    rawMarkdown,
+    graphvizEngine,
+  );
 
   @override
   String toString() =>
@@ -514,25 +534,25 @@ class QuoteCardNode extends BlockNode {
 
   @override
   int get hashCode => Object.hash(
-        aiGenerated,
-        username,
-        avatarUrl,
-        titleText,
-        Object.hashAll(titleInlines),
-        titleHref,
-        topicId,
-        postNumber,
-        categoryName,
-        categoryColor,
-        categoryTextColor,
-        categoryHref,
-        full,
-        sourceMissing,
-        excerptText,
-        displayName,
-        oneboxUrl,
-        Object.hashAll(children),
-      );
+    aiGenerated,
+    username,
+    avatarUrl,
+    titleText,
+    Object.hashAll(titleInlines),
+    titleHref,
+    topicId,
+    postNumber,
+    categoryName,
+    categoryColor,
+    categoryTextColor,
+    categoryHref,
+    full,
+    sourceMissing,
+    excerptText,
+    displayName,
+    oneboxUrl,
+    Object.hashAll(children),
+  );
 
   @override
   String toString() =>
@@ -1060,10 +1080,7 @@ bool _listEq(List<Object?> a, List<Object?> b) {
 /// [entries] 为空时不占空间，见 NodeFactory.buildFootnotesSection。
 @immutable
 class FootnotesSectionNode extends BlockNode {
-  const FootnotesSectionNode({
-    required super.id,
-    this.entries = const [],
-  });
+  const FootnotesSectionNode({required super.id, this.entries = const []});
 
   /// 有序脚注条目(按 `<li>` 出现序)。
   final List<FootnoteEntry> entries;
@@ -2097,6 +2114,7 @@ List<ImageRun> collectImageRuns(List<BlockNode> nodes) {
         case EmojiRun():
         case MentionRun():
         case FootnoteRefRun():
+        case ChecklistRun():
         case LocalDateRun():
         case ClickCountRun():
         case MathInlineRun():

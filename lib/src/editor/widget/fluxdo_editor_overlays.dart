@@ -1114,24 +1114,25 @@ extension _FluxdoEditorOverlays on _FluxdoEditorState {
   }
 
   /// 判断全局点击坐标是否落在指定块原子的渲染盒内（带 4px 容差）。
-  bool _tapInsideAtomBox(String blockId, int offset, Offset global) {
+  bool _tapInsideAtomBox(String blockId, int offset, Offset global) =>
+      _atomBounds(blockId, offset)?.inflate(4).contains(global) ?? false;
+
+  Rect? _atomBounds(String blockId, int offset) {
     final index = widget.state.indexOfBlock(blockId);
-    if (index < 0) return false;
+    if (index < 0) return null;
     final id = _renderIdOf(index);
     final proj = _controller.registry.logicalById(id)?.projection;
     final p = _controller.registry.byId(id)?.paragraph;
-    if (proj == null || p == null || !p.attached) return false;
+    if (proj == null || p == null || !p.attached) return null;
     final rs = proj.renderOffsetForContent(offset);
     final re = proj.renderOffsetForContent(offset + 1);
     final boxes = p.getBoxesForSelection(
       TextSelection(baseOffset: rs, extentOffset: re),
       boxHeightStyle: ui.BoxHeightStyle.tight,
     );
-    final local = p.globalToLocal(global);
-    for (final b in boxes) {
-      if (b.toRect().inflate(4).contains(local)) return true;
-    }
-    return false;
+    if (boxes.isEmpty) return null;
+    final box = boxes.first.toRect();
+    return Rect.fromPoints(p.localToGlobal(box.topLeft), p.localToGlobal(box.bottomRight));
   }
 
   ImageAtomSelection? _computeImageAtomSelection() {
@@ -1264,6 +1265,12 @@ extension _FluxdoEditorOverlays on _FluxdoEditorState {
   }
 
   void _continueAfterDocument() {
+    _clearDesktopSelectionFormatBar();
+    _contextBar?.hide();
+    _touchSelection = false;
+    _wantCollapsedBar = false;
+    _verticalGoalX = null;
+    _caretAffinity = TextAffinity.downstream;
     _explicitObjectTarget = null;
     _setGridImageSelection(null);
     widget.state.continueAfterDocument();
@@ -1508,7 +1515,35 @@ extension _FluxdoEditorOverlays on _FluxdoEditorState {
     }
   }
 
-  void _onSecondaryTapUp(TapUpDetails details) {
+  void _prepareTextMenuSelection(
+    EditorPosition position,
+    TextAffinity affinity, {
+    bool preserveSelection = true,
+  }) {
+    _clearDesktopSelectionFormatBar();
+    _contextBar?.hide();
+    _touchSelection = false;
+    _focusNode.requestFocus();
+    // 选区内右键保留方向和跨段范围，选区外则定位到鼠标处。
+    final range = widget.state.normalizedSelection();
+    final offset = _linearOffset(position);
+    if (!preserveSelection ||
+        _explicitObjectTarget != null ||
+        range == null ||
+        range.$1 == range.$2 ||
+        offset < _linearOffset(range.$1) ||
+        offset > _linearOffset(range.$2)) {
+      _explicitObjectTarget = null;
+      _setGridImageSelection(null);
+      _verticalGoalX = null;
+      _caretAffinity = affinity;
+      widget.state.sealHistory();
+      widget.state.updateSelection(EditorSelection.collapsed(position));
+      _syncImeIfFocused(show: false);
+    }
+  }
+
+  void _onSecondaryTapUp(TapUpDetails details, {bool objectsOnly = false}) {
     final global = details.globalPosition;
     final hit = _hitAtGlobal(global);
     if (hit != null && _trySelectImageAtomAt(hit.$1, global, select: false)) {
@@ -1540,9 +1575,20 @@ extension _FluxdoEditorOverlays on _FluxdoEditorState {
       }
       return;
     }
-    if (widget.onObjectMenuRequested == null) return;
+    final textMenu = objectsOnly ? null : widget.onTextContextMenuRequested;
+    if (textMenu == null && widget.onObjectMenuRequested == null) return;
     for (final entry in _blockKeys.entries) {
       if (_objectRect(entry.value)?.contains(global) != true) continue;
+      if (textMenu != null &&
+          hit != null &&
+          hit.$1.blockId == entry.key &&
+          widget.state.textBlockById(entry.key) != null &&
+          _explicitObjectTarget != EditorBlockTarget(entry.key)) {
+        _prepareTextMenuSelection(hit.$1, hit.$2);
+        textMenu(global);
+        return;
+      }
+      if (widget.onObjectMenuRequested == null) return;
       if (_explicitObjectTarget == null &&
           widget.state.selection?.isCollapsed == false &&
           widget.state.textBlockById(entry.key) != null) {
@@ -1562,6 +1608,21 @@ extension _FluxdoEditorOverlays on _FluxdoEditorState {
         closest = (EditorContainerTarget(entry.key.$2, entry.key.$1), area);
       }
     }
-    if (closest != null) _secondaryObjectMenu(closest.$1, global);
+    if (closest != null) {
+      if (widget.onObjectMenuRequested != null) {
+        _secondaryObjectMenu(closest.$1, global);
+      }
+      return;
+    }
+
+    // 文末留白也允许粘贴，仅移动光标，打开菜单本身不能新增段落。
+    if (textMenu == null || !_isAfterDocument(global)) return;
+    final last = widget.state.blocks.last;
+    _prepareTextMenuSelection(
+      EditorPosition(blockId: last.id, offset: _displayBlockSelectionLength(last)),
+      TextAffinity.upstream,
+      preserveSelection: false,
+    );
+    textMenu(global);
   }
 }

@@ -787,11 +787,20 @@ class NodeFactory {
         crossAxisAlignment: CrossAxisAlignment.start,
       ),
     };
+    // 紧凑列表直接存行内内容，宽松列表则包在首段中。
+    final firstBlock = (blocks ?? children)?.firstOrNull;
+    final leading = hasInline
+        ? item.inlines.firstOrNull
+        : firstBlock is ParagraphNode
+        ? firstBlock.inlines.firstOrNull
+        : null;
     final marked = HtmlListItem(
       textDirection: Directionality.of(context),
       textAlign: hasInline ? list.textAlign : null,
       markerGap: baseStyle.fontSize! * typographySpec.listMarkerGapEm,
-      marker: _buildMarker(list, index, markerStyle, markerColor),
+      marker: !list.ordered && leading is ChecklistRun
+          ? null
+          : _buildMarker(list, index, markerStyle, markerColor),
       child: content,
     );
     if (!hasInline || children == null) return marked;

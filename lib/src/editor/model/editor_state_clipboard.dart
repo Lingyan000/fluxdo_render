@@ -87,7 +87,12 @@ mixin _EditorStateClipboardMixin on _EditorStateBase {
               ),
             )
           : EditorSelection.collapsed(
-              EditorPosition(blockId: blockId, offset: targetOffset + 1),
+              EditorPosition(
+                blockId: blockId,
+                offset: targetOffset == 0 && newAtom is ChecklistRun
+                    ? math.max(1, block.taskPrefixLength)
+                    : targetOffset + 1,
+              ),
             ),
       sealBeforeCommit: true,
       intent: const EditorStructureIntent('replaceAtomAt'),

@@ -6,13 +6,25 @@ mixin _EditorStateStructureMixin on _EditorStateBase {
   // 文本与跨块编辑事务
   // -----------------------------------------------------------------
 
+  /// 选区从分隔空格开始且没有选中复选框时，只替换正文。
+  /// 保留原始选区供复制、撤销和输入法同步使用。
+  (EditorPosition, EditorPosition)? _textEditRange() {
+    final range = normalizedSelection();
+    if (range == null || range.$1.offset != 1 || range.$1 == range.$2) {
+      return range;
+    }
+    final block = textBlockById(range.$1.blockId);
+    if (block == null || !displayBlockFor(block).hasTaskSeparator) return range;
+    return (range.$1.copyWith(offset: 2), range.$2);
+  }
+
   /// 折叠光标处插入文本(打字主路径;选区非折叠时原子替换并延续样式)。
   @override
   void insertText(String inserted) {
     if (!_atomicEditActive) {
       return runAtomicEdit(() => insertText(inserted));
     }
-    final sanitized = EditableTextContent.sanitizeText(inserted);
+    var sanitized = EditableTextContent.sanitizeText(inserted);
     if (sanitized.isEmpty) return;
     final norm = normalizedSelection();
     if (norm == null) return;
@@ -26,7 +38,7 @@ mixin _EditorStateStructureMixin on _EditorStateBase {
       _selection = EditorSelection.collapsed(afterImage);
     }
     final currentSel = _selection!;
-    final currentNorm = normalizedSelection()!;
+    final currentNorm = _textEditRange()!;
     final (from, to) = currentNorm;
     final i = indexOfBlock(from.blockId);
     if (i < 0) return;
@@ -41,6 +53,9 @@ mixin _EditorStateStructureMixin on _EditorStateBase {
         }
       }
       return;
+    }
+    if (from.offset == 1 && displayBlockFor(block).needsTaskSeparatorBefore(sanitized)) {
+      sanitized = ' $sanitized';
     }
     final hasNewline = sanitized.contains('\n');
     final isCollapsed = currentSel.isCollapsed;
@@ -213,6 +228,49 @@ mixin _EditorStateStructureMixin on _EditorStateBase {
     if (i < 0) return;
     final block = _blocks[i];
     if (block is! TextBlock) return;
+
+    // 输入法传来的是原选区坐标。正文起点退格仍由任务前缀规则处理。
+    if (start == 1 && (replacement.isNotEmpty || start < end)) {
+      final display = displayBlockFor(block);
+      final preserve = display.hasTaskSeparator &&
+          (replacement.isNotEmpty || _selection?.isCollapsed == false);
+      final prepend = display.needsTaskSeparatorBefore(replacement);
+      if (preserve || prepend) {
+        if (preserve) {
+          start = 2;
+          end = math.max(end, start);
+        } else {
+          replacement = ' $replacement';
+        }
+        caretOffset++;
+        if (composing.isValid) {
+          composing = TextRange(start: composing.start + 1, end: composing.end + 1);
+        }
+      }
+    }
+
+    if (replacement.isEmpty &&
+        start < end &&
+        caretOffset == start &&
+        composing.isCollapsed &&
+        !hasComposing) {
+      if (start == 0 &&
+          _blocks.length == 1 &&
+          end == displayBlockFor(block).selectionLength &&
+          _tryClearSelectedList(normalizedSelection())) {
+        return;
+      }
+      if (_tryDeleteTaskPrefix(
+        i,
+        start,
+        end,
+        backward: _selection?.isCollapsed == true &&
+            _selection!.extent.blockId == blockId &&
+            _selection!.extent.offset == end,
+      )) {
+        return;
+      }
+    }
 
     // IR 活跃块路径：在恒定源坐标系上处理 IME 纯移动、composing 冻结局部脏缓冲与上屏回写。
     final irBuf = _irBuffer;
@@ -567,6 +625,11 @@ mixin _EditorStateStructureMixin on _EditorStateBase {
     if (selection == null || selection.isSingleBlock || normalized == null) {
       return false;
     }
+    if (inserted.isEmpty &&
+        composing.isCollapsed &&
+        _tryClearSelectedList(normalized)) {
+      return true;
+    }
     if (!_atomicEditActive) {
       return runAtomicEdit(
         () => replaceCrossBlockSelection(
@@ -577,7 +640,7 @@ mixin _EditorStateStructureMixin on _EditorStateBase {
       );
     }
     _flushIrActiveBlockInternal(deactivate: true, notify: false);
-    var (from, to) = normalizedSelection()!;
+    var (from, to) = _textEditRange()!;
     var first = indexOfBlock(from.blockId);
     var last = indexOfBlock(to.blockId);
     final text = EditableTextContent.sanitizeText(inserted);
@@ -722,14 +785,58 @@ mixin _EditorStateStructureMixin on _EditorStateBase {
     return true;
   }
 
+  /// 全选清空时连同首项的列表结构一起移除。逐字退格和局部选区沿用原有块格式。
+  bool _tryClearSelectedList((EditorPosition, EditorPosition)? range) {
+    if (range == null || range.$1 == range.$2) return false;
+    final first = _blocks.first;
+    final last = _blocks.last;
+    if (first is! TextBlock ||
+        !first.isListItem ||
+        range.$1.blockId != first.id ||
+        range.$1.offset != 0 ||
+        range.$2.blockId != last.id ||
+        range.$2.offset !=
+            (last is TextBlock ? displayBlockFor(last) : last).selectionLength) {
+      return false;
+    }
+    return runAtomicEdit(() {
+      _flushIrActiveBlockInternal(deactivate: true, notify: false);
+      _commit(
+        [TextBlock(id: first.id, content: EditableTextContent.empty)],
+        EditorSelection.collapsed(EditorPosition(blockId: first.id, offset: 0)),
+        sealBeforeCommit: true,
+        intent: const EditorStructureIntent('deleteSelection'),
+        groupWithPrevious: false,
+      );
+      if (_mode == EditorMode.ir) {
+        _activateIrBufferForCurrentCollapsedSelection(notify: false);
+      }
+      sealHistory();
+      return true;
+    });
+  }
+
   /// 删除当前选区(跨块支持;孤岛按端点四象限归一)。
   @override
   void deleteSelection() {
     if (!_atomicEditActive) {
       return runAtomicEdit(deleteSelection);
     }
-    final initialNorm = normalizedSelection();
+    final initialNorm = _textEditRange();
     if (initialNorm == null || _selection!.isCollapsed) return;
+    if (initialNorm.$1 == initialNorm.$2) {
+      updateSelection(EditorSelection.collapsed(initialNorm.$1));
+      return;
+    }
+    if (_tryClearSelectedList(initialNorm)) return;
+    if (initialNorm.$1.blockId == initialNorm.$2.blockId &&
+        _tryDeleteTaskPrefix(
+          indexOfBlock(initialNorm.$1.blockId),
+          initialNorm.$1.offset,
+          initialNorm.$2.offset,
+        )) {
+      return;
+    }
 
     // IR 活跃块内的单块选区删除（含删除展开态定界符片段）：直接在源缓冲执行并折叠回 L1。
     final irBuf = _irBuffer;
@@ -766,7 +873,7 @@ mixin _EditorStateStructureMixin on _EditorStateBase {
       _flushIrActiveBlockInternal(deactivate: true, notify: false);
     }
 
-    final norm = normalizedSelection();
+    final norm = _textEditRange();
     if (norm == null || _selection!.isCollapsed) return;
     var (from, to) = norm;
     if (documentBinding == null) sealHistory();
@@ -945,6 +1052,63 @@ mixin _EditorStateStructureMixin on _EditorStateBase {
     sealHistory();
   }
 
+  /// 无序任务首项退格只去掉复选框和分隔空格，再退格由普通列表处理。
+  /// 后续同级项退格直接接回前项。显式选区和向前删除仍能整体移除前缀。
+  bool _tryDeleteTaskPrefix(int index, int start, int end, {bool backward = false}) {
+    if (index < 0 || start < 0 || start > 1) return false;
+    final block = _blocks[index];
+    if (block is! TextBlock || !block.isListItem) return false;
+    final display = displayBlockFor(block);
+    final prefix = display.taskPrefixLength;
+    if (start >= prefix) return false;
+
+    return runAtomicEdit(() {
+      final caret = EditorPosition(blockId: block.id, offset: 0);
+      final through = toFoldedPosition(
+        caret.copyWith(offset: end.clamp(prefix, display.content.length)),
+      ).offset;
+      if (_irBuffer != null) {
+        _flushIrActiveBlockInternal(deactivate: true, notify: false);
+      }
+      final current = _blocks[index] as TextBlock;
+      final keepList = backward && end <= prefix && !current.ordered;
+      final previousIndex = keepList
+          ? _computeBlockMovePlan(_blocks, index, -1)?.adjStart
+          : null;
+      final previous = previousIndex == null ? null : _blocks[previousIndex];
+      final join = previousIndex != null &&
+          previous is TextBlock &&
+          previous.isListItem &&
+          !previous.ordered &&
+          previous.depth == current.depth &&
+          listEquals(previous.containers, current.containers);
+      final next = [..._blocks];
+      next[index] = (keepList ? current : current.asParagraph()).copyWith(
+        content: current.content.delete(0, through),
+      );
+      if (join && previousIndex + 1 < index) {
+        // 在同一事务中把待合并的正文放在前一项与其子树之间，避免并到末级子项。
+        next.insert(previousIndex + 1, next.removeAt(index));
+      }
+      if (!keepList) _normalizeAfterListExit(next, index, current.containers);
+      _commit(
+        next,
+        EditorSelection.collapsed(caret),
+        intent: const EditorStructureIntent('toggleChecklist'),
+        sealBeforeCommit: true,
+        groupWithPrevious: false,
+      );
+      if (join) {
+        // 复用段落合并，保留双方的行内样式和扩展属性。外层事务统一撤销。
+        mergeWithPrevious(current.id);
+      } else if (_mode == EditorMode.ir) {
+        _activateIrBufferForCurrentCollapsedSelection(notify: false);
+      }
+      sealHistory();
+      return true;
+    });
+  }
+
   /// 光标前删一个 grapheme(折叠态 Backspace)。
   void backspace() {
     if (!_atomicEditActive) {
@@ -973,6 +1137,14 @@ mixin _EditorStateStructureMixin on _EditorStateBase {
         _mode == EditorMode.ir && irBuf != null && irBuf.blockId == block.id;
     final activeContent = activeInIr ? irBuf.sourceContent : block.content;
 
+    if (_tryDeleteTaskPrefix(
+      i,
+      math.max(0, pos.offset - 1),
+      pos.offset,
+      backward: true,
+    )) {
+      return;
+    }
     if (pos.offset == 0) {
       // 列表项/标题/容器块首退格:先降级，不直接合并。
       if (block.isListItem) {
@@ -1099,6 +1271,7 @@ mixin _EditorStateStructureMixin on _EditorStateBase {
         _mode == EditorMode.ir && irBuf != null && irBuf.blockId == block.id;
     final activeContent = activeInIr ? irBuf.sourceContent : block.content;
 
+    if (_tryDeleteTaskPrefix(i, pos.offset, pos.offset + 1)) return;
     if (pos.offset >= activeContent.length) {
       if (i + 1 >= _blocks.length) return;
       final next = _blocks[i + 1];
@@ -1330,6 +1503,15 @@ mixin _EditorStateStructureMixin on _EditorStateBase {
     }
     var block = rawBlock as TextBlock;
 
+    final checklist =
+        block.isListItem && block.content.atoms[0] is ChecklistRun;
+    if (checklist &&
+        block.content.text.trimRight().length == 1 &&
+        pos.offset >= 1) {
+      toggleChecklist();
+      _demoteListItemWithSubtree(i);
+      return;
+    }
     // 空列表项回车:原地降级并同步提升紧随子项(逐级退出),不分裂。
     if (block.isListItem && block.content.length == 0) {
       _demoteListItemWithSubtree(i);
@@ -1397,7 +1579,9 @@ mixin _EditorStateStructureMixin on _EditorStateBase {
     }
 
     if (documentBinding == null) sealHistory();
-    final (before, after) = block.content.split(splitOffset);
+    final (before, tail) = block.content.split(splitOffset);
+    final continueTask = checklist && splitOffset >= 1;
+    final after = continueTask ? _prependTask(tail) : tail;
     final newId = _nextId();
 
     // 新块属性:heading 尾回车 → 段落;其余继承(heading 中部两半同级,
@@ -1433,7 +1617,9 @@ mixin _EditorStateStructureMixin on _EditorStateBase {
     newBlocks.insert(i + 1, newBlock);
     _commit(
       newBlocks,
-      EditorSelection.collapsed(EditorPosition(blockId: newId, offset: 0)),
+      EditorSelection.collapsed(
+        EditorPosition(blockId: newId, offset: continueTask ? 2 : 0),
+      ),
       sealBeforeCommit: true,
       intent: const EditorStructureIntent('splitBlock'),
       groupWithPrevious: false,
@@ -1488,10 +1674,22 @@ mixin _EditorStateStructureMixin on _EditorStateBase {
     );
   }
 
+  // 行内脚注的定义区不是续写位置，新增正文必须在它之前。
+  int get _lastBodyIndex {
+    final last = _blocks.last;
+    if (onFootnoteInput != null &&
+        _blocks.length > 1 &&
+        last is IslandBlock &&
+        last.node is FootnotesSectionNode) {
+      return _blocks.length - 2;
+    }
+    return _blocks.length - 1;
+  }
+
   /// 仅当文档末块为顶层普通段落且以空行结尾时返回 true；
   /// 标题/列表项/容器内空块需要由 [continueAfterDocument] 在文末新建顶层空段逃出。
   bool get endsWithBlankLine {
-    final last = _blocks.last;
+    final last = _blocks[_lastBodyIndex];
     if (last is! TextBlock) return false;
     if (!last.isParagraph || last.containers.isNotEmpty) return false;
     final text = last.content.text;
@@ -1502,7 +1700,7 @@ mixin _EditorStateStructureMixin on _EditorStateBase {
   /// 已有空行时只放置光标，否则在文末新增一个可撤销的顶层段落。
   void continueAfterDocument() {
     if (endsWithBlankLine) {
-      final last = _blocks.last;
+      final last = _blocks[_lastBodyIndex];
       updateSelection(
         EditorSelection.collapsed(
           EditorPosition(blockId: last.id, offset: last.selectionLength),
@@ -1510,7 +1708,7 @@ mixin _EditorStateStructureMixin on _EditorStateBase {
       );
       return;
     }
-    _insertParagraphNear(_blocks.length - 1, after: true);
+    _insertParagraphNear(_lastBodyIndex, after: true);
   }
 
   /// 从对象回到输入：优先使用同行文字或同容器邻段，边界或跨容器边界时创建空段。
@@ -1926,6 +2124,139 @@ mixin _EditorStateStructureMixin on _EditorStateBase {
     );
   });
 
+  // 仅记住刚手打的标记。链接标签的 [] 与 [ ] 需要逐字恢复，不能从勾选状态反推。
+  ({int revision, EditorPosition after, String label})? _typedChecklist;
+
+  /// 输入右括号后补一个分隔空格，已有空格时直接将光标移到其后。
+  void applyChecklistInputRule(
+    String blockId, {
+    required int start,
+    required int end,
+    required bool checked,
+    required bool permanent,
+  }) => runAtomicEdit(() {
+    _flushIrActiveBlockInternal(deactivate: true, notify: false);
+    final i = indexOfBlock(blockId);
+    if (i < 0) return;
+    final block = _blocks[i];
+    if (block is! TextBlock || end > block.content.length) return;
+    final task = ChecklistRun(checked: checked, permanent: permanent);
+    final hasSpace = block.content.text.startsWith(' ', end);
+    var content = block.content.delete(start, end).insertAtom(start, task);
+    if (!hasSpace) content = content.insert(start + 1, ' ');
+    final next = [..._blocks];
+    next[i] = block.copyWith(content: content);
+    _commit(
+      next,
+      EditorSelection.collapsed(
+        EditorPosition(blockId: blockId, offset: start + 2),
+      ),
+      intent: const EditorStructureIntent('insertAtom'),
+      sealBeforeCommit: true,
+      groupWithPrevious: false,
+    );
+    if (_mode == EditorMode.ir) {
+      _activateIrBufferForCurrentCollapsedSelection(notify: false);
+    }
+    _typedChecklist = hasSpace ? null : (
+      revision: _docRevision,
+      after: _selection!.extent,
+      label: block.content.text.substring(start, end),
+    );
+    sealHistory();
+  });
+
+  /// 紧接着输入链接目标或引用时，恢复刚刚转换的标签，交给已有链接规则。
+  bool restoreChecklistLinkLabel() {
+    final typed = _typedChecklist;
+    if (typed == null || _docRevision != typed.revision + 1) return false;
+    final after = typed.after;
+    if (_selection?.extent != after.copyWith(offset: after.offset + 1)) {
+      return false;
+    }
+    final block = textBlockById(after.blockId);
+    final start = after.offset - 2;
+    if (block == null ||
+        displayBlockFor(block).content.atoms[start] is! ChecklistRun) {
+      return false;
+    }
+    _typedChecklist = null;
+    imeReplace(
+      after.blockId,
+      start,
+      after.offset,
+      typed.label,
+      caretOffset: start + typed.label.length + 1,
+    );
+    return true;
+  }
+
+  static EditableTextContent _prependTask(EditableTextContent content) =>
+      content.insert(0, ' ').insertAtom(0, const ChecklistRun(checked: false));
+
+  /// 只切换可编辑的任务，保留永久标记及标题、正文样式。
+  void toggleTaskCompletion() => runAtomicEdit(() {
+    final range = _selectedTextBlockRange();
+    if (range == null) return;
+    final tasks = <String, ChecklistRun>{};
+    for (final block in _blocks.sublist(range.$1, range.$2 + 1)) {
+      if (block is! TextBlock || !block.isListItem) continue;
+      final task = block.content.atoms[0];
+      if (task is ChecklistRun && !task.permanent) tasks[block.id] = task;
+    }
+    if (tasks.isEmpty) return;
+    final check = tasks.values.any((task) => !task.checked);
+    _mapSelectedTextBlocks((b) {
+      final task = tasks[b.id];
+      if (task == null || task.checked == check) return b;
+      return b.copyWith(
+        content: b.content.replaceAtom(0, ChecklistRun(checked: check)),
+      );
+    });
+  });
+
+  /// 切换选中行的任务标记。已完成项在混合选区内保留完成状态。
+  void toggleChecklist() => runAtomicEdit(() {
+    _isolateSelectedSoftLines();
+    final range = _selectedTextBlockRange();
+    final sel = _selection;
+    if (range == null || sel == null) return;
+    final items = _blocks
+        .sublist(range.$1, range.$2 + 1)
+        .whereType<TextBlock>();
+    final remove = items.every(
+      (b) => b.isListItem && b.content.atoms[0] is ChecklistRun,
+    );
+    final changes = <String, int>{};
+    final updated = [..._blocks];
+    for (var i = range.$1; i <= range.$2; i++) {
+      final item = updated[i];
+      if (item is! TextBlock) continue;
+      final content = item.content;
+      final next = remove
+          ? content.delete(0, item.taskPrefixLength)
+          : content.atoms[0] is ChecklistRun
+          ? content
+          : _prependTask(content);
+      changes[item.id] = next.length - content.length;
+      updated[i] = (item.isListItem ? item : item.asListItem(ordered: false))
+          .copyWith(content: next);
+    }
+    EditorPosition shift(EditorPosition pos) {
+      final offset = pos.offset + (changes[pos.blockId] ?? 0);
+      return pos.copyWith(offset: offset < 0 ? 0 : offset);
+    }
+
+    _commit(
+      updated,
+      EditorSelection(base: shift(sel.base), extent: shift(sel.extent)),
+      intent: const EditorStructureIntent('toggleChecklist'),
+      sealBeforeCommit: true,
+      groupWithPrevious: false,
+    );
+    sealHistory();
+  });
+
   /// toggle 列表:选区全为同类列表 → 还原段落（并提升紧随子项防悬空）;
   /// 否则统一转为该类列表（保留已有列表项嵌套深度 depth）。
   void toggleList({required bool ordered}) => runAtomicEdit(() {
@@ -1965,34 +2296,8 @@ mixin _EditorStateStructureMixin on _EditorStateBase {
         lastExitedContainers = b.containers;
       }
     }
-    // 若选区之后紧随同容器深层子项，按首项深度整体归零防悬空。
-    if (lastExitedContainers != null && range.$2 + 1 < newBlocks.length) {
-      final firstAfter = newBlocks[range.$2 + 1];
-      if (firstAfter is TextBlock &&
-          firstAfter.isListItem &&
-          listEquals(firstAfter.containers, lastExitedContainers) &&
-          firstAfter.depth > 0) {
-        final shift = firstAfter.depth;
-        var prevDepth = -1;
-        for (var k = range.$2 + 1; k < newBlocks.length; k++) {
-          final b = newBlocks[k];
-          if (b is! TextBlock ||
-              !b.isListItem ||
-              !listEquals(b.containers, lastExitedContainers) ||
-              b.depth == 0) {
-            break;
-          }
-          var nextDepth = math.max(0, b.depth - shift);
-          if (prevDepth >= 0 && nextDepth > prevDepth + 1) {
-            nextDepth = prevDepth + 1;
-          }
-          if (nextDepth != b.depth) {
-            newBlocks[k] = b.copyWith(depth: nextDepth);
-            changed = true;
-          }
-          prevDepth = nextDepth;
-        }
-      }
+    if (lastExitedContainers != null) {
+      _normalizeAfterListExit(newBlocks, range.$2, lastExitedContainers);
     }
     if (!changed) return;
     _commit(
@@ -2007,6 +2312,30 @@ mixin _EditorStateStructureMixin on _EditorStateBase {
     }
     sealHistory();
   });
+
+  /// 退出列表后，后续同容器子项从第零层重新排列，避免缩进悬空。
+  static void _normalizeAfterListExit(
+    List<EditorBlock> blocks,
+    int last,
+    List<ContainerFrame> containers,
+  ) {
+    if (last + 1 >= blocks.length) return;
+    final first = blocks[last + 1];
+    if (first is! TextBlock || !first.isListItem || first.depth == 0) return;
+    var prevDepth = -1;
+    for (var i = last + 1; i < blocks.length; i++) {
+      final block = blocks[i];
+      if (block is! TextBlock ||
+          !block.isListItem ||
+          !listEquals(block.containers, containers) ||
+          block.depth == 0) {
+        break;
+      }
+      final depth = (block.depth - first.depth).clamp(0, prevDepth + 1);
+      if (depth != block.depth) blocks[i] = block.copyWith(depth: depth);
+      prevDepth = depth;
+    }
+  }
 
   /// 列表项缩进(Tab)。上限 = 前一同容器相邻 listItem.depth + 1（禁止跨容器挂接）。
   void indentListItem() {

@@ -1,5 +1,10 @@
 part of 'semantic_editor.dart';
 
+List<SemanticNode> _newTaskPrefix() => [
+  SemanticNode('check', attrs: {'checked': false, 'permanent': false}),
+  SemanticNode('text', text: ' '),
+];
+
 /// 命令来源决定叶节点所有权；删除/合并保留存活 id 的块属性，
 /// 被删除 id 的属性随该块删除，历史快照仍保存完整原树。
 SemanticNode _applyStructureIntent(
@@ -18,7 +23,8 @@ SemanticNode _applyStructureIntent(
   }
   // 文本/IR 和同 ID 岛更新优先原位改写，绝不重组祖先容器或 list_item 分段。
   // 岛字段由 synchronize 的媒体/语义适配器校验；不支持的修改不得退回结构重建。
-  if (intent.command != 'addImageAtomToGrid' &&
+  if (intent.command != 'toggleChecklist' &&
+      intent.command != 'addImageAtomToGrid' &&
       blocks.length == p._blocks.length &&
       List.generate(blocks.length, (i) {
         final a = p._blocks[i], b = blocks[i];
@@ -137,16 +143,19 @@ SemanticNode _applyStructureIntent(
         j++
       ) {
         final tail = blocks[j];
-        if (tail is! TextBlock ||
-            offset + tail.content.length > original.content.length) {
-          break;
-        }
+        if (tail is! TextBlock) break;
+        final task =
+            tail.isListItem &&
+            tail.content.atoms[0] is ChecklistRun &&
+            offset >= 1 &&
+            origin.content.firstOrNull?.type == 'check';
+        final length = tail.content.length - (task ? 2 : 0);
+        if (offset + length > original.content.length) break;
         final candidate = origin.copy(
-          content: _sliceSemanticInline(
-            origin,
-            offset,
-            offset + tail.content.length,
-          ),
+          content: [
+            if (task) ..._newTaskPrefix(),
+            ..._sliceSemanticInline(origin, offset, offset + length),
+          ],
         );
         final inline = SemanticEditorProjection._inline(candidate);
         if (inline == null || !_sameEditableContent(inline, tail.content)) {
@@ -154,7 +163,7 @@ SemanticNode _applyStructureIntent(
         }
         splitSources[tail.id] = candidate;
         matchedTails++;
-        offset += tail.content.length;
+        offset += length;
       }
       if (matchedTails > 0 && first.content.length <= original.content.length) {
         final headCandidate = origin.copy(
@@ -827,7 +836,20 @@ SemanticNode _applyStructureIntent(
     } else {
       attrs.remove('level');
     }
+    List<SemanticNode>? checklistContent;
+    if (intent.command == 'toggleChecklist' &&
+        before is TextBlock &&
+        before.content != text.content) {
+      checklistContent = text.content.length > before.content.length
+          ? [..._newTaskPrefix(), ...base.content]
+          : _sliceSemanticInline(
+              base,
+              before.content.length - text.content.length,
+              before.content.length,
+            );
+    }
     final content =
+        checklistContent ??
         pasteSources[text.id]?.content ??
         imageGridSources[text.id]?.content ??
         mergedContent[text.id] ??
@@ -913,6 +935,8 @@ SemanticNode _structureFrame(ContainerFrame frame, SemanticNode? old) {
           ),
         ];
       }
+    case ExcerptFrame():
+      type = 'excerpt';
     case SpoilerFrame():
       type = 'spoiler';
     case CalloutFrame f:

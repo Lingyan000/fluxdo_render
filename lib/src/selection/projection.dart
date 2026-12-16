@@ -69,6 +69,9 @@ enum ProjectionKind {
   styledAtom,
   footnote,
   localDate,
+
+  /// 任务复选框，复制时输出 Markdown 标记。
+  checklist,
   clickCount,
 
   /// 附件链接文件名前注入的下载图标 WidgetSpan:渲染占 1 ￼、逻辑投影
@@ -229,6 +232,7 @@ class RenderTextProjection {
     ProjectionKind.hashtag ||
     ProjectionKind.emoji ||
     ProjectionKind.mention ||
+    ProjectionKind.checklist ||
     ProjectionKind.localDate ||
     ProjectionKind.image ||
     ProjectionKind.blockObject => 1,

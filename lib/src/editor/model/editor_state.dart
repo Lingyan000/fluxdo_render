@@ -255,6 +255,12 @@ abstract class _EditorStateBase extends ChangeNotifier {
   /// 回车是否插软换行(段内 `\n`)而非新建块；默认 false 保持回车分块。
   bool enterInsertsSoftBreak = false;
 
+  /// 站点关闭清单插件时，手打的方括号保持原文。
+  bool checklistInputEnabled = true;
+
+  /// 仅启用脚注的宿主接管，传入原始选区，空内容交给脚注编辑器。
+  bool Function(EditorSelection range, bool needsBody)? onFootnoteInput;
+
   /// 文档修订号:每次 [_blocks] 快照替换 +1(选区/composing/IR 纯视觉变化不计)。
   int get docRevision => _docRevision;
   int _docRevision = 0;
@@ -898,10 +904,15 @@ abstract class _EditorStateBase extends ChangeNotifier {
           offset: display.content.length,
         );
       }
-      final offset = block is TextBlock
-          ? snapToValidUtf16Offset(displayBlockFor(block).content.text, p.offset)
-          : p.offset.clamp(0, block.selectionLength);
-      return EditorPosition(blockId: p.blockId, offset: offset);
+      if (block is TextBlock) {
+        final display = displayBlockFor(block);
+        final offset = snapToValidUtf16Offset(display.content.text, p.offset);
+        if (sel.isCollapsed && offset == 1 && display.hasTaskSeparator) {
+          return p.copyWith(offset: 2);
+        }
+        return p.copyWith(offset: offset);
+      }
+      return p.copyWith(offset: p.offset.clamp(0, block.selectionLength));
     }
 
     return EditorSelection(

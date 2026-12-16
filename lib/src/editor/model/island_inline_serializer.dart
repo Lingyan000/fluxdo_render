@@ -203,6 +203,8 @@ String serializeIslandInlines(
       case FootnoteRefRun(:final number, :final markdownLabel):
         // 引用标签与定义一致，显示编号不受用户命名影响。
         buf.write('[^${markdownLabel ?? number}]');
+      case ChecklistRun(:final markdown):
+        buf.write(markdown);
       case LocalDateRun():
         buf.write(serializeLocalDate(n));
       case ColoredRun():

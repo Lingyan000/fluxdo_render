@@ -15,10 +15,8 @@ SemanticNode _footnoteEntry(int id, String text, {String? label}) =>
       content: [_p(text)],
     );
 
-SemanticNode _footnoteRef(int id, {String? label}) => SemanticNode(
-  'footnote_ref',
-  attrs: {'id': id, 'label': ?label},
-);
+SemanticNode _footnoteRef(int id, {String? label}) =>
+    SemanticNode('footnote_ref', attrs: {'id': id, 'label': ?label});
 
 void main() {
   const codec = SemanticDocumentCodec();
@@ -499,7 +497,7 @@ void main() {
         (session.editor.blocks.last as IslandBlock).node,
         isA<FootnotesSectionNode>(),
       );
-      expect(session.editor.exportMarkdown(), '正文[^1]\n\n[^1]: 注释一');
+      expect(session.editor.exportMarkdown(), '正文^[注释一]');
 
       // 单步 redo 再次同步删除
       session.editor.redo();

@@ -183,6 +183,9 @@ RenderTextProjection buildInlineProjection(List<InlineNode> inlines) {
           addPlaceholder(concatLogical(children), ProjectionKind.spoiler);
         case FootnoteRefRun(:final number):
           addPlaceholder(number, ProjectionKind.footnote);
+        case ChecklistRun(:final markdown):
+          // 原始 HTML 中复选框为空，引用定位时跳过，仅复制时补回标记。
+          addPlaceholder('', ProjectionKind.checklist, copyText: markdown);
         case LocalDateRun(:final fallbackText):
           addPlaceholder(fallbackText, ProjectionKind.localDate);
         case ClickCountRun():

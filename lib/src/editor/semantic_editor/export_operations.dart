@@ -29,7 +29,34 @@ SemanticNode _exportSemanticTree(
     return node.copy(content: children);
   }
 
-  return visit(p.source, '') ?? SemanticNode('doc');
+  final result = visit(p.source, '') ?? SemanticNode('doc');
+  if (selected == null ||
+      result.content.any((n) => n.type == 'footnote_block')) {
+    return result;
+  }
+  // 复制行内脚注时同步裁剪其正文，避免只得到一个没有定义的数字引用。
+  final section = p.source.content
+      .where((n) => n.type == 'footnote_block')
+      .firstOrNull;
+  if (section == null) return result;
+  final ids = <int>{};
+  void collect(SemanticNode node) {
+    if (node.type == 'footnote_ref' && node.attrs['label'] == null) {
+      ids.add(node.attrs['id'] as int);
+    }
+    for (final child in node.content) {
+      collect(child);
+    }
+  }
+  collect(result);
+  if (ids.isEmpty) return result;
+  return result.copy(content: [
+    ...result.content,
+    section.copy(content: [
+      for (final entry in section.content)
+        if (ids.contains(entry.attrs['id'])) entry,
+    ]),
+  ]);
 }
 
 void _selectExportBlock(

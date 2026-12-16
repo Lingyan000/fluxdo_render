@@ -156,6 +156,7 @@ void main() {
               ImageRun() => 'image',
               SpoilerRun() => 'spoiler',
               FootnoteRefRun() => 'footnoteRef',
+              ChecklistRun() => 'checklist',
               LocalDateRun() => 'localDate',
               ClickCountRun() => 'clickCount',
               MathInlineRun() => 'mathInline',

@@ -56,9 +56,7 @@ bool _semanticInlineBreak(SemanticNode node) =>
     _validSemanticAttrs(node.attrs, booleans: {'soft'});
 
 int _semanticInlineLength(SemanticNode node) =>
-    node.type == 'check'
-    ? 3
-    : node.type == 'html_inline'
+    node.type == 'html_inline'
     ? node.content.fold(0, (sum, child) => sum + _semanticInlineLength(child))
     : _semanticInlineBreak(node) || _semanticInlineAtom(node) != null
     ? 1
@@ -86,6 +84,15 @@ InlineNode? _semanticInlineAtom(SemanticNode node) {
   final a = node.attrs;
   if (!_validSemanticInlineMarks(node)) return null;
   switch (node.type) {
+    case 'check':
+      if (!_validSemanticAttrs(a, booleans: {'checked', 'permanent'})) {
+        return null;
+      }
+      final permanent = a['permanent'] == true;
+      return ChecklistRun(
+        checked: permanent || a['checked'] == true,
+        permanent: permanent,
+      );
     case 'math_inline':
       if (a['content'] is! String ||
           !{null, 'tex', 'asciimath'}.contains(a['mathType'])) {
@@ -266,6 +273,7 @@ InlineNode? _semanticInlineAtom(SemanticNode node) {
 }
 
 Map<String, dynamic> _semanticAtomAttrs(InlineNode atom) => switch (atom) {
+  ChecklistRun a => {'checked': a.checked, 'permanent': a.permanent},
   MathInlineRun a => {'content': a.latex},
   FootnoteRefRun a => {'id': int.tryParse(a.number) == null ? null : int.parse(a.number) - 1,
     'label': a.markdownLabel, 'contentHtml': a.contentHtml},
@@ -602,7 +610,6 @@ List<SemanticNode> _rewriteSemanticNested(SemanticNode parent,
     SemanticNode child,
     EditableTextContent inserted,
   ) {
-    if (child.type == 'check') return false;
     if (_semanticInlineBreak(child) || _semanticInlineAtom(child) != null) {
       return false;
     }
@@ -689,26 +696,6 @@ List<SemanticNode> _rewriteSemanticNested(SemanticNode parent,
     final piece = next.slice(startNext, endNext);
     if (_sameEditableContent(piece, projected)) {
       result.add(child);
-    } else if (child.type == 'check') {
-      if (piece.length == 0) {
-        // 删空 checklist 标记直接跳过，避免产生非法空 text 节点。
-      } else if (piece.atoms.isEmpty &&
-          piece.softBreaks.isEmpty &&
-          const ['[ ]', '[x]', '[X]'].contains(piece.text)) {
-        result.add(child.copy(attrs: {...child.attrs,
-          'checked': piece.text != '[ ]', 'permanent': piece.text == '[X]'}));
-      } else if (piece.atoms.isEmpty && piece.softBreaks.isEmpty) {
-        // 用户将 checklist 标记改为普通文字时，仍保留来源扩展属性。
-        result.add(SemanticNode('text', text: piece.text,
-          attrs: child.attrs, marks: child.marks));
-      } else {
-        result.addAll(SemanticEditorProjection._rewrite(
-          SemanticNode('paragraph'),
-          EditableTextContent.empty,
-          piece,
-          allowNewAtoms: allowNewAtoms,
-        ));
-      }
     } else if (child.type == 'html_inline') {
       if (piece.length == 0 &&
           (parent.type != 'html_inline' || children.length > 1) &&
@@ -718,6 +705,21 @@ List<SemanticNode> _rewriteSemanticNested(SemanticNode parent,
         final inner = SemanticEditorProjection._inline(child)!;
         // 去除此层施加的显示样式，子层保留；禁止静默丢弃样式编辑。
         final wrapperMarks = _htmlWrapperMarks(child);
+        if (child.marks.isEmpty &&
+            _isPureStyleHtmlSubtree(child) &&
+            !_contentHasWrapperMarks(piece, wrapperMarks)) {
+          // 取消全部或部分纯样式，保留其内部的链接、文字与其他样式。
+          result.addAll(
+            SemanticEditorProjection._rewrite(
+              child,
+              inner,
+              piece,
+              allowNewAtoms: allowNewAtoms,
+            ),
+          );
+          assigned = assigned || owns;
+          continue;
+        }
         final remaining = [...piece.marks];
         for (final mark in wrapperMarks) {
           final index = remaining.indexWhere((m) => m.kind == mark.kind &&
@@ -797,6 +799,7 @@ SemanticNode _newSemanticAtom(InlineNode atom) {
   }
   final type = switch (atom) {
     ImageRun() => 'image', EmojiRun() => 'emoji', MentionRun() => 'mention',
+    ChecklistRun() => 'check',
     LocalDateRun() => 'local_date', MathInlineRun() => 'math_inline',
     FootnoteRefRun() => 'footnote_ref',
     _ => throw const SemanticEditorUnsupported('新增 atom 类型尚未声明'),

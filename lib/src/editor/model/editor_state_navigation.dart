@@ -575,9 +575,11 @@ mixin _EditorStateNavigationMixin on _EditorStateBase {
 
     final wysiwygCollapsed =
         !extend && _mode == EditorMode.wysiwyg && sel.isCollapsed;
-    final content = displayBlockFor(block).content;
+    final display = displayBlockFor(block);
+    final content = display.content;
     final offset = pos.offset;
     final len = content.length;
+    final prefix = display.taskPrefixLength;
 
     if (wysiwygCollapsed) {
       final leftMarks = _marksAtChar(content, offset - 1);
@@ -631,7 +633,9 @@ mixin _EditorStateNavigationMixin on _EditorStateBase {
 
     // 即时渲染下左右键执行纯坐标移动，由选区收口处理源缓冲显隐。
     if (direction < 0) {
-      if (offset > 0) {
+      if (extend && offset > 0 && offset <= prefix) {
+        next = pos.copyWith(offset: 0);
+      } else if (offset > prefix) {
         final before = content.text.substring(0, offset);
         final step =
             before.characters.isEmpty ? 1 : before.characters.last.length;
@@ -683,7 +687,9 @@ mixin _EditorStateNavigationMixin on _EditorStateBase {
               );
       }
     } else {
-      if (offset < len) {
+      if (offset < prefix) {
+        next = pos.copyWith(offset: prefix);
+      } else if (offset < len) {
         final after = content.text.substring(offset);
         final step =
             after.characters.isEmpty ? 1 : after.characters.first.length;
@@ -708,7 +714,10 @@ mixin _EditorStateNavigationMixin on _EditorStateBase {
           }
           next = nextBlock is IslandBlock
               ? EditorPosition(blockId: nextBlock.id, offset: 1)
-              : EditorPosition(blockId: nextBlock.id, offset: 0);
+              : EditorPosition(
+                  blockId: nextBlock.id,
+                  offset: extend ? 0 : (nextBlock as TextBlock).taskPrefixLength,
+                );
         }
       }
     }

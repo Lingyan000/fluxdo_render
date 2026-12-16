@@ -475,8 +475,8 @@ class EditableTextContent {
         case MentionRun():
           atoms[buf.length] = node;
           _appendText(buf, marks, activeKinds, kAtomChar);
+        case ChecklistRun():
         case LocalDateRun():
-          // 时间 chip:行内原子(M5;序列化写回 [date=…])
           atoms[buf.length] = node;
           _appendText(buf, marks, activeKinds, kAtomChar);
         case ImageRun():

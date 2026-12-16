@@ -16,6 +16,27 @@ sealed class InlineNode {
   const InlineNode();
 }
 
+/// 任务复选框。渲染和编辑时只占一格，复制和保存时还原 Markdown。
+@immutable
+class ChecklistRun extends InlineNode {
+  const ChecklistRun({required this.checked, this.permanent = false})
+      : assert(!permanent || checked);
+
+  final bool checked;
+  final bool permanent;
+
+  String get markdown => permanent ? '[X]' : checked ? '[x]' : '[ ]';
+
+  @override
+  bool operator ==(Object other) =>
+      other is ChecklistRun &&
+      checked == other.checked &&
+      permanent == other.permanent;
+
+  @override
+  int get hashCode => Object.hash(checked, permanent);
+}
+
 /// 纯文本片段。
 @immutable
 class TextRun extends InlineNode {

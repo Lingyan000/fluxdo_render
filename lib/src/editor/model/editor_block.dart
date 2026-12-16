@@ -130,6 +130,25 @@ class QuoteCardFrame extends ContainerFrame {
   String toString() => 'QuoteCard#$groupId(@$username)';
 }
 
+/// 摘录只指定帖子摘要的来源，内部正文保持可编辑。
+@immutable
+class ExcerptFrame extends ContainerFrame {
+  const ExcerptFrame({required super.groupId});
+
+  @override
+  ExcerptFrame withGroupId(String groupId) => ExcerptFrame(groupId: groupId);
+
+  @override
+  bool operator ==(Object other) =>
+      other is ExcerptFrame && groupId == other.groupId;
+
+  @override
+  int get hashCode => Object.hash(ExcerptFrame, groupId);
+
+  @override
+  String toString() => 'Excerpt#$groupId';
+}
+
 /// 块级剧透 `[spoiler]…[/spoiler]`(SpoilerBlockNode)。
 @immutable
 class SpoilerFrame extends ContainerFrame {
@@ -300,6 +319,21 @@ class TextBlock extends EditorBlock {
   bool get isParagraph => kind == TextBlockKind.paragraph;
   bool get isHeading => kind == TextBlockKind.heading;
   bool get isListItem => kind == TextBlockKind.listItem;
+
+  /// 清单项的可输入起点，行内复选框不占用列表前缀。
+  int get taskPrefixLength {
+    if (!isListItem || content.atoms[0] is! ChecklistRun) return 0;
+    final text = content.text;
+    return text.startsWith(' ', 1) || text.startsWith('\t', 1) ? 2 : 1;
+  }
+
+  /// 无序清单项开头的首个空格随复选框一起编辑，后续空格属于正文。
+  bool get hasTaskSeparator =>
+      !ordered && taskPrefixLength == 2 && content.text[1] == ' ';
+
+  /// 无空格的旧任务保留原文，第一次在框后输入正文时再补齐。
+  bool needsTaskSeparatorBefore(String text) =>
+      !ordered && taskPrefixLength == 1 && text.isNotEmpty && !text.startsWith(' ');
 
   @override
   int get selectionLength => content.length;
