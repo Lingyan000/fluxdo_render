@@ -310,6 +310,16 @@ class SemanticTokenParser {
           a['isOnlyEmoji'] = (a['class'] as String? ?? '').contains(
             'only-emoji',
           );
+          // 只保留分词器已识别的紧邻关系，编辑后还要核对前一个节点。
+          final previous = i > 0 ? tokens[i - 1] : null;
+          if (previous?['type'] == 'mention_close') {
+            a['joinedAfter'] = 'mention';
+          } else if (previous?['type'] == 'text') {
+            final before = previous['content'] as String? ?? '';
+            if (before.isNotEmpty && !isInlineBoundaryRune(before.runes.last)) {
+              a['joinedAfter'] = 'text';
+            }
+          }
         } else {
           final dimMatch = RegExp(
             r'^(.*?)\|(\d+)x(\d+)(?:,\s*(\d+)%)?(?:\|([^|]+))?$',
@@ -484,6 +494,16 @@ class SemanticTokenParser {
           a['countdown'] =
               a['data-countdown'] != null && a['data-countdown'] != 'false';
           a['fallbackText'] = label;
+          if (i > 0 &&
+              tokens[i - 1]['type'] == 'link_close' &&
+              tokens[i - 1]['markup'] == 'linkify') {
+            a['joinedAfter'] = 'linkify';
+          }
+          if (end + 1 < tokens.length &&
+              tokens[end + 1]['type'] == 'link_open' &&
+              tokens[end + 1]['markup'] == 'linkify') {
+            a['joinedBefore'] = 'linkify';
+          }
           _push(schema.create('local_date', attrs: a, marks: _top.marks));
         }
         i = end;

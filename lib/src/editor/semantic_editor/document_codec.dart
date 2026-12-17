@@ -19,6 +19,11 @@ final _dangerousUrlSchemeRe = RegExp(
 final _urlSchemePrefixRe = RegExp(r'^([a-zA-Z][a-zA-Z0-9+.-]*):');
 final _bbControlCharsRe = RegExp(r'["\r\n\[\]]');
 final _lineBreakRe = RegExp(r'[\r\n]');
+final _inlineBoundaryRe = RegExp(r'[\s\p{P}\p{S}]', unicode: true);
+
+/// 空白、标点和符号本身就能分隔行内节点，无需另补空格。
+bool isInlineBoundaryRune(int rune) =>
+    _inlineBoundaryRe.hasMatch(String.fromCharCode(rune));
 
 /// 校验语义层链接或媒体 URL 安全性：
 /// 禁止空白与控制字符、禁止危险伪协议、显式协议须命中 [allowedSchemes]。
