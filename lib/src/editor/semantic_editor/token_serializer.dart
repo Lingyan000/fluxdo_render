@@ -4,7 +4,6 @@ import '../model/poll_codec.dart' show serializePollNode;
 import 'document_codec.dart';
 
 final _unicodeWordCharRe = RegExp(r'[\p{L}\p{N}_]', unicode: true);
-final _unicodeBoundaryCharRe = RegExp(r'[\s\p{P}\p{S}]', unicode: true);
 final _unicodePunctRe = RegExp(r'[\p{P}\p{S}]', unicode: true);
 final _leadingPunctRe = RegExp(r'^[\p{P}\p{S}]+', unicode: true);
 final _trailingPunctRe = RegExp(r'[\p{P}\p{S}]+$', unicode: true);
@@ -214,6 +213,7 @@ class _SemanticSerializerState {
   bool? inAutolink;
   Object? linkMarkup;
   int? linkifyEnd;
+  int? _atomEnd;
   String? _lastListMarker;
   bool atBlockStart = false;
   bool inTightList = false;
@@ -266,16 +266,20 @@ class _SemanticSerializerState {
     closeBlock(node);
   }
 
-  bool _outEndsWithBoundary() =>
-      out.isEmpty || _unicodeBoundaryCharRe.hasMatch(_lastRuneStr(out)!);
-
-  bool _nextStartsWithWord(SemanticNode parent, int index) {
-    if (index + 1 >= parent.content.length) return false;
-    final next = parent.content[index + 1];
-    if (next.type != 'text' || next.text == null || next.text!.isEmpty) {
-      return false;
+  void _writeInlineAtom(
+    String source, {
+    bool joined = false,
+    bool separateFollowingText = true,
+  }) {
+    flushClose();
+    // 即使以 / 等标点结尾，裸链接也可能吞掉后面新插入的节点。
+    if (!joined &&
+        out.isNotEmpty &&
+        (out.length == linkifyEnd || !isInlineBoundaryRune(out.runes.last))) {
+      write(' ');
     }
-    return !_unicodeBoundaryCharRe.hasMatch(_firstRuneStr(next.text)!);
+    write(source);
+    _atomEnd = separateFollowingText ? out.length : null;
   }
 
   String _prevCharAt(String s, int index) {
@@ -398,12 +402,9 @@ class _SemanticSerializerState {
     final a = node.attrs;
     switch (node.type) {
       case 'math_inline':
-        flushClose();
-        if (!_outEndsWithBoundary()) write(' ');
         final delimiter = a['mathType'] == 'asciimath' ? '%' : '\$';
         final escaped = _escapeMathDelimiter(a['content'] as String, delimiter);
-        write('$delimiter$escaped$delimiter');
-        if (_nextStartsWithWord(parent, index)) write(' ');
+        _writeInlineAtom('$delimiter$escaped$delimiter');
       case 'check':
         write(
           a['permanent'] == true
@@ -461,10 +462,7 @@ class _SemanticSerializerState {
           renderContent(node);
         });
       case 'hashtag':
-        flushClose();
-        if (!_outEndsWithBoundary()) write(' ');
-        write('#${a['ref']}');
-        if (_nextStartsWithWord(parent, index)) write(' ');
+        _writeInlineAtom('#${a['ref']}');
       case 'wrap':
         final attributes = a.entries
             .where((e) => e.key.startsWith('data-'))
@@ -542,6 +540,16 @@ class _SemanticSerializerState {
       case 'list_item':
         renderContent(node);
       case 'text':
+        // 等格式标记实际写出后再判断。粗体、显式链接等的开闭标记已提供分隔，
+        // 只有裸链接没有标记，导入时已与日期分开识别的仍可紧贴。
+        if (index > 0 &&
+            out.length == _atomEnd &&
+            node.text!.isNotEmpty &&
+            !isInlineBoundaryRune(node.text!.runes.first) &&
+            !(linkMarkup == 'linkify' &&
+                parent.content[index - 1].attrs['joinedBefore'] == 'linkify')) {
+          write(' ');
+        }
         // 仅重放 tokenizer 已确认的整段字面文本，编辑后失效。
         // 禁止 HTML 字符，即使外部构造了来源属性也不能借此注入标签。
         if (a['literalSource'] == node.text &&
@@ -703,17 +711,18 @@ class _SemanticSerializerState {
             : ' "${_destination(a['title'] as String)}"';
         write('![$escapedAlt$dimensions$extras](${_destination(src)}$title)');
       case 'emoji':
-        flushClose();
-        if (!_outEndsWithBoundary()) write(' ');
-        write(':${a['name']}:');
+        // 新插入的表情和移到裸链接后的表情仍需分隔。
+        _writeInlineAtom(
+          ':${a['name']}:',
+          joined:
+              index > 0 &&
+              a['joinedAfter'] == parent.content[index - 1].type &&
+              out.length != linkifyEnd,
+          separateFollowingText: false,
+        );
       case 'mention':
-        flushClose();
-        if (!_outEndsWithBoundary()) write(' ');
-        write('@${a['username']}');
-        if (_nextStartsWithWord(parent, index)) write(' ');
+        _writeInlineAtom('@${a['username']}');
       case 'local_date':
-        flushClose();
-        if (!_outEndsWithBoundary()) write(' ');
         final params = <String, String>{};
         for (final key in ['timezone', 'format', 'recurring']) {
           if (a[key] != null) params[key] = a[key] as String;
@@ -738,10 +747,14 @@ class _SemanticSerializerState {
               '${a['endDate']}${a['endTime'] == null ? '' : 'T${a['endTime']}'}';
           prefix = '[date-range from=${_bbValue(from)} to=${_bbValue(to)}';
         }
-        write(
+        // 删掉时间等参数后，紧贴裸链接的单日期会被当成 URL 的一部分。
+        _writeInlineAtom(
           '$prefix${params.entries.map((e) => ' ${e.key}="${_bbValue(e.value)}"').join()}]',
+          joined:
+              a['joinedAfter'] == 'linkify' &&
+              out.length == linkifyEnd &&
+              (a['endDate'] != null || params.isNotEmpty),
         );
-        if (_nextStartsWithWord(parent, index)) write(' ');
       case 'html_inline':
         if (a['wrapInline'] == true) {
           final attributes = a.entries

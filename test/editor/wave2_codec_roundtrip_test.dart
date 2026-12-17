@@ -7,8 +7,9 @@ import 'package:fluxdo_render/src/editor/model/editor_state.dart';
 
 /// 完整 Discourse 插件配置下的真实 bundle 桥接（含 math/spoiler/date/footnote/mention/emoji）。
 Future<({List<dynamic> tokens, String cooked})> _parseAndCook(
-  String raw,
-) async {
+  String raw, {
+  bool inlineEmoji = false,
+}) async {
   final process = await Process.run(
     'node',
     [
@@ -21,6 +22,7 @@ __fluxdoCook.init(JSON.stringify({
     enable_markdown_linkify: true,
     enable_mentions: true,
     enable_emoji: true,
+    enable_inline_emoji_translation: JSON.parse(process.argv[2]),
     emoji_set: 'twitter',
     poll_enabled: true,
     poll_maximum_options: 30,
@@ -38,6 +40,7 @@ const cooked = __fluxdoCook.cook(raw);
 process.stdout.write(JSON.stringify({ tokens: dto.tokens, cooked }));
 ''',
       jsonEncode(raw),
+      jsonEncode(inlineEmoji),
     ],
     stdoutEncoding: utf8,
     stderrEncoding: utf8,
@@ -708,6 +711,114 @@ void main() {
       final r1 = await _parseAndCook(md);
       expect(r1.cooked, contains('<blockquote>'));
       expect(r1.cooked, contains('class="math"'));
+    });
+
+    test('行内表情保留原间距，移到裸链接后仍补分隔空格', () async {
+      const raw = '中文:sob: Hello:smile: 间隔 :sob:';
+      final parsed = await _parseAndCook(raw, inlineEmoji: true);
+      final doc = codec.parseTokens(parsed.tokens);
+      final paragraph = doc.content.single;
+      final emojis = paragraph.content.where((n) => n.type == 'emoji');
+      expect(emojis, hasLength(3));
+      expect(codec.serialize(doc), raw);
+
+      const url = 'https://example.com/path';
+      final link = SemanticNode(
+        'text',
+        text: url,
+        marks: [
+          SemanticMark('link', {'href': url, 'markup': 'linkify'}),
+        ],
+      );
+      final moved = paragraph.copy(content: [link, emojis.first]);
+      expect(codec.serialize(doc.copy(content: [moved])), '$url :sob:');
+    });
+
+    test('未开启行内表情时紧贴文字的短代码仍是普通文本', () async {
+      final result = await _expectTwoRoundTrips('中文:sob:');
+      expect(result.doc1.content.single.content.single.type, 'text');
+      expect(result.out1, '中文:sob:');
+    });
+
+    test('行内格式的开闭标记已分隔相邻元素，保留原间距', () async {
+      for (final raw in [
+        '@alice**粗体**',
+        '**@alice**后文',
+        '#test[查看](https://example.com/link)',
+        '[date=2027-03-12]`行内代码`',
+        '[date-range from=2027-03-12 to=2027-03-13]~~删除~~',
+        r'$x$*斜体*',
+        '%a/b%[u]下划线[/u]',
+        '@alice **原有空格**',
+      ]) {
+        final result = await _expectTwoRoundTrips(raw);
+        expect(result.out1, raw);
+      }
+    });
+
+    test('提及后紧跟表情，裸链接两侧紧跟日期，均保持分词结果', () async {
+      for (final raw in [
+        '@alice:sob:',
+        '[date=2027-03-12]https://example.com/link',
+        'https://example.com/link[date=2027-03-12 time="09:30"]',
+        'https://example.com/link[date-range from=2027-03-12 to=2027-03-13]',
+      ]) {
+        final result = await _expectTwoRoundTrips(raw);
+        expect(result.out1, raw);
+      }
+    });
+
+    test('删掉时间后单日期不会并入裸链接，即使网址以斜杠结尾', () async {
+      for (final url in ['https://example.com/link', 'https://example.com/']) {
+        final parsed = await _parseAndCook('$url[date=2027-03-12 time=09:30]');
+        final doc = codec.parseTokens(parsed.tokens);
+        final paragraph = doc.content.single;
+        final date = paragraph.content.last;
+        expect(date.type, 'local_date');
+        final edited = date.copy(attrs: {...date.attrs}..remove('time'));
+        final changed = paragraph.copy(
+          content: [paragraph.content.first, edited],
+        );
+        final raw = codec.serialize(doc.copy(content: [changed]));
+        expect(raw, '$url [date=2027-03-12]');
+        final back = codec.parseTokens((await _parseAndCook(raw)).tokens);
+        expect(back.content.single.content.last.type, 'local_date');
+      }
+    });
+
+    test('共同的粗体标记和裸链接无法分隔提及，仍需补空格', () {
+      final mention = SemanticNode(
+        'mention',
+        attrs: {'username': 'alice', 'href': '/u/alice'},
+      );
+      final strong = [SemanticMark('strong')];
+      const url = 'https://example.com/link';
+      final doc = SemanticNode(
+        'doc',
+        content: [
+          SemanticNode(
+            'paragraph',
+            content: [
+              mention.copy(marks: strong),
+              SemanticNode('text', text: '内容', marks: strong),
+            ],
+          ),
+          SemanticNode(
+            'paragraph',
+            content: [
+              mention,
+              SemanticNode(
+                'text',
+                text: url,
+                marks: [
+                  SemanticMark('link', {'href': url, 'markup': 'linkify'}),
+                ],
+              ),
+            ],
+          ),
+        ],
+      );
+      expect(codec.serialize(doc), '**@alice 内容**\n\n@alice $url');
     });
 
     test('行内原子节点边界空格保护与 math_inline 转义定界符', () {
