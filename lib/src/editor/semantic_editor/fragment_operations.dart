@@ -99,6 +99,8 @@ ContainerFrame _fragmentFrameId(ContainerFrame frame, String id) =>
         summary: f.summary,
         open: f.open,
       ),
+      TocFrame() => TocFrame(groupId: id),
+      ExcerptFrame() => ExcerptFrame(groupId: id),
       SpoilerFrame() => SpoilerFrame(groupId: id),
       CalloutFrame f => CalloutFrame(
         groupId: id,
@@ -199,10 +201,139 @@ SemanticEditorProjection _fragmentPlan(
   return result;
 }
 
+/// 独立片段都从 0 编号。先分配文档内唯一的编号和标签，
+/// 再把引用插到光标处、定义合并到文末，避免拆开正文或串用旧定义。
+(List<SemanticNode>, SemanticNode?) _prepareFootnotes(
+  SemanticNode document,
+  SemanticNode fragment,
+) {
+  final body = [...fragment.content];
+  final section = body.where((n) => n.type == 'footnote_block').firstOrNull;
+  if (section == null) return (body, null);
+  body.remove(section);
+  final used = <String>{};
+  var next = 0;
+  for (final root in document.content.where(
+    (n) => n.type == 'footnote_block',
+  )) {
+    for (final note in root.content) {
+      final id = note.attrs['id'] as int;
+      if (id >= next) next = id + 1;
+      used.add((note.attrs['label'] ?? id + 1).toString());
+    }
+  }
+  final mapping = <int, (int, String?)>{};
+  for (final note in section.content) {
+    final original = note.attrs['id'] as int;
+    final id = next++;
+    final label = note.attrs['label'] as String?;
+    var candidate = label ?? '${id + 1}';
+    var suffix = id + 1;
+    while (!used.add(candidate)) {
+      candidate = label == null ? '${++suffix}' : '$label-${++suffix}';
+    }
+    mapping[original] = (
+      id,
+      label == null && candidate == '${id + 1}' ? null : candidate,
+    );
+  }
+  SemanticNode remap(SemanticNode node) {
+    final children = node.content.map(remap).toList();
+    if (node.type == 'footnote' || node.type == 'footnote_ref') {
+      final pair = mapping[node.attrs['id']];
+      if (pair != null) {
+        final attrs = {...node.attrs, 'id': pair.$1};
+        if (pair.$2 == null) {
+          attrs.remove('label');
+        } else {
+          attrs['label'] = pair.$2;
+        }
+        return node.copy(attrs: attrs, content: children);
+      }
+    }
+    return listEquals(children, node.content)
+        ? node
+        : node.copy(content: children);
+  }
+
+  return (body.map(remap).toList(), remap(section));
+}
+
+/// 构造独立脚注片段，插入时按目标文档已有的引用重新分配编号。
+SemanticNode footnoteFragment(List<SemanticNode> blocks) {
+  const id = {'id': 0};
+  return SemanticNode(
+    'doc',
+    content: [
+      SemanticNode(
+        'paragraph',
+        content: [SemanticNode('footnote_ref', attrs: id)],
+      ),
+      SemanticNode(
+        'footnote_block',
+        content: [SemanticNode('footnote', attrs: id, content: blocks)],
+      ),
+    ],
+  );
+}
+
 /// 此扩展提供节点级片段操作；不接受 Markdown 或扁平块作为新节点来源。
 extension SemanticFragmentOperations on SemanticEditorSession {
   SemanticEditorProjection get _currentProjection =>
       editor.documentBindingState as SemanticEditorProjection;
+
+  /// 直接裁剪原语义树，保留手动输入的强调、代码与链接，不重新解析整篇文档。
+  bool convertTypedFootnote(EditorSelection range) {
+    final folded = editor.toFoldedSelection(range);
+    final block = _currentProjection._sources[folded.base.blockId];
+    if (!folded.isSingleBlock || block == null ||
+        folded.extent.offset - folded.base.offset <= 3) {
+      return false;
+    }
+    final body = _sliceSemanticInline(
+      block,
+      folded.base.offset + 2,
+      folded.extent.offset - 1,
+    );
+    if (body.isEmpty || body.any((n) => n.type == 'footnote_ref')) return false;
+    insertFragmentAtSelection(
+      footnoteFragment([SemanticNode('paragraph', content: body)]),
+      selection: range,
+    );
+    return true;
+  }
+
+  /// 只在目标定义仍存在且未被编辑时替换脚注，不影响其他条目和引用。
+  bool editFootnote(SemanticNode previous, SemanticNode paragraph) =>
+      paragraph.type == 'paragraph' &&
+      editFootnoteContent(previous, [paragraph]);
+
+  bool editFootnoteContent(SemanticNode previous, List<SemanticNode> blocks) {
+    if (previous.type != 'footnote' ||
+        blocks.isEmpty ||
+        blocks.any((n) => n.type == 'footnote_block')) {
+      return false;
+    }
+    final p = _currentProjection;
+    for (final entry in p._sources.entries) {
+      final section = entry.value;
+      if (section.type != 'footnote_block' ||
+          !section.content.contains(previous)) {
+        continue;
+      }
+      final updated = section.copy(
+        content: [
+          for (final note in section.content)
+            if (identical(note, previous))
+              note.copy(content: blocks)
+            else
+              note,
+        ],
+      );
+      return replaceBlockWithNode(entry.key, updated);
+    }
+    return false;
+  }
 
   /// 光标处插入可信树片段；保留原始 inline attrs 和容器，不经 Markdown。
   void insertFragmentAtSelection(
@@ -240,7 +371,10 @@ extension SemanticFragmentOperations on SemanticEditorSession {
     final block = projectedBlock ?? editor.blockById(caret.blockId);
     final original = p._sources[caret.blockId];
     final path = p._paths[caret.blockId];
-    final inserted = [...fragmentDoc.content];
+    final (inserted, notes) = _prepareFootnotes(p.source, fragmentDoc);
+    if (inserted.isEmpty) {
+      throw const SemanticEditorUnsupported('片段缺少脚注正文');
+    }
     var caretNode = inserted.last;
     var caretOffset = 0;
     if (block is TextBlock) {
@@ -327,7 +461,20 @@ extension SemanticFragmentOperations on SemanticEditorSession {
           : node.copy(content: children);
     }
 
-    final tree = replace(p.source, '');
+    var tree = replace(p.source, '');
+    if (notes != null) {
+      final roots = [...tree.content];
+      final existing = roots.indexWhere((n) => n.type == 'footnote_block');
+      if (existing == -1) {
+        roots.add(notes);
+      } else {
+        final section = roots[existing];
+        roots[existing] = section.copy(
+          content: [...section.content, ...notes.content],
+        );
+      }
+      tree = tree.copy(content: roots);
+    }
     final projected = SemanticEditorProjection.project(tree);
     final plan = SemanticEditorProjection._(tree);
     plan._transients.addAll(p._transients);
@@ -607,10 +754,6 @@ List<SemanticNode>? _replaceSemanticInlineRange(
         offset = childEnd;
         continue;
       }
-      return null;
-    }
-
-    if (child.type == 'check') {
       return null;
     }
 

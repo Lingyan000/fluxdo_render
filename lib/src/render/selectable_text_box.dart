@@ -16,6 +16,7 @@ library;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 
+import '../config/render_shapes.dart';
 import '../selection/block_text_geometry.dart';
 import '../selection/projection.dart';
 import '../selection/selectable_block_handle.dart';
@@ -268,10 +269,9 @@ class _SelectableTextBoxState extends State<SelectableTextBox> {
     // legacy overlay 的 ClipRect,防 padding 出血画到相邻块文字上,见
     // InlineCodeBackgroundPainter 顶部说明)。内容变化(重新 flatten 产生
     // 新 projection)会触发本 build 重跑,挂载条件随之重估。
-    // TextSpan 版 mention 的药丸底色同管线(mentionText 区间),条件并入。
+    // 行内代码、提及和按键共用文字下层的背景绘制。
     final projection = widget.projectionGetter();
-    if (widget.codeLanguage == null &&
-        (projection.hasInlineCode || projection.hasSpanMention)) {
+    if (widget.codeLanguage == null && projection.hasInlineBackground) {
       final scheme = Theme.of(context).colorScheme;
       keyedChild = CustomPaint(
         painter: InlineCodeBackgroundPainter(
@@ -279,6 +279,8 @@ class _SelectableTextBoxState extends State<SelectableTextBox> {
           projectionGetter: widget.projectionGetter,
           color: scheme.surfaceContainerHighest,
           mentionColor: scheme.surfaceContainerHigh,
+          keycapBorder: scheme.outlineVariant,
+          keycapRadius: context.renderShapes.radius(4),
         ),
         child: keyedChild,
       );

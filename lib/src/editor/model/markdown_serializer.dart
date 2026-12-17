@@ -14,7 +14,7 @@ import 'dart:math' as math;
 import 'dart:ui' show TextAlign;
 
 import 'island_inline_serializer.dart';
-export 'island_inline_serializer.dart' show escapeImageAlt;
+export 'island_inline_serializer.dart' show escapeImageAlt, serializeLocalDate;
 import 'poll_codec.dart';
 
 import '../../node/node.dart';
@@ -129,6 +129,10 @@ String _serializeFrame(ContainerFrame frame, List<EditorBlock> run, int level) {
       final attribution = parts.isEmpty ? '' : '="${parts.join(', ')}"';
       final open = '[quote$attribution${frame.aiGenerated ? ' ai' : ''}]';
       return '$open\n$inner\n[/quote]';
+    case TocFrame():
+      return '<div data-theme-toc="true">\n\n$inner\n\n</div>';
+    case ExcerptFrame():
+      return '[excerpt]\n$inner\n[/excerpt]';
     case SpoilerFrame():
       return '[spoiler]\n$inner\n[/spoiler]';
     case DetailsFrame(:final summary, :final open):
@@ -307,6 +311,7 @@ const List<MarkKind> kMarkNestingOrder = [
   MarkKind.superscript,
   MarkKind.subscript,
   MarkKind.monospaceStyle,
+  MarkKind.kbd,
   MarkKind.inlineCode,
 ];
 
@@ -350,7 +355,8 @@ String? _htmlTagNameFor(MarkKind kind) => switch (kind) {
       MarkKind.markStyle => 'mark',
       MarkKind.superscript => 'sup',
       MarkKind.subscript => 'sub',
-      MarkKind.monospaceStyle => 'kbd',
+      MarkKind.kbd => 'kbd',
+      MarkKind.monospaceStyle => 'samp',
       _ => null,
     };
 
@@ -494,14 +500,16 @@ String _inlineToMarkdown(EditableTextContent content) {
     final toOpen = opens[offset];
     if (toOpen == null) return;
     // 定序:同区间 mark 尊重列表序(承载原 DOM 嵌套方向,详见
-    // compareSameSpanMarkOpen);区间不同(同起不同止)仍按固定嵌套序
-    // (spoiler/link 最外)。
+    // compareSameSpanMarkOpen)。按键和内部样式同起时，先开外层，
+    // 否则内层结束会提前闭合按键，把一个键拆成两个。其他位置沿用固定嵌套序。
+    final opensKey = toOpen.any((m) => m.kind == MarkKind.kbd);
     final sorted = [...toOpen]
       ..sort((a, b) {
         if (a.end == b.end) {
           return compareSameSpanMarkOpen(
               a, markListIndex[a] ?? 0, b, markListIndex[b] ?? 0);
         }
+        if (opensKey) return b.end.compareTo(a.end);
         return kMarkNestingOrder
             .indexOf(a.kind)
             .compareTo(kMarkNestingOrder.indexOf(b.kind));
@@ -536,6 +544,7 @@ String _inlineToMarkdown(EditableTextContent content) {
         // hashtag 原子:写回 `#ref`(写 URL 会退化成死链接)
         LinkRun(:final hashtagRef) when hashtagRef != null => '#$hashtagRef',
         final LinkRun link => serializeIslandInlines([link]),
+        final ChecklistRun check => check.markdown,
         final LocalDateRun d => serializeLocalDate(d),
         // 行内图片原子(裸图):标准图片语法
         final ImageRun img => serializeImageRun(img),
@@ -573,9 +582,7 @@ String _inlineToMarkdown(EditableTextContent content) {
 String _escapeInline(String ch, int index, String text) {
   switch (ch) {
     case '[':
-      // checklist 例外:`[x]`/`[X]`/`[ ]` 是 Discourse checklist 语法
-      // (parser 把 span.chcklst-box 还原成这个字面量),转义会把勾选框
-      // 变回纯文本。仅当后面不是 `(`(不会被误认成链接)时保留。
+      // 直接键入的任务语法也要保留，避免转义后无法生成复选框。
       if (_isChecklistAt(text, index)) return ch;
       // BBCode 例外:手打的 `[size=…]`/`[color=…]` 等被转义后就成了字面
       // 文本,用户在富文本编辑器里根本打不出这些标签(实测:打
@@ -667,6 +674,7 @@ String _escapeLineStarts(String text) {
 /// 标题(.poll-title)俱全,可从 [PollNode.rawHtml] 重建 `[poll]` BBCode
 /// (语法经 cook 探针实测)—— rawHtml 非空即可序列化。
 bool islandSerializable(BlockNode node) => switch (node) {
+      PluginBlockNode(:final source) => source != null,
       PollNode(:final rawHtml) => rawHtml.isNotEmpty,
       ChatTranscriptNode() || PolicyNode() => false,
       _ => true,
@@ -685,8 +693,16 @@ String serializeIslandNode(BlockNode node) {
       return serializeIslandInlines(inlines);
     case HeadingNode(:final level, :final inlines):
       return '${'#' * level} ${serializeIslandInlines(inlines)}';
+    case PluginBlockNode(:final source):
+      return source ?? '';
     case CodeBlockNode(:final code, :final language, :final rawHtml, :final rawMarkdown):
       if (rawHtml || rawMarkdown) return code;
+      if (node.graphvizEngine case final engine?) {
+        final tag = engine == 'dot'
+            ? '[graphviz]'
+            : '[graphviz engine=$engine]';
+        return '$tag\n$code\n[/graphviz]';
+      }
       // 围栏必须长于正文中任意反引号 run，而不只是固定加一枚。
       final longest = RegExp(r'`+').allMatches(code).fold<int>(2,
           (length, match) => math.max(length, match.end - match.start));

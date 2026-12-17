@@ -22,7 +22,7 @@ import 'package:flutter/rendering.dart';
 
 import '../../flatten/inline_flattener.dart';
 import '../../flatten/flatten_cache.dart';
-import '../../node/inline_node.dart' show ImageRun;
+import '../../node/inline_node.dart' show ChecklistRun, ImageRun;
 import '../../render/block_text_styles.dart';
 import '../../render/emoji_handler.dart' show EmojiImageBuilder;
 import '../../render/image_handler.dart' show ImageContentBuilder;
@@ -110,7 +110,10 @@ class EditableParagraph extends StatefulWidget {
 }
 
 class _EditableParagraphState extends State<EditableParagraph> {
-  static const _flattener = InlineFlattener();
+  static const _flattener = InlineFlattener(
+    canToggleChecklist: true,
+    editFootnotes: true,
+  );
 
   final GlobalKey _textKey = GlobalKey();
   final GlobalKey _trimClipKey = GlobalKey();
@@ -545,7 +548,9 @@ class _EditableParagraphState extends State<EditableParagraph> {
                   maxLines: 1,
                   softWrap: false,
                 )
-              : irActiveList
+              : block.content.atoms[0] is ChecklistRun
+                  ? null
+                  : irActiveList
                   ? _ListDashMarkerSlot(
                       referenceStyle: markerStyle,
                       child: Text(

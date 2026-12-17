@@ -186,6 +186,7 @@ class _InlineSpanTextState extends State<InlineSpanText> {
         create: () => widget.flattener.flatten(
           effectiveInlines,
           widget.baseStyle,
+          documentOrder: widget.documentOrder,
           linkHandler: _handleLink,
           emojiImageBuilder: _InlineBuilders.buildEmoji,
           mentionTapHandler: _handleMention,
@@ -215,16 +216,14 @@ class _InlineSpanTextState extends State<InlineSpanText> {
     // 直绘(CachedParagraphText,缓存 ui.Paragraph drawParagraph):
     // sliver 回收重进零排版零测量 —— 笔3 收益主体。判据(全部满足):
     // - 能提取纯排版数据：文字或尺寸已知的占位，不缓存页面回调/组件;
-    // - 无行内代码/TextSpan-mention(灰底 InlineCodeBackgroundPainter
-    //   仍直读 RenderParagraph,首期不动它);
+    // - 无需要从 RenderParagraph 取字形位置的行内背景；
     // - 无 maxLines/overflow 定制(引用卡标题单行省略语义走 TextPainter
     //   的 ellipsis,直绘层未实现 —— 这类块量少,留 RichText)。
     // 其余段落(交互原子/富装饰)走原 RichText 路径,行为不变。
     final projection = result.projection;
     final useDirectPaint = !InlineSpanText.debugForceRichText &&
         result.layoutData != null &&
-        !projection.hasInlineCode &&
-        !projection.hasSpanMention &&
+        !projection.hasInlineBackground &&
         widget.maxLines == null &&
         widget.overflow == TextOverflow.clip;
 

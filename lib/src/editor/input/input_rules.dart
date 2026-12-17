@@ -64,6 +64,21 @@ InputRuleOutcome tryApplyInputRules(
           : sel.extent.offset)
       .clamp(0, block.content.length);
 
+  if (typedChar == ']' &&
+      state.onFootnoteInput != null &&
+      _tryFootnote(state, state.displayBlockFor(block), sel.extent.offset)) {
+    return InputRuleOutcome.applied;
+  }
+  if (state.checklistInputEnabled) {
+    if ((typedChar == '(' || typedChar == '[') &&
+        state.restoreChecklistLinkLabel()) {
+      return InputRuleOutcome.applied;
+    }
+    if ((typedChar == ']' || typedChar == ' ') &&
+        _tryChecklist(state, block, caret)) {
+      return InputRuleOutcome.applied;
+    }
+  }
   if (typedChar == ' ') {
     final blockRes = _tryBlockRules(state, block, caret);
     if (blockRes != InputRuleOutcome.none) return blockRes;
@@ -144,6 +159,64 @@ InputRuleOutcome tryApplyInputRules(
 // ---------------------------------------------------------------------
 // 块级规则(行首标记 + 空格)
 // ---------------------------------------------------------------------
+
+// 已经折叠的链接或样式在重建时由语义层处理。
+final _footnoteEnd = RegExp(r'\^\[([^\[\]\n]*)\]$|\[\^\d+\]$');
+
+bool _tryFootnote(EditorState state, TextBlock block, int caret) {
+  final content = block.content;
+  if (caret < 3 || caret > content.length || content.text[caret - 1] != ']') {
+    return false;
+  }
+  final before = content.text.substring(0, caret);
+  final match = _footnoteEnd.firstMatch(before);
+  if (match == null || (match.start > 0 && before[match.start - 1] == r'\')) {
+    return false;
+  }
+  if (!_canApplyInlineMatch(content, match.start, caret,
+      openLen: 2, closeLen: 1, isCodeRule: false)) {
+    return false;
+  }
+  final lineStart = before.lastIndexOf('\n') + 1;
+  if (RegExp(r'`+').allMatches(before, lineStart).length.isOdd) return false;
+  return state.onFootnoteInput!(
+    EditorSelection(
+      base: EditorPosition(blockId: block.id, offset: match.start),
+      extent: EditorPosition(blockId: block.id, offset: caret),
+    ),
+    match[1]?.trim().isEmpty ?? true,
+  );
+}
+
+// 闭括号立即生效，同时兼容输入法一次提交标记和空格。
+final _checkRe = RegExp(r'(^|\s)\[([ xX]?)\]$');
+
+bool _tryChecklist(EditorState state, TextBlock block, int caret) {
+  final content = block.content;
+  final end = caret > 0 && content.text[caret - 1] == ' ' ? caret - 1 : caret;
+  if (end < 2 || content.text[end - 1] != ']') return false;
+  if (content.text.startsWith('(', end) || content.text.startsWith('[', end)) {
+    return false;
+  }
+  final before = content.text.substring(0, end);
+  final match = _checkRe.firstMatch(before);
+  if (match == null) return false;
+  final start = match.start + match[1]!.length;
+  // 已有样式或尚未输入闭符的代码内不转换。
+  if (content.marks.any((m) => m.start < end && m.end > start)) {
+    return false;
+  }
+  final lineStart = before.lastIndexOf('\n') + 1;
+  if (RegExp(r'`+').allMatches(before, lineStart).length.isOdd) return false;
+  state.applyChecklistInputRule(
+    block.id,
+    start: start,
+    end: end,
+    checked: match[2] == 'x' || match[2] == 'X',
+    permanent: match[2] == 'X',
+  );
+  return true;
+}
 
 final _headingRe = RegExp(r'^(#{1,6}) $');
 final _bulletRe = RegExp(r'^[-*] $');

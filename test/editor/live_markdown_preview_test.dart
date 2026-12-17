@@ -17,6 +17,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
 import 'package:fluxdo_render/src/editor/widget/editable_paragraph.dart';
 import 'package:fluxdo_render/src/flatten/inline_flattener.dart';
+import 'package:fluxdo_render/src/flatten/keycap.dart';
 import 'package:fluxdo_render/src/node/inline_node.dart'
     show EditingDelimiterRun, EmojiRun, HiddenSyntaxRun;
 
@@ -141,7 +142,11 @@ void main() {
         ),
         (
           const MarkSpan(start: 0, end: 1, kind: MarkKind.monospaceStyle),
-          '<kbd>x</kbd>',
+          '<samp>x</samp>',
+        ),
+        (
+          const MarkSpan(start: 0, end: 1, kind: MarkKind.kbd),
+          '<kbd>${kKeycapStart.text}x${kKeycapEnd.text}</kbd>',
         ),
       ];
 

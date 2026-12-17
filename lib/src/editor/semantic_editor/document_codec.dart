@@ -74,6 +74,8 @@ class SemanticSchema {
   ];
   static const blocks = {
     'footnote_block',
+    'excerpt',
+    'toc',
     'table',
     'image_grid',
     'wrap',
@@ -90,6 +92,7 @@ class SemanticSchema {
     'bullet_list',
     'ordered_list',
     'code_block',
+    'graphviz',
     'html_block',
     'horizontal_rule',
   };
@@ -331,11 +334,22 @@ class SemanticSchema {
     if ({'paragraph', 'heading', 'summary', 'html_inline'}.contains(n.type)) {
       allowed = inlines;
     }
-    if ({'code_block', 'html_block'}.contains(n.type)) allowed = {'text'};
+    if ({'code_block', 'html_block', 'graphviz'}.contains(n.type)) {
+      allowed = {'text'};
+    }
     if ({'ordered_list', 'bullet_list'}.contains(n.type)) {
       allowed = {'list_item'};
     }
-    if ({'spoiler', 'callout', 'image_grid', 'wrap'}.contains(n.type)) allowed = blocks;
+    if ({
+      'spoiler',
+      'callout',
+      'image_grid',
+      'wrap',
+      'excerpt',
+      'toc',
+    }.contains(n.type)) {
+      allowed = blocks;
+    }
     if (n.type == 'wrap') {
       for (final entry in a.entries.where((e) => e.key.startsWith('data-'))) {
         if (!RegExp(r'^data-[a-zA-Z0-9_-]+$').hasMatch(entry.key) ||
@@ -417,7 +431,7 @@ class SemanticSchema {
         )) {
       throw const SemanticCodecUnsupported('summary 仅支持单行纯文本');
     }
-    if ({'code_block', 'html_block'}.contains(n.type) &&
+    if ({'code_block', 'html_block', 'graphviz'}.contains(n.type) &&
         n.content.any((c) => c.marks.isNotEmpty)) {
       throw const SemanticCodecUnsupported('代码或 HTML 块不能携带 marks');
     }
@@ -585,6 +599,9 @@ class SemanticSchema {
               ))) {
         throw const SemanticCodecUnsupported('timezones 必须为不含控制语法的字符串数组');
       }
+    }
+    if (n.type == 'graphviz') {
+      _fields(a, strings: {'data-engine', 'rawMarkdown'});
     }
     if (n.type == 'code_block') {
       _fields(

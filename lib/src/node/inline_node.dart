@@ -16,6 +16,27 @@ sealed class InlineNode {
   const InlineNode();
 }
 
+/// 任务复选框。渲染和编辑时只占一格，复制和保存时还原 Markdown。
+@immutable
+class ChecklistRun extends InlineNode {
+  const ChecklistRun({required this.checked, this.permanent = false})
+      : assert(!permanent || checked);
+
+  final bool checked;
+  final bool permanent;
+
+  String get markdown => permanent ? '[X]' : checked ? '[x]' : '[ ]';
+
+  @override
+  bool operator ==(Object other) =>
+      other is ChecklistRun &&
+      checked == other.checked &&
+      permanent == other.permanent;
+
+  @override
+  int get hashCode => Object.hash(checked, permanent);
+}
+
 /// 纯文本片段。
 @immutable
 class TextRun extends InlineNode {
@@ -142,14 +163,15 @@ class StrongRun extends InlineNode {
   String toString() => 'StrongRun(${children.length} children)';
 }
 
-/// 行内样式标签的样式种类(对齐 fwfh core_widget_factory 默认值)。
+/// 行内样式标签的样式种类。
 /// - [underline] `<u>`/`<ins>`:下划线
 /// - [lineThrough] `<s>`/`<strike>`/`<del>`:删除线
 /// - [small] `<small>`:字号 0.833x(fwfh smaller)
 /// - [big] `<big>`:字号 1.2x(fwfh larger)
 /// - [mark] `<mark>`:高亮(fwfh #ff0 底 / #000 字)
 /// - [superscript] `<sup>` / [subscript] `<sub>`:上/下标(0.833x + 垂直偏移)
-/// - [monospace] `<kbd>`/`<samp>`/`<tt>`:等宽字体(fwfh 默认仅等宽,非带框)
+/// - [monospace] `<samp>`/`<tt>`：等宽字体
+/// - [kbd] `<kbd>`：独立按键，文字可逐字选取
 enum InlineStyleKind {
   underline,
   lineThrough,
@@ -159,14 +181,14 @@ enum InlineStyleKind {
   superscript,
   subscript,
   monospace,
+  kbd,
 }
 
 /// 行内样式包裹节点 —— 统一承载 fwfh 默认支持但新引擎此前漏掉的一批样式标签
 /// (`<u>`/`<s>`/`<del>`/`<ins>`/`<small>`/`<big>`/`<mark>`/`<sup>`/`<sub>`/
 /// `<kbd>`/`<samp>`/`<tt>`)。形态同 [EmRun]/[StrongRun]:按 [kind] 应用样式,
 /// 可嵌套行内子节点。渲染分两类(见 InlineFlattener):
-/// - 纯 TextStyle 类(下划/删除/small/big/mark/monospace)→ TextSpan(随文换行、
-///   可选区);
+/// - 文字类 → TextSpan，按键的边框和底色绘制在文字下方；
 /// - 需占位类(superscript/subscript 垂直偏移)→ WidgetSpan(占 1 ￼,投影原子)。
 @immutable
 class StyledRun extends InlineNode {
@@ -836,8 +858,7 @@ class ImageSrcsetCandidate {
 /// 渲染策略(对齐 legacy):
 /// - 未揭示:粒子云 + 不透明页面背景色完全遮盖文字(Ticker 驱动动画);
 ///   reduce-motion(MediaQuery.disableAnimations)时退化为静态灰块遮罩。
-/// - 揭示后:正常显示子节点(可再点击隐藏)。
-/// - 状态由 _SpoilerInlineWidget 内部 StatefulWidget 管,**不跨同份 cookedHtml 同步**。
+/// - 揭示后正常显示子节点。同一正文内按段落和行内序号恢复揭示状态。
 ///
 /// 粒子由 GPU fragment shader 程序化生成(见 render/spoiler_effect.dart)。
 @immutable

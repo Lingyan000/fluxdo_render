@@ -480,6 +480,9 @@ extension _FluxdoEditorNavigation on _FluxdoEditorState {
       }
       target = EditorPosition(blockId: block.id, offset: targetOff);
     }
+    if (!extend && target.offset < block.taskPrefixLength) {
+      target = target.copyWith(offset: block.taskPrefixLength);
+    }
     _caretAffinity = nextAffinity;
     widget.state.updateSelection(
       extend

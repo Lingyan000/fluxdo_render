@@ -51,6 +51,7 @@ List<TableSliceNode> _slices(TableNode table) => [
 
 Widget _page(
   List<TableNode> nodes, {
+  RenderInteractionState? interactionState,
   FluxdoTableStyle style = FluxdoTableStyle.minimal,
   FluxdoTableWidthMode widthMode = FluxdoTableWidthMode.auto,
   double width = 320,
@@ -81,6 +82,7 @@ Widget _page(
                   FluxdoRender(
                     key: ObjectKey(node),
                     cookedHtml: '',
+                    interactionState: interactionState,
                     parsedNodes: [node],
                     selectionScopeId: 'table-slices',
                     chunkIndex: i,
@@ -485,6 +487,30 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(positions.map((p) => p.pixels), everyElement(0));
+  });
+
+  testWidgets('所有行组回收后同帖保留横滑位置，换帖复用同一解析结果时清空', (tester) async {
+    final parts = _slices(_table());
+    final document = RenderInteractionState();
+    List<ScrollPosition> positions() => tester
+        .stateList<ScrollableState>(find.byType(Scrollable))
+        .map((s) => s.position)
+        .where((p) => p.axis == Axis.horizontal)
+        .toList();
+    await tester.pumpWidget(_page(parts, interactionState: document));
+    positions().first.jumpTo(50);
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(_page([]));
+    expect(positions(), isEmpty);
+
+    await tester.pumpWidget(_page(parts, interactionState: document));
+    expect(positions(), hasLength(3));
+    expect(positions().map((p) => p.pixels), everyElement(50));
+    await tester.pumpWidget(
+      _page(parts, interactionState: RenderInteractionState()),
+    );
+    expect(positions(), hasLength(3));
+    expect(positions().map((p) => p.pixels), everyElement(0));
   });
 
   testWidgets('行组同步横滑和重新挂载，链接、跨组复制和全屏仍使用原表', (tester) async {

@@ -130,6 +130,15 @@ extension _FluxdoEditorGestures on _FluxdoEditorState {
     _irTapPoint = null;
   }
 
+  bool _isAfterDocument(Offset global) {
+    if (!widget.showTrailingParagraph) return false;
+    final end = _documentEndKey.currentContext?.findRenderObject();
+    return end is RenderBox &&
+        end.attached &&
+        end.hasSize &&
+        end.globalToLocal(global).dy >= 0;
+  }
+
   void _onTapDown(TapDragDownDetails details) {
     if (_handleDragging) return;
     // Android 单指触摸落在仍在惯性滑行的滚动容器上时，立即刹停惯性滚动，
@@ -151,10 +160,12 @@ extension _FluxdoEditorGestures on _FluxdoEditorState {
     }
     // 触屏的 tapDown 在竞技场裁决前就会触发。按住片刻再滚动时，
     // 不得提前改选区、抢焦点或弹键盘；确认 tapUp 后再统一落光标。
-    if ((details.kind != PointerDeviceKind.mouse ||
-            defaultTargetPlatform == TargetPlatform.iOS) &&
-        _effectiveTapCount(details.consecutiveTapCount) == 1) {
-      _pendingTouchTap = details;
+    // 鼠标点文末留白同样等到抬起，拖选不应新增段落。
+    if (_isAfterDocument(details.globalPosition) ||
+        ((details.kind != PointerDeviceKind.mouse ||
+                defaultTargetPlatform == TargetPlatform.iOS) &&
+            _effectiveTapCount(details.consecutiveTapCount) == 1)) {
+      _deferredTap = details;
       return;
     }
     _beginTap(details);
@@ -339,9 +350,18 @@ extension _FluxdoEditorGestures on _FluxdoEditorState {
 
   /// 点击确认松手后结算延迟的即时渲染收口与定界符显形，并处理原子轻点。
   void _onTapUp(TapDragUpDetails details) {
-    final touchTap = _pendingTouchTap;
-    _pendingTouchTap = null;
-    if (touchTap != null) _beginTap(touchTap);
+    final pending = _deferredTap;
+    _deferredTap = null;
+    if (pending != null) {
+      if (_isAfterDocument(pending.globalPosition)) {
+        if (_isAfterDocument(details.globalPosition)) {
+          widget.onEditingActivity?.call();
+          _continueAfterDocument();
+        }
+        return;
+      }
+      _beginTap(pending);
+    }
     final imageTap = _pendingImageTap;
     _pendingImageTap = null;
     if (imageTap != null) {
@@ -436,9 +456,25 @@ extension _FluxdoEditorGestures on _FluxdoEditorState {
     if (sel == null || !sel.isCollapsed) return;
     final block = _displayTextBlockById(sel.extent.blockId);
     if (block == null) return;
-    for (final off in [sel.extent.offset, sel.extent.offset - 1]) {
+    for (final off in [
+      // 点击框的右半边时，光标已经越过复选框后的分隔空格。
+      if (sel.extent.offset == 2 && block.hasTaskSeparator) 0,
+      sel.extent.offset,
+      sel.extent.offset - 1,
+    ]) {
       if (off < 0) continue;
       final atom = block.content.atoms[off];
+      if (atom is ChecklistRun &&
+          !atom.permanent &&
+          _tapCount == 1 &&
+          _tapInsideAtomBox(block.id, off, details.globalPosition)) {
+        widget.state.replaceAtomAt(
+          block.id,
+          off,
+          ChecklistRun(checked: !atom.checked),
+        );
+        return;
+      }
       if (atom is LinkRun) {
         widget.state.updateSelection(
           EditorSelection(
@@ -448,7 +484,12 @@ extension _FluxdoEditorGestures on _FluxdoEditorState {
         );
         return;
       }
-      if (atom is LocalDateRun) {
+      if (atom != null &&
+          (atom is LocalDateRun ||
+              atom is MathInlineRun ||
+              (atom is FootnoteRefRun &&
+                  _tapCount == 1 &&
+                  _tapInsideAtomBox(block.id, off, details.globalPosition)))) {
         onAtomTap?.call(sel.extent.blockId, off, atom);
         return;
       }
@@ -465,7 +506,7 @@ extension _FluxdoEditorGestures on _FluxdoEditorState {
       _stopAutoScroll();
     }
     widget.state.cancelDeferredIrReconcile();
-    _pendingTouchTap = null;
+    _deferredTap = null;
     _desktopMouseSelectionPendingFromTap = false;
     _clearIrClickFreeze();
     _onTapTrackReset();
@@ -906,7 +947,7 @@ extension _FluxdoEditorGestures on _FluxdoEditorState {
 
   void _onPanStart(TapDragStartDetails details) {
     if (_handleDragging) return;
-    _pendingTouchTap = null;
+    _deferredTap = null;
     _tapPending = false;
     _clearIrClickFreeze();
     _clearDesktopSelectionFormatBar();

@@ -32,6 +32,7 @@ import '../selection/selection_geometry.dart';
 import '../selection/selection_registry.dart';
 import '../selection/selection_scope.dart';
 import '../selection/selection_scope_registry.dart';
+import 'render_interaction_state.dart';
 import 'screenshot_mode.dart';
 import 'scroll_replay.dart';
 import 'selection_content_layer.dart';
@@ -55,6 +56,7 @@ class FluxdoRender extends StatefulWidget {
     this.imageContentBuilder,
     this.codeBlockHighlighter,
     this.codeBlockBuilder,
+    this.pluginBlockBuilder,
     this.codeBlockCardBuilder,
     this.quoteAvatarBuilder,
     this.quoteCardBuilder,
@@ -86,6 +88,7 @@ class FluxdoRender extends StatefulWidget {
     this.decryptTextDetector,
     this.imageIndexOffset = 0,
     this.footnotesHtml,
+    this.interactionState,
     this.selectionScopeId,
     this.chunkIndex = 0,
     this.chunkCount,
@@ -136,6 +139,7 @@ class FluxdoRender extends StatefulWidget {
   /// 代码块整块 override —— 主项目注入(mermaid 等语言整块换成图表容器)。
   /// 返回 null / 不传时走默认代码块外壳 + [codeBlockHighlighter]。
   final CodeBlockBuilder? codeBlockBuilder;
+  final PluginBlockBuilder? pluginBlockBuilder;
 
   /// 代码块自定义卡片外壳(保留字符级选区) —— 主项目注入自定义顶栏/底色/交互。
   final CodeBlockCardBuilder? codeBlockCardBuilder;
@@ -253,6 +257,10 @@ class FluxdoRender extends StatefulWidget {
   /// 整帖脚注区源 html(分 chunk 时正文 chunk 不含帖尾脚注区,需额外传以保证
   /// 脚注点击取到内容)。整帖渲染时为 null。
   final String? footnotesHtml;
+
+  /// 当前帖子实例持有的交互状态。同一正文的各分段传同一实例。
+  /// 独立预览不传，截图不读取也不修改阅读状态。
+  final RenderInteractionState? interactionState;
 
   /// 共享选区作用域 id(如 post.id)。非 null 时,同 id 的多个 FluxdoRender
   /// (长帖各 chunk)共享一个 SelectionController → 选区可跨 chunk。null 时
@@ -406,6 +414,7 @@ class _FluxdoRenderState extends State<FluxdoRender> {
       !identical(old.imageContentBuilder, widget.imageContentBuilder) ||
       !identical(old.codeBlockHighlighter, widget.codeBlockHighlighter) ||
       !identical(old.codeBlockBuilder, widget.codeBlockBuilder) ||
+      !identical(old.pluginBlockBuilder, widget.pluginBlockBuilder) ||
       !identical(old.codeBlockCardBuilder, widget.codeBlockCardBuilder) ||
       !identical(old.quoteAvatarBuilder, widget.quoteAvatarBuilder) ||
       !identical(old.quoteCardBuilder, widget.quoteCardBuilder) ||
@@ -651,6 +660,17 @@ class _FluxdoRenderState extends State<FluxdoRender> {
       spec,
       wrapWidth: widget.shrinkWrapWidth,
     );
+    final interactions = widget.screenshotMode ? null : widget.interactionState;
+    // 内嵌预览即使没有独立状态，也要隔断外层正文的节点编号。
+    if (interactions != null ||
+        context.getInheritedWidgetOfExactType<RenderInteractionScope>() !=
+            null) {
+      column = RenderInteractionScope(
+        state: interactions,
+        chunkIndex: widget.chunkIndex,
+        child: column,
+      );
+    }
 
     final controller = _selectionController;
     if (controller == null) return _wrapScreenshot(column);
@@ -662,6 +682,7 @@ class _FluxdoRenderState extends State<FluxdoRender> {
       column = wrapScrollReplay(
         context,
         nodes: _nodes,
+        document: interactions,
         selection: controller,
         chunk: widget.chunkIndex,
         style: (
@@ -735,6 +756,7 @@ class _FluxdoRenderState extends State<FluxdoRender> {
           imageContentBuilder: widget.imageContentBuilder,
           codeBlockHighlighter: widget.codeBlockHighlighter,
           codeBlockBuilder: widget.codeBlockBuilder,
+          pluginBlockBuilder: widget.pluginBlockBuilder,
           codeBlockCardBuilder: widget.codeBlockCardBuilder,
           quoteAvatarBuilder: widget.quoteAvatarBuilder,
           quoteCardBuilder: widget.quoteCardBuilder,

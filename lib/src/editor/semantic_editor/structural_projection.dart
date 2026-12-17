@@ -243,31 +243,6 @@ List<SemanticNode> _sliceSemanticInline(SemanticNode node, int start, int end) {
       offset += length;
       continue;
     }
-    if (child.type == 'check') {
-      final length = _semanticInlineLength(child);
-      final left = start > offset ? start - offset : 0;
-      final right = end < offset + length ? end - offset : length;
-      if (left < right) {
-        if (left == 0 && right == length) {
-          result.add(child);
-        } else {
-          final text = child.attrs['permanent'] == true
-              ? '[X]'
-              : child.attrs['checked'] == true
-              ? '[x]'
-              : '[ ]';
-          result.add(
-            SemanticNode(
-              'text',
-              text: text.substring(left, right),
-              marks: child.marks,
-            ),
-          );
-        }
-      }
-      offset += length;
-      continue;
-    }
     final atom = _semanticInlineAtom(child);
     if (atom == null && !_semanticInlineBreak(child) && child.text == null) {
       throw const SemanticEditorUnsupported('无法切分未知行内节点');

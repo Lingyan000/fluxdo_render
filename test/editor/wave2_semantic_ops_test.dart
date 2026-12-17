@@ -434,19 +434,19 @@ void main() {
       editor.updateSelection(
         EditorSelection(
           base: EditorPosition(blockId: itemId, offset: 0),
-          extent: EditorPosition(blockId: itemId, offset: 5),
+          extent: EditorPosition(blockId: itemId, offset: 3),
         ),
       );
       expect(editor.copySelectionAsMarkdown(), contains('[ ] 待'));
 
-      // 3) 局部复制：切开 check 内部 '[ ' 降级为普通 text 不崩
+      // 3) 局部复制：复选框只占一个编辑位置，复制时还原完整标记
       editor.updateSelection(
         EditorSelection(
           base: EditorPosition(blockId: itemId, offset: 0),
-          extent: EditorPosition(blockId: itemId, offset: 2),
+          extent: EditorPosition(blockId: itemId, offset: 1),
         ),
       );
-      expect(editor.copySelectionAsMarkdown(), contains('[ '));
+      expect(editor.copySelectionAsMarkdown(), contains('[ ]'));
 
       // 4) 段尾插入上传占位不崩
       final token = Object();
@@ -472,7 +472,7 @@ void main() {
       final nextId = editor.blocks.last.id;
       editor.updateSelection(
         EditorSelection(
-          base: EditorPosition(blockId: curItemId, offset: 6),
+          base: EditorPosition(blockId: curItemId, offset: 4),
           extent: EditorPosition(blockId: nextId, offset: 1),
         ),
       );
@@ -663,7 +663,7 @@ void main() {
       editor.updateSelection(
         EditorSelection.collapsed(EditorPosition(blockId: id, offset: 4)),
       );
-      // 软换行不继承 monospaceStyle，应落在 <kbd> 外侧
+      // 软换行不继承按键样式，应落在 <kbd> 外侧
       editor.insertText('\n');
       final children = session.tree.content.single.content;
       expect(children.length, 2);
@@ -691,17 +691,17 @@ void main() {
 
       // 在 `[ ]|` 处插入字符，保留 check 节点
       editor.updateSelection(
-        EditorSelection.collapsed(EditorPosition(blockId: id, offset: 3)),
+        EditorSelection.collapsed(EditorPosition(blockId: id, offset: 1)),
       );
       editor.insertText('新');
       expect(session.tree.content.single.content.first.type, 'check');
       expect(session.tree.content.single.content[1].text, '新 任务');
 
-      // 选中删空 `[ ]`（offset 0..3），跳过不产空 text 节点
+      // 选中删空 `[ ]`（offset 0..1），跳过不产空 text 节点
       editor.updateSelection(
         EditorSelection(
           base: EditorPosition(blockId: id, offset: 0),
-          extent: EditorPosition(blockId: id, offset: 3),
+          extent: EditorPosition(blockId: id, offset: 1),
         ),
       );
       editor.deleteSelection();

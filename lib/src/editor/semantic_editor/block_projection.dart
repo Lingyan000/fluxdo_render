@@ -29,8 +29,19 @@ final RegExp _kLeadingAiFenceOptionRe = RegExp(r'^ai(?:[\s,]|$)');
 /// 块模型只是局部视图；回写始终更新原节点，保留未编辑属性。
 BlockNode? _projectSemanticBlock(SemanticNode n, String id) {
   switch (n.type) {
+    case 'graphviz':
+      return CodeBlockNode(
+        id: id,
+        code: n.textContent,
+        language: 'dot',
+        graphvizEngine: n.attrs['data-engine'] as String? ?? 'dot',
+      );
     case 'code_block':
     case 'html_block':
+      if (n.type == 'html_block') {
+        final plugin = PluginBlockNode.fromSource(id, n.textContent);
+        if (plugin != null) return plugin;
+      }
       final params = n.attrs['params'] as String? ?? '';
       final options = n.attrs['aiFenceOptions'] as String?;
       final (language, _) = _splitCodeFenceParams(params, options);
@@ -54,13 +65,13 @@ BlockNode? _projectSemanticBlock(SemanticNode n, String id) {
               id: 'fn:${(entry.attrs['id'] as int) + 1}',
               number: '${(entry.attrs['id'] as int) + 1}',
               markdownLabel: entry.attrs['label'] as String?,
-              inlines:
-                  entry.content.length == 1 &&
-                      entry.content.single.type == 'paragraph'
-                  ? (SemanticEditorProjection._inline(entry.content.single) ??
-                            (throw const SemanticEditorUnsupported('脚注内容无法投影')))
-                        .toInlines()
-                  : throw const SemanticEditorUnsupported('脚注多块编辑需要结构适配'),
+              inlines: [
+                for (final (i, block) in entry.content.indexed) ...[
+                  if (i > 0) const LineBreakRun(),
+                  ...SemanticEditorProjection._inline(block)?.toInlines() ??
+                      [TextRun(block.textContent)],
+                ],
+              ],
             ),
         ],
       );
@@ -217,7 +228,17 @@ SemanticNode? _synchronizeSemanticBlock(
   BlockNode next,
 ) {
   if (old.runtimeType != next.runtimeType) return null;
+  if (old is PluginBlockNode && next is PluginBlockNode && next.source != null) {
+    return old == next ? source : _replaceBlockText(source, next.source!);
+  }
   if (old is CodeBlockNode && next is CodeBlockNode) {
+    if (source.type == 'graphviz') {
+      if (old == next) return source;
+      return _replaceBlockText(
+        source,
+        next.code,
+      ).copy(attrs: {'data-engine': next.graphvizEngine ?? 'dot'});
+    }
     if (old.rawHtml != next.rawHtml) {
       throw const SemanticEditorUnsupported('不能隐式切换 HTML 代码类型');
     }
@@ -274,20 +295,26 @@ SemanticNode? _synchronizeSemanticBlock(
     return source.copy(
       content: [
         for (var i = 0; i < next.entries.length; i++)
-          source.content[i].copy(
-            attrs: {
-              ...source.content[i].attrs,
-              if (old.entries[i].markdownLabel != next.entries[i].markdownLabel)
-                'label': next.entries[i].markdownLabel,
-            },
-            content: [
-              source.content[i].content.single.copy(
-                content: SemanticEditorProjection._rewrite(
-                  source.content[i].content.single,
-                  EditableTextContent.fromInlines(old.entries[i].inlines),
-                  EditableTextContent.fromInlines(next.entries[i].inlines),
+          if (old.entries[i] == next.entries[i]) source.content[i]
+          else if (source.content[i].content.length != 1 ||
+              source.content[i].content.single.type != 'paragraph')
+            throw const SemanticEditorUnsupported('多段脚注请通过引用编辑')
+          else
+            source.content[i].copy(
+              attrs: {
+                ...source.content[i].attrs,
+                if (old.entries[i].markdownLabel !=
+                    next.entries[i].markdownLabel)
+                  'label': next.entries[i].markdownLabel,
+              },
+              content: [
+                source.content[i].content.single.copy(
+                  content: SemanticEditorProjection._rewrite(
+                    source.content[i].content.single,
+                    EditableTextContent.fromInlines(old.entries[i].inlines),
+                    EditableTextContent.fromInlines(next.entries[i].inlines),
+                  ),
                 ),
-              ),
             ],
           ),
       ],
@@ -522,7 +549,17 @@ SemanticNode _semanticNodeFromBlock(BlockNode block) {
       );
   List<SemanticNode> text(String value) =>
       value.isEmpty ? [] : [SemanticNode('text', text: value)];
+  if (block is PluginBlockNode && block.source != null) {
+    return SemanticNode('html_block', content: text(block.source!));
+  }
   if (block is CodeBlockNode) {
+    if (block.graphvizEngine != null) {
+      return SemanticNode(
+        'graphviz',
+        attrs: {'data-engine': block.graphvizEngine},
+        content: text(block.code),
+      );
+    }
     return SemanticNode(
       block.rawHtml ? 'html_block' : 'code_block',
       attrs: {

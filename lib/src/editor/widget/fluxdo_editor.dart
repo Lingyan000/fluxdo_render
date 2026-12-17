@@ -49,12 +49,16 @@ import '../../config/render_style.dart';
 import '../../config/typography_spec.dart';
 import '../../node/node.dart'
     show
+        ChecklistRun,
         CodeBlockNode,
         ImageGridNode,
         ImageRun,
         InlineNode,
         LinkRun,
         LocalDateRun,
+        FootnoteRefRun,
+        FootnotesSectionNode,
+        MathInlineRun,
         TableNode;
 import '../../render/block_text_styles.dart';
 import '../../render/node_factory.dart';
@@ -133,8 +137,11 @@ class FluxdoEditor extends StatefulWidget {
     this.tableStructureControlsBuilder,
     this.onTableStructureMenuRequested,
     this.onCodeBlockEdited,
+    this.excerptLabel = 'Excerpt',
+    this.tocLabel = 'Contents',
     this.onPreviewSourceCommit,
     this.previewSourceExtractor,
+    this.draftPreviewBuilder,
     this.onDesktopSelectionFormatBarChanged,
     this.onAtomTap,
     this.onImageAtomSelectionChanged,
@@ -166,6 +173,7 @@ class FluxdoEditor extends StatefulWidget {
     this.onObjectContextMenuRequest,
     this.onObjectSelectionChanged,
     this.onObjectMenuRequested,
+    this.onTextContextMenuRequested,
     @visibleForTesting this.viewportLazyThreshold = kViewportLazyThreshold,
   });
 
@@ -192,10 +200,15 @@ class FluxdoEditor extends StatefulWidget {
   final bool suppressSelectionHandles;
   final String? emptyParagraphHint;
   final Key? emptyParagraphHintKey;
+
+  /// 允许点击正文下方的留白继续输入。
   final bool showTrailingParagraph;
   final VoidCallback? onObjectContextMenuRequest;
   final ValueChanged<EditorObjectSelection?>? onObjectSelectionChanged;
   final ValueChanged<EditorObjectMenuRequest>? onObjectMenuRequested;
+
+  /// 正文右键菜单的全局锚点。宿主未接管时沿用选区或块菜单。
+  final ValueChanged<Offset>? onTextContextMenuRequested;
 
   /// 顶层渲染项数量超过该阈值时启用长文视口惰性虚拟化（默认 [kViewportLazyThreshold]）。
   @visibleForTesting
@@ -250,12 +263,19 @@ class FluxdoEditor extends StatefulWidget {
   final void Function(IslandBlock island, String code, String? language)?
   onCodeBlockEdited;
 
+  final String excerptLabel;
+  final String tocLabel;
+
   /// 复杂孤岛（公式 / Mermaid / 原始 HTML）原地源码编辑异步提交回调。
   final Future<bool> Function(IslandBlock block, String source)?
   onPreviewSourceCommit;
 
   /// 复杂孤岛原地源码提取器。
   final String Function(IslandBlock block)? previewSourceExtractor;
+
+  /// 支持实时预览的块可以随源码输入更新预览，其他块沿用上次提交的内容。
+  final Widget? Function(IslandBlock block, TextEditingController draft)?
+  draftPreviewBuilder;
 
   /// 桌面端鼠标拖选或双击选词非折叠文本选区上报回调。
   final ValueChanged<({EditorSelection selection, Rect boundsGlobal})?>?
@@ -321,6 +341,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
   late FocusNode _focusNode;
   late bool _ownsFocusNode;
   final GlobalKey _rootKey = GlobalKey();
+  final GlobalKey _documentEndKey = GlobalKey();
 
   /// 块与容器实例的稳定 GlobalKey 映射（按块/容器身份稳定索引）。
   final Map<String, GlobalKey> _islandKeys = {};
@@ -469,7 +490,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
   DateTime? _lastImageClickTime;
   (String, int)? _lastImageClick;
   bool _tapPending = false;
-  TapDragDownDetails? _pendingTouchTap;
+  TapDragDownDetails? _deferredTap;
   bool _longPressing = false;
   bool _longPressMovesCaret = false;
   EditorSelection? _longPressUnit;
@@ -700,7 +721,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
       _explicitObjectTarget = null;
       _gridImageSel = null;
       _controller.selection = null;
-      _pendingTouchTap = null;
+      _deferredTap = null;
       _pendingImageTap = null;
       _tapPending = false;
       _clearIrClickFreeze();
@@ -1543,6 +1564,13 @@ class _FluxdoEditorState extends State<FluxdoEditor>
     TextStyle baseStyle,
   ) {
     final block = slice.block;
+    // 支持点编号编辑的宿主已在行内呈现脚注，文末定义仅供语义树回写。
+    if (block is IslandBlock &&
+        block.node is FootnotesSectionNode &&
+        widget.state.onFootnoteInput != null &&
+        widget.onAtomTap != null) {
+      return const SizedBox.shrink();
+    }
     final i = slice.documentOrder;
 
     Widget buildBlockBody() {
@@ -1622,6 +1650,12 @@ class _FluxdoEditorState extends State<FluxdoEditor>
             title: previewSourceTitleForNode(block.node),
             language: previewSourceLanguageForNode(block.node),
             previewChild: _islandFactory.build(context, block.node),
+            interactivePreview:
+                block.node is CodeBlockNode &&
+                (block.node as CodeBlockNode).isDiagram &&
+                _islandFactory.codeBlockBuilder != null,
+            draftPreviewBuilder: (draft) =>
+                widget.draftPreviewBuilder?.call(block, draft),
             onCommit: (nextSource) =>
                 widget.onPreviewSourceCommit!(block, nextSource),
             selected:
@@ -1648,7 +1682,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
       // 代码块孤岛：原位代码编辑组件（mermaid 保持图表孤岛路径）。
       if (block is IslandBlock &&
           block.node is CodeBlockNode &&
-          (block.node as CodeBlockNode).language != 'mermaid' &&
+          !isPreviewSourceIslandNode(block.node) &&
           widget.onCodeBlockEdited != null) {
         return Padding(
           key: ValueKey('blk_${block.id}'),
@@ -1954,17 +1988,21 @@ class _FluxdoEditorState extends State<FluxdoEditor>
             }
           }
           final shellChildren = buildLevel(runStart, i, level + 1);
+          final target = EditorContainerTarget(
+            state.blocks[runStart].id,
+            frame.groupId,
+          );
           final shellContextMenu = widget.onObjectSelectionChanged == null
               ? null
               : () {
-                  _selectObject(
-                    EditorContainerTarget(
-                      state.blocks[runStart].id,
-                      frame.groupId,
-                    ),
-                  );
+                  _selectObject(target);
                   _requestObjectMenu();
                 };
+          // 右键已有明确的对象和坐标，无需等待选区工具栏在下一帧挂载。
+          final secondaryTap = widget.onObjectMenuRequested == null
+              ? null
+              : (TapUpDetails details) =>
+                    _secondaryObjectMenu(target, details.globalPosition);
           final shellTitleTap =
               widget.onContainerTitleEdit != null &&
                   (frame is DetailsFrame || frame is CalloutFrame)
@@ -1979,13 +2017,17 @@ class _FluxdoEditorState extends State<FluxdoEditor>
                       frame.groupId,
                     ),
                     onContextMenu: shellContextMenu,
+                    onSecondaryTapUp: secondaryTap,
                     onTitleTap: shellTitleTap,
                     children: shellChildren,
                   ),
                 )
               : EditorContainerShell(
                   frame: frame,
+                  excerptLabel: widget.excerptLabel,
+                  tocLabel: widget.tocLabel,
                   onContextMenu: shellContextMenu,
+                  onSecondaryTapUp: secondaryTap,
                   onTitleTap: shellTitleTap,
                   children: shellChildren,
                 );
@@ -2080,37 +2122,21 @@ class _FluxdoEditorState extends State<FluxdoEditor>
       ];
     }
 
-    if (widget.showTrailingParagraph && !state.endsWithBlankLine) {
+    if (widget.showTrailingParagraph) {
+      // 标记所有段落与容器的实际底边。长文末尾留出一个可点区域，
+      // 短文的整片剩余留白都可以续写。已有空行时不额外垫高。
       children.add(
-        MouseRegion(
-          key: const ValueKey('editor-trailing-paragraph'),
-          cursor: SystemMouseCursors.text,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: _continueAfterDocument,
-            child: Semantics(
-              button: true,
-              label: '继续输入',
-              child: SizedBox(
-                height: 72,
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    '点击此处继续输入',
-                    style: baseStyle.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant
-                          .withValues(
-                            alpha:
-                                Theme.of(context).brightness == Brightness.dark
-                                ? 0.55
-                                : 0.50,
-                          ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
+        SizedBox(
+          key: _documentEndKey,
+          height: _builtShowTrailingParagraph ? kMinInteractiveDimension : 0,
+          child: _builtShowTrailingParagraph
+              ? Semantics(
+                  key: const ValueKey('editor-trailing-paragraph'),
+                  button: true,
+                  label: '继续输入',
+                  onTap: _continueAfterDocument,
+                )
+              : null,
         ),
       );
     }

@@ -284,15 +284,17 @@ class SemanticTokenParser {
         continue;
       }
       if (type == 'wrap_bbcode') {
-        if (t['nesting'] == 1 && _attr(t, 'class') != 'spoiler') {
-          throw SemanticCodecUnsupported('未知 wrap_bbcode');
-        }
         if (t['nesting'] == 1) {
-          _open('spoiler', _sourceAttrs(t));
-        } else if (t['nesting'] == -1 && _top.type == 'spoiler') {
+          final kind = _attr(t, 'class');
+          if (kind != 'spoiler' && kind != 'excerpt') {
+            throw SemanticCodecUnsupported('未知 wrap_bbcode');
+          }
+          _open(kind as String, _sourceAttrs(t));
+        } else if (t['nesting'] == -1 &&
+            (_top.type == 'spoiler' || _top.type == 'excerpt')) {
           _close();
         } else {
-          throw SemanticCodecUnsupported('spoiler 开闭不匹配');
+          throw SemanticCodecUnsupported('BBCode 容器开闭不匹配');
         }
         continue;
       }
@@ -593,6 +595,24 @@ class SemanticTokenParser {
         _mark('code', false);
         continue;
       }
+      if (type == 'graphviz') {
+        _open(type, _sourceAttrs(t));
+        _text(value);
+        _close();
+        continue;
+      }
+      // 只配对工具生成的独立目录标记，嵌套 HTML 和不完整标签维持原样。
+      if (type == 'html_block' && _top.type == 'doc' &&
+          value.trim() == '<div data-theme-toc="true">') {
+        final end = tokens.indexWhere((item) => item['type'] == 'html_block', i + 1);
+        if (end > i + 1 && (tokens[end]['content'] as String?)?.trim() == '</div>') {
+          _open('toc');
+          _parse(tokens.sublist(i + 1, end));
+          _close();
+          i = end;
+          continue;
+        }
+      }
       if (type == 'code_block' ||
           type == 'fence' ||
           type == 'html_block' ||
@@ -808,7 +828,9 @@ class SemanticTokenParser {
             continue;
           }
           final attrs = _sourceAttrs(t);
-          if (base == 'blockquote' && _attr(t, 'data-ai-generated') == 'true') attrs['ai'] = true;
+          if (base == 'blockquote' && _attr(t, 'data-ai-generated') == 'true') {
+            attrs['ai'] = true;
+          }
           if (base == 'footnote') {
             attrs.addAll(Map<String, dynamic>.from(t['meta'] as Map? ?? {}));
           }

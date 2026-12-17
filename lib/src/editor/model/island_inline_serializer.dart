@@ -203,6 +203,8 @@ String serializeIslandInlines(
       case FootnoteRefRun(:final number, :final markdownLabel):
         // 引用标签与定义一致，显示编号不受用户命名影响。
         buf.write('[^${markdownLabel ?? number}]');
+      case ChecklistRun(:final markdown):
+        buf.write(markdown);
       case LocalDateRun():
         buf.write(serializeLocalDate(n));
       case ColoredRun():
@@ -236,7 +238,8 @@ String serializeIslandInlines(
           InlineStyleKind.small => '<small>$inner</small>',
           InlineStyleKind.big => '<big>$inner</big>',
           InlineStyleKind.mark => '<mark>$inner</mark>',
-          InlineStyleKind.monospace => '<kbd>$inner</kbd>',
+          InlineStyleKind.kbd => '<kbd>$inner</kbd>',
+          InlineStyleKind.monospace => '<samp>$inner</samp>',
         });
       case ClickCountRun():
         break; // 服务端注入的展示节点,raw 里不存在

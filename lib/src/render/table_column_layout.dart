@@ -36,6 +36,8 @@ String extractTableCellPlainText(
           } else if (name.isNotEmpty) {
             buf.write(':$name:');
           }
+        case ChecklistRun(:final markdown):
+          buf.write(normalizeEmojiToChar ? '汉' : markdown);
         case LocalDateRun(:final fallbackText):
           buf.write(fallbackText);
         case ClickCountRun(:final count):

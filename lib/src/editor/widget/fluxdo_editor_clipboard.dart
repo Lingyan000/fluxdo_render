@@ -89,6 +89,7 @@ class FluxdoEditorContentActions {
   /// 按全局鼠标位置打开对象菜单。
   void showObjectMenuAt(Offset position) => _state?._onSecondaryTapUp(
     TapUpDetails(globalPosition: position, kind: PointerDeviceKind.mouse),
+    objectsOnly: true,
   );
 
   /// 按需测量当前可视绘制区域的全局矩形集合。
@@ -101,6 +102,10 @@ class FluxdoEditorContentActions {
       _state?._computeObjectSelection();
 
   void continueAfterDocument() => _state?._continueAfterDocument();
+
+  /// 供宿主把行内编辑浮层定位在编号或徽标旁。
+  Rect? atomBounds(String blockId, int offset) =>
+      _state?._atomBounds(blockId, offset);
 
   /// 返回目标对象所在外层块/容器的全局边界矩形。
   Rect? objectBounds(EditorObjectTarget target) {

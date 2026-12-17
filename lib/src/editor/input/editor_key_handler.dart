@@ -13,6 +13,7 @@ import 'package:flutter/widgets.dart';
 
 import '../model/editable_text_content.dart' show MarkKind;
 import '../model/editor_state.dart';
+import 'editor_shortcut.dart';
 
 /// 处理结果由调用方(FluxdoEditor 的 Focus.onKeyEvent)透传给框架。
 ///
@@ -273,113 +274,120 @@ KeyEventResult handleEditorKeyEvent(
       } else if (!shift) {
         state.jumpOutOfIrClosingDelimiter();
       }
-    // ---- 格式快捷键 ----
-    case LogicalKeyboardKey.keyB when primary && !shift && !alt:
-      state.toggleMark(MarkKind.strong);
-      onEdited();
-    case LogicalKeyboardKey.keyI when primary && !shift && !alt:
-      state.toggleMark(MarkKind.em);
-      onEdited();
-    case LogicalKeyboardKey.keyU when primary && !shift && !alt:
-      state.toggleMark(MarkKind.underline);
-      onEdited();
-    case LogicalKeyboardKey.keyE when primary && !shift && !alt:
-      if (onFormatCode != null) {
-        onFormatCode();
-      } else {
-        state.toggleMark(MarkKind.inlineCode);
-        onEdited();
-      }
-    case LogicalKeyboardKey.keyX when primary && shift && !alt:
-      state.toggleMark(MarkKind.lineThrough);
-      onEdited();
-    case LogicalKeyboardKey.backslash when primary && !shift && !alt:
-      state.clearFormatting();
-      onEdited();
-    case LogicalKeyboardKey.underscore when primary && shift && !alt:
-    case LogicalKeyboardKey.minus when primary && shift && !alt:
-      if (onInsertHorizontalRule != null) {
-        onInsertHorizontalRule();
-      } else {
-        handled = false;
-      }
-    // Ctrl+M 跨平台切换富文本/源码（macOS 亦用 Ctrl+M，避免与 Cmd+M 最小化冲突）
-    case LogicalKeyboardKey.keyM when ctrl && !meta && !shift && !alt:
-      if (onToggleEditorMode != null) {
-        onToggleEditorMode();
-      } else {
-        handled = false;
-      }
-    // 块级格式(对齐 Discourse composer toolbar 键位):
-    // Cmd/Ctrl+Shift+7/8/9 列表与引用、Cmd/Ctrl+Alt+0..6 段落/标题。
-    case LogicalKeyboardKey.digit7 when primary && shift && !alt:
-      state.toggleList(ordered: true);
-      onEdited();
-    case LogicalKeyboardKey.digit8 when primary && shift && !alt:
-      state.toggleList(ordered: false);
-      onEdited();
-    case LogicalKeyboardKey.digit9 when primary && shift && !alt:
-      state.toggleQuote();
-      onEdited();
-    case LogicalKeyboardKey.digit0 when primary && alt && !shift:
-      state.setHeading(null);
-      onEdited();
-    case LogicalKeyboardKey.digit1 when primary && alt && !shift:
-      state.setHeading(1);
-      onEdited();
-    case LogicalKeyboardKey.digit2 when primary && alt && !shift:
-      state.setHeading(2);
-      onEdited();
-    case LogicalKeyboardKey.digit3 when primary && alt && !shift:
-      state.setHeading(3);
-      onEdited();
-    case LogicalKeyboardKey.digit4 when primary && alt && !shift:
-      state.setHeading(4);
-      onEdited();
-    case LogicalKeyboardKey.digit5 when primary && alt && !shift:
-      state.setHeading(5);
-      onEdited();
-    case LogicalKeyboardKey.digit6 when primary && alt && !shift:
-      state.setHeading(6);
-      onEdited();
-    // ---- 剪贴板 ----
-    case LogicalKeyboardKey.keyC when primary && !shift && !alt:
-      if (onClipboardCopy == null) {
-        handled = false;
-      } else {
-        onClipboardCopy();
-      }
-    case LogicalKeyboardKey.keyX when primary && !shift && !alt:
-      if (onClipboardCut == null) {
-        handled = false;
-      } else {
-        onClipboardCut();
-      }
-    case LogicalKeyboardKey.keyV when primary && shift && !alt:
-      if (onClipboardPastePlainText == null) {
-        handled = false;
-      } else {
-        onClipboardPastePlainText();
-      }
-    case LogicalKeyboardKey.keyV when primary && !shift && !alt:
-      if (onClipboardPaste == null) {
-        handled = false;
-      } else {
-        onClipboardPaste();
-      }
-    case LogicalKeyboardKey.keyA when primary && !shift && !alt:
-      state.selectAll();
-    case LogicalKeyboardKey.keyZ when primary && shift && !alt:
-      state.redo();
-      onEdited();
-    case LogicalKeyboardKey.keyZ when primary && !shift && !alt:
-      state.undo();
-      onEdited();
-    case LogicalKeyboardKey.keyY when !isMac && primary && !shift && !alt:
-      state.redo();
-      onEdited();
     default:
-      handled = false;
+      final command = EditorShortcut.match(
+        event.logicalKey,
+        primary: primary,
+        shift: shift,
+        alt: alt,
+        ctrl: ctrl,
+        meta: meta,
+        isMac: isMac,
+      );
+      switch (command) {
+        // ---- 格式快捷键 ----
+        case EditorShortcut.bold:
+          state.toggleMark(MarkKind.strong);
+          onEdited();
+        case EditorShortcut.italic:
+          state.toggleMark(MarkKind.em);
+          onEdited();
+        case EditorShortcut.underline:
+          state.toggleMark(MarkKind.underline);
+          onEdited();
+        case EditorShortcut.inlineCode:
+          if (onFormatCode != null) {
+            onFormatCode();
+          } else {
+            state.toggleMark(MarkKind.inlineCode);
+            onEdited();
+          }
+        case EditorShortcut.strikethrough:
+          state.toggleMark(MarkKind.lineThrough);
+          onEdited();
+        case EditorShortcut.clearFormatting:
+          state.clearFormatting();
+          onEdited();
+        case EditorShortcut.hr:
+          if (onInsertHorizontalRule != null) {
+            onInsertHorizontalRule();
+          } else {
+            handled = false;
+          }
+        // 跨平台模式切换，保留系统最小化快捷键。
+        case EditorShortcut.switchEditorMode:
+          if (onToggleEditorMode != null) {
+            onToggleEditorMode();
+          } else {
+            handled = false;
+          }
+        // 块级格式。
+        case EditorShortcut.numberedList:
+          state.toggleList(ordered: true);
+          onEdited();
+        case EditorShortcut.bulletList:
+          state.toggleList(ordered: false);
+          onEdited();
+        case EditorShortcut.quote:
+          state.toggleQuote();
+          onEdited();
+        case EditorShortcut.paragraph:
+          state.setHeading(null);
+          onEdited();
+        case EditorShortcut.heading1:
+          state.setHeading(1);
+          onEdited();
+        case EditorShortcut.heading2:
+          state.setHeading(2);
+          onEdited();
+        case EditorShortcut.heading3:
+          state.setHeading(3);
+          onEdited();
+        case EditorShortcut.heading4:
+          state.setHeading(4);
+          onEdited();
+        case EditorShortcut.heading5:
+          state.setHeading(5);
+          onEdited();
+        case EditorShortcut.heading6:
+          state.setHeading(6);
+          onEdited();
+        // ---- 剪贴板 ----
+        case EditorShortcut.copy:
+          if (onClipboardCopy == null) {
+            handled = false;
+          } else {
+            onClipboardCopy();
+          }
+        case EditorShortcut.cut:
+          if (onClipboardCut == null) {
+            handled = false;
+          } else {
+            onClipboardCut();
+          }
+        case EditorShortcut.pastePlainText:
+          if (onClipboardPastePlainText == null) {
+            handled = false;
+          } else {
+            onClipboardPastePlainText();
+          }
+        case EditorShortcut.paste:
+          if (onClipboardPaste == null) {
+            handled = false;
+          } else {
+            onClipboardPaste();
+          }
+        case EditorShortcut.selectAll:
+          state.selectAll();
+        case EditorShortcut.redo:
+          state.redo();
+          onEdited();
+        case EditorShortcut.undo:
+          state.undo();
+          onEdited();
+        case null:
+          handled = false;
+      }
   }
   if (handled) return KeyEventResult.handled;
 

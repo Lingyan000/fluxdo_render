@@ -32,6 +32,7 @@ import 'package:material_ui/material_ui.dart';
 import '../config/typography_spec.dart';
 import '../node/inline_node.dart';
 import '../render/content_tap_target.dart';
+import 'keycap.dart';
 import 'paragraph_layout_data.dart';
 import 'soft_break.dart';
 import '../render/emoji_handler.dart';
@@ -195,6 +196,7 @@ class _FlattenPass {
     required this.mathInlineBuilder,
     required this.onDownloadAttachment,
     required this.emojiBaseSize,
+    required this.documentOrder,
     required this.baseFontFamily,
     required this.totalImagesInPost,
     required this.context,
@@ -211,6 +213,8 @@ class _FlattenPass {
   final MathInlineBuilder? mathInlineBuilder;
   final AttachmentDownloadHandler? onDownloadAttachment;
   final double emojiBaseSize;
+  final int documentOrder;
+  int spoilerIndex = 0;
   final String? baseFontFamily;
   final int totalImagesInPost;
 
@@ -237,7 +241,16 @@ class _FlattenPass {
 }
 
 class InlineFlattener {
-  const InlineFlattener();
+  const InlineFlattener({
+    this.canToggleChecklist = false,
+    this.editFootnotes = false,
+  });
+
+  /// 在编辑器中，脚注由外层文本手势接管，避免和阅读弹窗争抢点击。
+  final bool editFootnotes;
+
+  /// 仅编辑器接管复选框点击，正文和预览保持只读。
+  final bool canToggleChecklist;
 
   /// 把 inline 节点列表压平,根 span 用 baseStyle 作 fallback。
   ///
@@ -269,6 +282,7 @@ class InlineFlattener {
     MathInlineBuilder? mathInlineBuilder,
     AttachmentDownloadHandler? onDownloadAttachment,
     int totalImagesInPost = 0,
+    int documentOrder = 0,
     BuildContext? context,
     ThemeData? typographyTheme,
   }) {
@@ -282,6 +296,7 @@ class InlineFlattener {
       mathInlineBuilder: mathInlineBuilder,
       onDownloadAttachment: onDownloadAttachment,
       emojiBaseSize: baseStyle.fontSize ?? 14,
+      documentOrder: documentOrder,
       baseFontFamily: baseStyle.fontFamily,
       totalImagesInPost: totalImagesInPost,
       context: context,
@@ -390,6 +405,14 @@ class InlineFlattener {
       // 必须排在 TextRun 之前(子类,switch 按序匹配)。IR 隐藏定界符绝不产出
       // 任何可见字符(正常路径已在 flatten/_build 跳过，此处仅作穷尽兜底)。
       HiddenSyntaxRun() => const TextSpan(),
+      // 连接符本身宽度为零，正好点在两字之间时无法命中链接。
+      KeycapPad(:final text) => TextSpan(
+        text: text,
+        style: node == kKeycapJoiner
+            ? const TextStyle(letterSpacing: 0.5)
+            : null,
+        recognizer: inheritedRecognizer,
+      ),
       // 淡色字面定界符:
       // 清 fontWeight/fontStyle(定界符本身不吃 mark 样式 —— `**` 不加粗、
       // `*` 不斜),颜色用 toInlines 传入的 delimiter color(主题 outline)。
@@ -516,16 +539,21 @@ class InlineFlattener {
             ? _buildMentionTextSpan(node, p)
             : _buildMentionSpan(node, p),
       ImageRun() => _buildImageSpan(
-          node,
-          p,
-          inheritedRecognizer: inheritedRecognizer,
-        ),
-      SpoilerRun(:final children) => _buildSpoilerSpan(children, p, inheritedColor),
+        node,
+        p,
+        inheritedRecognizer: inheritedRecognizer,
+      ),
+      SpoilerRun(:final children) => _buildSpoilerSpan(
+        children,
+        p,
+        inheritedColor,
+      ),
       FootnoteRefRun() => _buildFootnoteRefSpan(
         node,
         p.footnoteHandler,
         p.emojiBaseSize,
       ),
+      ChecklistRun() => _buildChecklistSpan(node, p),
       LocalDateRun() => _buildLocalDateSpan(
         node,
         p.localDateBuilder,
@@ -534,6 +562,27 @@ class InlineFlattener {
       ClickCountRun() => _buildClickCountSpan(node),
       MathInlineRun() => _buildMathInlineSpan(node, p.mathInlineBuilder),
     };
+  }
+
+  WidgetSpan _buildChecklistSpan(ChecklistRun node, _FlattenPass p) {
+    final icon = Semantics(
+      checked: node.checked,
+      child: Icon(
+        node.checked
+            ? Icons.check_box_rounded
+            : Icons.check_box_outline_blank_rounded,
+        size: p.emojiBaseSize * 1.2,
+        color: node.checked && !node.permanent
+            ? p.typographyTheme?.colorScheme.primary
+            : p.typographyTheme?.colorScheme.onSurfaceVariant,
+      ),
+    );
+    return WidgetSpan(
+      alignment: PlaceholderAlignment.middle,
+      child: canToggleChecklist && !node.permanent
+          ? MouseRegion(cursor: SystemMouseCursors.click, child: icon)
+          : icon,
+    );
   }
 
   /// hashtag 药丸:图标 + 名称,外面包一层圆角底(对齐网页端 cooked 的
@@ -796,8 +845,8 @@ class InlineFlattener {
     );
   }
 
-  /// 行内样式标签渲染(对齐 fwfh core_widget_factory 默认值)。
-  /// - TextSpan 类(underline/lineThrough/small/big/mark/monospace):随文换行、
+  /// 行内样式标签渲染。
+  /// - TextSpan 类(underline/lineThrough/small/big/mark/monospace/kbd):随文换行、
   ///   可选区,用 `TextStyle` 合并。
   /// - WidgetSpan 类(superscript/subscript):小字号 + `Transform` 垂直偏移,
   ///   占 1 ￼(projection 原子,见 projection_builder)。
@@ -812,12 +861,23 @@ class InlineFlattener {
     Color? inheritedColor,
   }) {
     final emojiBaseSize = p.emojiBaseSize;
-    List<InlineSpan> buildChildren() => _build(
-      children,
+    List<InlineSpan> buildChildren([List<InlineNode>? content]) => _build(
+      content ?? children,
       p,
       inheritedRecognizer: inheritedRecognizer,
       inheritedColor: inheritedColor,
     );
+
+    // 按键保留原来的文字和手势，底色与边框按排版后的区间绘制。
+    if (kind == InlineStyleKind.kbd) {
+      final content = keycapInlines(children);
+      return TextSpan(
+        style: content == null
+            ? null
+            : TextStyle(fontSize: emojiBaseSize * 0.875),
+        children: buildChildren(content),
+      );
+    }
 
     // 上/下标:小字号 + 垂直偏移(WidgetSpan)。对齐 fwfh:0.833x + super/sub。
     if (kind == InlineStyleKind.superscript ||
@@ -849,13 +909,12 @@ class InlineFlattener {
             ? const Color(0x40FACC15)
             : const Color(0x55FACC15),
       ),
-      // kbd/samp/tt:等宽字体,不带底色(fwfh/legacy 同款只给字体;
-      // 硬编码浅灰底在深色主题下是刺眼白块,阅读端视觉变更须单独拍板)。
       InlineStyleKind.monospace => const TextStyle(
           fontFamily: 'FiraCode',
           fontFamilyFallback: ['monospace', 'Menlo', 'Courier'],
         ),
-      // sup/sub 已在上面处理,这里不会到。
+      // 按键和上下标已在上面处理。
+      InlineStyleKind.kbd ||
       InlineStyleKind.superscript ||
       InlineStyleKind.subscript =>
         const TextStyle(),
@@ -1176,10 +1235,12 @@ class InlineFlattener {
   ) {
     // 子节点提前 flatten 成 InlineSpan list,避免 _SpoilerInlineWidget
     // 内部还要依赖 InlineFlattener
+    // 同一段中相同文案的剧透也要独立，嵌套时按源码先后分配序号。
+    final nodeId = (p.documentOrder, p.spoilerIndex++);
     final spans = _build(children, p, inheritedColor: inheritedColor);
     return WidgetSpan(
       alignment: PlaceholderAlignment.middle,
-      child: _SpoilerInlineWidget(spans: spans),
+      child: _SpoilerInlineWidget(nodeId: nodeId, spans: spans),
     );
   }
 
@@ -1196,7 +1257,7 @@ class InlineFlattener {
       alignment: PlaceholderAlignment.middle,
       child: _FootnoteRefWidget(
         node: node,
-        handler: footnoteHandler,
+        handler: editFootnotes ? null : footnoteHandler,
         fontSize: baseSize * 0.75,
       ),
     );
@@ -1211,16 +1272,13 @@ class _FootnoteRefWidget extends StatelessWidget {
     required this.fontSize,
   });
   final FootnoteRefRun node;
-  final FootnoteTapHandler handler;
+  final FootnoteTapHandler? handler;
   final double fontSize;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return ContentTapTarget(
-      onTap: () => handler(context, node.fnId, node.contentHtml),
-      behavior: HitTestBehavior.opaque,
-      child: Padding(
+    final label = Padding(
         padding: const EdgeInsets.symmetric(horizontal: 2),
         child: Transform.translate(
           offset: const Offset(0, -3),
@@ -1236,14 +1294,23 @@ class _FootnoteRefWidget extends StatelessWidget {
             ),
           ),
         ),
-      ),
+      );
+    final onTap = handler;
+    if (onTap == null) {
+      return MouseRegion(cursor: SystemMouseCursors.click, child: label);
+    }
+    return ContentTapTarget(
+      onTap: () => onTap(context, node.fnId, node.contentHtml),
+      behavior: HitTestBehavior.opaque,
+      child: label,
     );
   }
 }
 
 /// 行内 spoiler 揭示交互 widget。
 class _SpoilerInlineWidget extends StatefulWidget {
-  const _SpoilerInlineWidget({required this.spans});
+  const _SpoilerInlineWidget({required this.nodeId, required this.spans});
+  final (int, int) nodeId;
   final List<InlineSpan> spans;
 
   @override
@@ -1258,8 +1325,8 @@ class _SpoilerInlineWidgetState extends State<_SpoilerInlineWidget>
   @override
   void initState() {
     super.initState();
-    initSpoilerTicker();
-    _initShader();
+    initSpoilerTicker(widget.nodeId);
+    if (!spoilerRevealed) _initShader();
   }
 
   void _initShader() {

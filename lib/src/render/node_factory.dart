@@ -25,6 +25,7 @@ import '../flatten/inline_flattener.dart';
 import '../node/node.dart';
 import '../selection/projection.dart';
 import '../widget/heading_anchor.dart';
+import '../widget/render_interaction_state.dart';
 import 'block_spacing.dart';
 import 'block_text_styles.dart';
 import 'cached_paragraph_text.dart' show ParagraphEnv;
@@ -78,6 +79,9 @@ typedef TableFullscreenHandler = void Function(
   NodeFactory cellFactory,
 );
 
+/// 站点扩展的配置与数据由宿主展示。
+typedef PluginBlockBuilder = Widget Function(BuildContext context, PluginBlockNode node);
+
 class NodeFactory {
   NodeFactory({
     InlineFlattener? inlineFlattener,
@@ -87,6 +91,7 @@ class NodeFactory {
     this.imageContentBuilder,
     this.codeBlockHighlighter,
     this.codeBlockBuilder,
+    this.pluginBlockBuilder,
     this.codeBlockCardBuilder,
     this.quoteAvatarBuilder,
     this.quoteCardBuilder,
@@ -179,6 +184,7 @@ class NodeFactory {
   /// 代码块整块 override,主项目注入(mermaid 等语言整块换成图表容器)。
   /// 返回 null / 不传时走默认代码块外壳 + [codeBlockHighlighter]。
   final CodeBlockBuilder? codeBlockBuilder;
+  final PluginBlockBuilder? pluginBlockBuilder;
 
   /// 代码块自定义卡片外壳(保留字符级选区),由宿主注入自定义顶栏/底色/交互。
   /// 返回 null / 不传时走子包默认代码块外壳。
@@ -298,6 +304,7 @@ class NodeFactory {
       imageContentBuilder: imageContentBuilder,
       codeBlockHighlighter: codeBlockHighlighter,
       codeBlockBuilder: codeBlockBuilder,
+      pluginBlockBuilder: pluginBlockBuilder,
       codeBlockCardBuilder: codeBlockCardBuilder,
       quoteAvatarBuilder: quoteAvatarBuilder,
       quoteCardBuilder: quoteCardBuilder,
@@ -544,6 +551,8 @@ class NodeFactory {
       ),
       HorizontalRuleNode() => buildHorizontalRule(context, node),
       BlankLineNode() => buildBlankLine(context, node),
+      PluginBlockNode() => pluginBlockBuilder?.call(context, node) ??
+          Text(node.attributes['name'] ?? node.attributes['group'] ?? node.kind.name),
       CodeBlockNode() => buildCodeBlock(context, node),
       QuoteCardNode() => buildQuoteCard(context, node),
       SpoilerBlockNode() => buildSpoilerBlock(context, node),
@@ -786,11 +795,20 @@ class NodeFactory {
         crossAxisAlignment: CrossAxisAlignment.start,
       ),
     };
+    // 紧凑列表直接存行内内容，宽松列表则包在首段中。
+    final firstBlock = (blocks ?? children)?.firstOrNull;
+    final leading = hasInline
+        ? item.inlines.firstOrNull
+        : firstBlock is ParagraphNode
+        ? firstBlock.inlines.firstOrNull
+        : null;
     final marked = HtmlListItem(
       textDirection: Directionality.of(context),
       textAlign: hasInline ? list.textAlign : null,
       markerGap: baseStyle.fontSize! * typographySpec.listMarkerGapEm,
-      marker: _buildMarker(list, index, markerStyle, markerColor),
+      marker: !list.ordered && leading is ChecklistRun
+          ? null
+          : _buildMarker(list, index, markerStyle, markerColor),
       child: content,
     );
     if (!hasInline || children == null) return marked;
@@ -1192,15 +1210,10 @@ class NodeFactory {
         : custom(context, node, layout, quoteBodyStyle);
   }
 
-  /// 块级 spoiler 渲染 — `<div class="spoiler">`。
-  ///
-  /// 视觉(子包简化版,无粒子动画):
-  ///   未揭示:灰底 + 中心 "点击显示剧透" + 锁图标
-  ///   揭示后:子节点正常渲染,左边 4px primary 竖条提示"已揭示"
-  ///
-  /// 状态由 _SpoilerBlockWidget 内部管。
+  /// 块级剧透。只恢复揭示结果，遮罩动画由当前组件管理。
   Widget buildSpoilerBlock(BuildContext context, SpoilerBlockNode node) {
     return _SpoilerBlockWidget(
+      nodeId: node.id,
       child: _compactCopy().buildBlockList(context, node.children),
     );
   }
@@ -1269,6 +1282,7 @@ class NodeFactory {
   Widget buildDetails(BuildContext context, DetailsNode node) {
     if (_hasPreassignedDocOrders(node)) {
       return _DetailsWidget(
+        nodeId: node.id,
         aiGenerated: node.aiGenerated,
         summary: node.summary,
         initiallyOpen: node.initiallyOpen,
@@ -1280,6 +1294,7 @@ class NodeFactory {
     // 无预分配 docOrder 表时同步构建正文，保持原文档序。
     final eagerBody = _compactCopy().buildBlockList(context, node.children);
     return _DetailsWidget(
+      nodeId: node.id,
       aiGenerated: node.aiGenerated,
       summary: node.summary,
       initiallyOpen: node.initiallyOpen,
@@ -1373,6 +1388,7 @@ class NodeFactory {
 
     if (foldable != null && bodyWidget != null) {
       return _FoldableCalloutWidget(
+        nodeId: node.id,
         config: config,
         titleWidget: titleWidget,
         body: bodyWidget,
@@ -2091,9 +2107,14 @@ class _CodeBlockBody extends StatefulWidget {
 }
 
 class _CodeBlockBodyState extends State<_CodeBlockBody> {
-  final _vController = ScrollController();
-  final _hController = ScrollController();
-  final _lineNumberVController = ScrollController();
+  static final _vertical = RenderStateSlot<double>();
+  static final _horizontal = RenderStateSlot<double>();
+  late final ScrollController _vController;
+  late final ScrollController _hController;
+  late final _lineNumberVController = ScrollController(
+    initialScrollOffset: _vController.initialScrollOffset,
+    keepScrollOffset: false,
+  );
   // 代码块可视外框(限高 SizedBox)的 key —— 给选区命中裁剪用(代码内容在
   // 内部滚动容器里,RenderParagraph 是完整内容尺寸,命中需裁到这个可视框)。
   final _viewportKey = GlobalKey();
@@ -2101,6 +2122,8 @@ class _CodeBlockBodyState extends State<_CodeBlockBody> {
   @override
   void initState() {
     super.initState();
+    _vController = _vertical.controller(context, widget.documentOrder);
+    _hController = _horizontal.controller(context, widget.documentOrder);
     _vController.addListener(_syncLineNumberScroll);
   }
 
@@ -2242,7 +2265,8 @@ class _CodeBlockBodyState extends State<_CodeBlockBody> {
 
 /// 块级 spoiler 揭示交互 widget。
 class _SpoilerBlockWidget extends StatefulWidget {
-  const _SpoilerBlockWidget({required this.child});
+  const _SpoilerBlockWidget({required this.nodeId, required this.child});
+  final String nodeId;
   final Widget child;
 
   @override
@@ -2257,8 +2281,8 @@ class _SpoilerBlockWidgetState extends State<_SpoilerBlockWidget>
   @override
   void initState() {
     super.initState();
-    initSpoilerTicker();
-    _initShader();
+    initSpoilerTicker(widget.nodeId);
+    if (!spoilerRevealed) _initShader();
   }
 
   void _initShader() {
@@ -2444,12 +2468,14 @@ abstract final class FoldShiftHook {
 /// 清掉 child),节省树深 + memory。
 class _DetailsWidget extends StatefulWidget {
   const _DetailsWidget({
+    required this.nodeId,
     required this.aiGenerated,
     required this.summary,
     required this.bodyBuilder,
     required this.initiallyOpen,
   });
 
+  final String nodeId;
   final bool aiGenerated;
   final String summary;
   final WidgetBuilder bodyBuilder;
@@ -2461,6 +2487,7 @@ class _DetailsWidget extends StatefulWidget {
 
 class _DetailsWidgetState extends State<_DetailsWidget>
     with SingleTickerProviderStateMixin {
+  static final _open = RenderStateSlot<bool>();
   late bool _isOpen;
 
   /// 是否构建 body widget(展开中或动画进行中为 true)
@@ -2472,9 +2499,10 @@ class _DetailsWidgetState extends State<_DetailsWidget>
   @override
   void initState() {
     super.initState();
-    _isOpen = widget.initiallyOpen;
+    _isOpen = _open.read(context, widget.nodeId) ?? widget.initiallyOpen;
     _buildBody = _isOpen;
     _controller = AnimationController(
+      value: _isOpen ? 1 : 0,
       duration: const Duration(milliseconds: 200),
       vsync: this,
     );
@@ -2489,7 +2517,6 @@ class _DetailsWidgetState extends State<_DetailsWidget>
       parent: _controller,
       curve: Curves.easeInOut,
     );
-    if (_isOpen) _controller.value = 1.0;
   }
 
   @override
@@ -2509,6 +2536,7 @@ class _DetailsWidgetState extends State<_DetailsWidget>
   void _toggle() {
     setState(() {
       _isOpen = !_isOpen;
+      _open.write(context, widget.nodeId, _isOpen);
       if (_isOpen) {
         _buildBody = true;
         _controller.forward();
@@ -2769,12 +2797,14 @@ class _CalloutTitleRow extends StatelessWidget {
 /// - 内容用 ClipRect + Align 折叠,初始 _controller.value 按 initiallyExpanded
 class _FoldableCalloutWidget extends StatefulWidget {
   const _FoldableCalloutWidget({
+    required this.nodeId,
     required this.config,
     required this.titleWidget,
     required this.body,
     required this.initiallyExpanded,
   });
 
+  final String nodeId;
   final _CalloutConfig config;
   final Widget titleWidget;
   final Widget body;
@@ -2786,6 +2816,7 @@ class _FoldableCalloutWidget extends StatefulWidget {
 
 class _FoldableCalloutWidgetState extends State<_FoldableCalloutWidget>
     with SingleTickerProviderStateMixin {
+  static final _open = RenderStateSlot<bool>();
   late bool _expanded;
   late AnimationController _controller;
   late Animation<double> _iconTurns;
@@ -2794,8 +2825,9 @@ class _FoldableCalloutWidgetState extends State<_FoldableCalloutWidget>
   @override
   void initState() {
     super.initState();
-    _expanded = widget.initiallyExpanded;
+    _expanded = _open.read(context, widget.nodeId) ?? widget.initiallyExpanded;
     _controller = AnimationController(
+      value: _expanded ? 1 : 0,
       duration: const Duration(milliseconds: 200),
       vsync: this,
     );
@@ -2806,7 +2838,6 @@ class _FoldableCalloutWidgetState extends State<_FoldableCalloutWidget>
       end: 0.5,
     ).animate(CurvedAnimation(parent: _controller, curve: Curves.easeIn));
     _heightFactor = CurvedAnimation(parent: _controller, curve: Curves.easeIn);
-    if (_expanded) _controller.value = 1.0;
   }
 
   @override
@@ -2819,6 +2850,7 @@ class _FoldableCalloutWidgetState extends State<_FoldableCalloutWidget>
   void _toggle() {
     setState(() {
       _expanded = !_expanded;
+      _open.write(context, widget.nodeId, _expanded);
       if (_expanded) {
         _controller.forward();
       } else {
@@ -3171,7 +3203,7 @@ const int _kTableTopFootnoteMinRows = 9;
 ///
 /// childFactory 是 NodeFactory 的 compact 副本(消除 cell 内 paragraph
 /// 多余 margin),build cell 时用它递归 build cell.children。
-class _TableWidget extends StatelessWidget {
+class _TableWidget extends StatefulWidget {
   const _TableWidget({
     required this.node,
     required this.childFactory,
@@ -3180,6 +3212,23 @@ class _TableWidget extends StatelessWidget {
   final TableNode node;
   final NodeFactory childFactory;
   final TableFullscreenHandler? onOpenFullscreen;
+
+  @override
+  State<_TableWidget> createState() => _TableWidgetState();
+}
+
+class _TableWidgetState extends State<_TableWidget> {
+  static final _vertical = RenderStateSlot<double>();
+  ScrollController? _rows;
+
+  TableNode get node => widget.node;
+  NodeFactory get childFactory => widget.childFactory;
+
+  @override
+  void dispose() {
+    _rows?.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -3240,6 +3289,7 @@ class _TableWidget extends StatelessWidget {
           rowsContent = SizedBox(
             height: maxHeight,
             child: ListView.builder(
+              controller: _rows ??= _vertical.controller(context, node.id),
               itemCount: bodyRows.length,
               itemBuilder: (ctx, i) => _buildRow(
                 ctx,
@@ -3420,7 +3470,7 @@ class _TableWidget extends StatelessWidget {
         enabled: !childFactory.screenshotMode,
         child: scrollChild,
       );
-      final fullscreenHandler = onOpenFullscreen;
+      final fullscreenHandler = widget.onOpenFullscreen;
       if (fullscreenHandler == null || childFactory.screenshotMode) {
         return scrollWidget;
       }
@@ -3690,8 +3740,10 @@ class _HorizontalScrollEdgeFade extends StatefulWidget {
 }
 
 class _HorizontalScrollEdgeFadeState extends State<_HorizontalScrollEdgeFade> {
+  static final _horizontal = RenderStateSlot<double>();
   late final ScrollController _controller =
-      widget.link?.controller() ?? ScrollController();
+      widget.link?.controller() ??
+      _horizontal.controller(context, widget.node.id);
 
   @override
   void dispose() {

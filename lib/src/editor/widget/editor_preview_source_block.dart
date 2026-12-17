@@ -62,8 +62,7 @@ bool isPreviewSourceIslandNode(BlockNode node) {
   if (node is MathBlockNode) return true;
   if (node is CodeBlockNode) {
     if (node.rawHtml) return true;
-    final lang = node.language?.trim().toLowerCase() ?? '';
-    if (lang == 'mermaid' || lang.startsWith('mermaid ')) return true;
+    return node.isDiagram;
   }
   return false;
 }
@@ -80,8 +79,8 @@ String previewSourceTitleForNode(BlockNode node) {
   if (node is MathBlockNode) return '公式';
   if (node is CodeBlockNode) {
     if (node.rawHtml) return 'HTML 源码';
-    final lang = node.language?.trim().toLowerCase() ?? '';
-    if (lang == 'mermaid' || lang.startsWith('mermaid ')) return 'Mermaid 图表';
+    if (node.graphvizEngine != null) return 'Graphviz';
+    if (node.isMermaid) return 'Mermaid 图表';
   }
   return '源码块';
 }
@@ -91,8 +90,7 @@ String? previewSourceLanguageForNode(BlockNode node) {
   if (node is MathBlockNode) return 'latex';
   if (node is CodeBlockNode) {
     if (node.rawHtml) return 'html';
-    final lang = node.language?.trim().toLowerCase() ?? '';
-    if (lang == 'mermaid' || lang.startsWith('mermaid ')) return 'mermaid';
+    if (node.isMermaid) return 'mermaid';
     return node.language;
   }
   return null;
@@ -105,6 +103,8 @@ class EditorPreviewSourceBlock extends StatefulWidget {
     required this.source,
     required this.onCommit,
     this.previewChild,
+    this.draftPreviewBuilder,
+    this.interactivePreview = false,
     this.title = '',
     this.language,
     this.selected = false,
@@ -125,6 +125,10 @@ class EditorPreviewSourceBlock extends StatefulWidget {
 
   /// 展示态与编辑态下方冻结区共用的预览子树；为 null 时回退使用 [highlightBuilder] 或等宽纯文本。
   final Widget? previewChild;
+  final Widget? Function(TextEditingController draft)? draftPreviewBuilder;
+
+  /// 展示态图表可自行响应缩放与重试，编辑时保持预览区只读。
+  final bool interactivePreview;
 
   /// 异步提交回调：返回 true 表示宿主已接受并替换，组件切回预览态；
   /// 返回 false 时保留编辑态与当前草稿不丢内容。
@@ -808,6 +812,7 @@ class _EditorPreviewSourceBlockState extends State<EditorPreviewSourceBlock>
     return SelectionScope(
       controller: _inertController,
       child: AbsorbPointer(
+        absorbing: _editing || !widget.interactivePreview,
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 28),
           child: Align(alignment: Alignment.centerLeft, child: content),
@@ -975,7 +980,8 @@ class _EditorPreviewSourceBlockState extends State<EditorPreviewSourceBlock>
       );
     }
 
-    // 编辑态：上方等宽高亮源码输入框 + 下方冻结态预览，整体置于自管交互区。
+    // 编辑态只更新支持实时预览的块，避免其他内容每次按键都重新排版。
+    final live = widget.draftPreviewBuilder?.call(_controller);
     final frozen = _buildIsolatedPreview(
       context,
       _frozenPreview ?? widget.previewChild,
@@ -1113,8 +1119,9 @@ class _EditorPreviewSourceBlockState extends State<EditorPreviewSourceBlock>
                             focusNode: _focusNode,
                             enabled: !_committing,
                             style: codeStyle,
-                            maxLines: null,
-                            minLines: 3,
+                            // 图表上方的源码框在换行时保持稳定，长源码内部滚动。
+                            maxLines: live == null ? null : 5,
+                            minLines: live == null ? 3 : 5,
                             decoration: const InputDecoration(
                               filled: false,
                               isDense: true,
@@ -1132,7 +1139,7 @@ class _EditorPreviewSourceBlockState extends State<EditorPreviewSourceBlock>
                     ),
                   ),
                 ),
-                // 下方冻结态预览（不随每击键重算高度）
+                // 预览与正文的选区、手势隔离。
                 Container(
                   key: kPreviewSourceFrozenPreviewKey,
                   decoration: BoxDecoration(
@@ -1144,7 +1151,9 @@ class _EditorPreviewSourceBlockState extends State<EditorPreviewSourceBlock>
                     ),
                   ),
                   padding: const EdgeInsets.fromLTRB(10, 6, 10, 8),
-                  child: Column(
+                  child: live != null
+                      ? _buildIsolatedPreview(context, live, codeStyle)
+                      : Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     mainAxisSize: MainAxisSize.min,
                     children: [

@@ -73,7 +73,7 @@ enum MarkKind {
   size,
 
   /// 其余 HTML 样式标签(`<small>`/`<big>`/`<mark>`/`<sup>`/`<sub>`/
-  /// `<kbd>`)→ StyledRun(InlineStyleKind.X)。同 underline 一样纯样式、
+  /// `<samp>`/`<tt>`/`<kbd>`)→ StyledRun(InlineStyleKind.X)。同 underline 一样纯样式、
   /// 无 attr,mark 化道理相同。
   smallStyle,
   bigStyle,
@@ -81,10 +81,14 @@ enum MarkKind {
   superscript,
   subscript,
   monospaceStyle,
+  kbd,
 }
 
 /// [MarkKind] 的属性推导扩展（穷尽 switch，新增枚举项时编译期强制声明）。
 extension MarkKindProperties on MarkKind {
+  /// 相邻按键即使样式相同，也分别代表一次输入。
+  bool get mergesAdjacent => this != MarkKind.kbd;
+
   /// 该样式是否依赖 [MarkSpan.attr] 承载语义值。
   ///
   /// 依赖 attr 的样式不参与无参数的 pending 样式集（[EditableTextContent.marksAt]
@@ -107,12 +111,13 @@ extension MarkKindProperties on MarkKind {
         MarkKind.markStyle ||
         MarkKind.superscript ||
         MarkKind.subscript ||
+        MarkKind.kbd ||
         MarkKind.monospaceStyle =>
           false,
       };
 }
 
-/// [MarkKind] ↔ [InlineStyleKind] 双向映射(纯样式类,无 attr 的那六个)。
+/// [MarkKind] ↔ [InlineStyleKind] 双向映射。
 InlineStyleKind? _styleKindFor(MarkKind kind) => switch (kind) {
       MarkKind.smallStyle => InlineStyleKind.small,
       MarkKind.bigStyle => InlineStyleKind.big,
@@ -120,6 +125,7 @@ InlineStyleKind? _styleKindFor(MarkKind kind) => switch (kind) {
       MarkKind.superscript => InlineStyleKind.superscript,
       MarkKind.subscript => InlineStyleKind.subscript,
       MarkKind.monospaceStyle => InlineStyleKind.monospace,
+      MarkKind.kbd => InlineStyleKind.kbd,
       _ => null,
     };
 
@@ -132,6 +138,7 @@ MarkKind? _markKindFor(InlineStyleKind kind) => switch (kind) {
       InlineStyleKind.superscript => MarkKind.superscript,
       InlineStyleKind.subscript => MarkKind.subscript,
       InlineStyleKind.monospace => MarkKind.monospaceStyle,
+      InlineStyleKind.kbd => MarkKind.kbd,
     };
 
 /// 一段样式区间 `[start, end)`(扁平文本坐标)。
@@ -211,7 +218,7 @@ class EditableTextContent {
 
   /// 构造器不变量归一化：过滤空区间、按 `(start, end)` 排序，并将严格首尾相接
   /// (`prev.end == m.start`) 且 `(kind, attr, isAutoLink)` 相同的非自动裸链 span
-  /// 合并为单段。
+  /// 合并为单段。相邻按键各自保留边界，例如 Ctrl、Shift 和句点。
   ///
   /// 严格不合并重叠区间 (`prev.end > m.start`)，以免破坏嵌套标签计数等依赖；
   /// 发生合并后重排以维持 `(start, end)` 升序不变量。
@@ -229,7 +236,7 @@ class EditableTextContent {
     final lastIndexByKey = <(MarkKind, String?, bool?), int>{};
     var merged = false;
     for (final m in sorted) {
-      if (!_isAutoBareLinkSpan(text, m)) {
+      if (m.kind.mergesAdjacent && !_isAutoBareLinkSpan(text, m)) {
         final key = (m.kind, m.attr, m.isAutoLink);
         final prevIdx = lastIndexByKey[key];
         if (prevIdx != null && out[prevIdx].end == m.start) {
@@ -388,6 +395,15 @@ class EditableTextContent {
             [...activeKinds, (MarkKind.inlineCode, null)],
             sanitizeText(text),
           );
+        case StyledRun(kind: InlineStyleKind.kbd, :final children):
+          // 一对标签对应一个按键。按叶子追加样式会把相邻按键拼成一段。
+          final start = buf.length;
+          final index = marks.length;
+          _flattenInto(children, buf, marks, atoms, softBreaks, activeKinds);
+          marks.insert(
+            index,
+            MarkSpan(start: start, end: buf.length, kind: MarkKind.kbd),
+          );
         case StyledRun(:final kind, :final children):
           final mapped = _markKindFor(kind);
           _flattenInto(
@@ -459,8 +475,8 @@ class EditableTextContent {
         case MentionRun():
           atoms[buf.length] = node;
           _appendText(buf, marks, activeKinds, kAtomChar);
+        case ChecklistRun():
         case LocalDateRun():
-          // 时间 chip:行内原子(M5;序列化写回 [date=…])
           atoms[buf.length] = node;
           _appendText(buf, marks, activeKinds, kAtomChar);
         case ImageRun():
@@ -748,6 +764,18 @@ class EditableTextContent {
     // 2. 逐片段构建
     final out = <InlineNode>[];
 
+    // 一个按键内可以有多段格式。等到标签末尾再把这些片段包在同一个框中。
+    Map<int, List<int>>? keyStartsByEnd;
+    void closeKeys(int offset) {
+      final starts = keyStartsByEnd?.remove(offset);
+      if (starts == null) return;
+      for (final start in starts.reversed) {
+        final children = out.sublist(start);
+        out.removeRange(start, out.length);
+        out.add(StyledRun(kind: InlineStyleKind.kbd, children: children));
+      }
+    }
+
     // 显形定界符:片段边界处按嵌套序发射(开定界符外层先、闭定界符
     // 内层先 —— 与序列化定序单一真相,显示形态 = raw 形态:同区间尊重
     // marks 列表序(原 DOM 嵌套方向),硬约束 kind 按 kMarkNestingOrder,
@@ -798,6 +826,7 @@ class EditableTextContent {
       final s = points[i];
       final e = points[i + 1];
       if (s >= e) continue;
+      closeKeys(s);
       appendDelimiters(s, opening: false);
       appendDelimiters(s, opening: true);
       final piece = text.substring(s, e);
@@ -840,6 +869,10 @@ class EditableTextContent {
         if (m.start > s || m.end < e) continue;
         final w = m.end - m.start;
         switch (m.kind) {
+          case MarkKind.kbd:
+            if (m.start == s) {
+              ((keyStartsByEnd ??= {})[m.end] ??= []).add(out.length);
+            }
           case MarkKind.lineThrough:
             strikeSyntax = m.attr;
           case MarkKind.strong:
@@ -891,6 +924,7 @@ class EditableTextContent {
           sizePct: sizePct,
           strongSyntax: strongSyntax, emSyntax: emSyntax, underlineSyntax: underlineSyntax, strikeSyntax: strikeSyntax));
     }
+    closeKeys(text.length);
     appendDelimiters(text.length, opening: false);
     return _applyOnlyEmoji(out);
   }
@@ -1367,8 +1401,14 @@ class EditableTextContent {
     return delete(end, text.length).delete(0, start);
   }
 
+  EditableTextContent _withMarks(List<MarkSpan> updated) => EditableTextContent(
+        text: text,
+        marks: updated,
+        atoms: atoms,
+        softBreaks: softBreaks,
+      );
+
   /// 替换 `[start, end)` 为 [replacement](IME composing 更新的主路径)。
-  /// 替换 `[start, end)` 为 [replacement]。
   ///
   /// **覆盖整个被替换区间的 mark 延续到替换文本**(主流编辑器语义:
   /// 全选一段粗体后打字仍是粗体)。没有这条,「插入剧透 → 占位文字被
@@ -1399,8 +1439,15 @@ class EditableTextContent {
               if (m.start <= start && m.end >= end) m,
           ]
         : const <MarkSpan>[];
-    var out = delete(start, end).insert(start, replacement);
+    // 单个按键和外层组合键可能同时覆盖选区。先取出，替换后按原边界
+    // 分别恢复，避免 applyMark 合并嵌套范围或拆开改了首尾的键名。
+    final separate = carried.where((m) => !m.kind.mergesAdjacent);
+    final base = separate.isEmpty
+        ? this
+        : _withMarks([for (final m in marks) if (!separate.contains(m)) m]);
+    var out = base.delete(start, end).insert(start, replacement);
     for (final m in carried) {
+      if (!m.kind.mergesAdjacent) continue;
       // 「文本即链接」的裸链接整段重建:delete+insert 各自按**自己当时
       // 覆盖的切片**联动 attr,拼不回一个整体 —— 若 carried 段再按旧
       // attr 罩回去,一个视觉链接会碎成两三段不同 href 的 mark。改为
@@ -1421,7 +1468,12 @@ class EditableTextContent {
       out = out.applyMark(start, start + replacement.length, m.kind,
           attr: m.attr, isAutoLink: m.isAutoLink);
     }
-    return out;
+    if (separate.isEmpty) return out;
+    final delta = replacement.length - (end - start);
+    return out._withMarks([
+      ...out.marks,
+      for (final m in separate) m.copyWith(end: m.end + delta),
+    ]);
   }
 
   /// 在 [offset] 处切成两半(回车分段)。
@@ -1503,7 +1555,8 @@ class EditableTextContent {
     var ne = end;
     final keep = <MarkSpan>[];
     for (final m in same) {
-      if (m.end < ns || m.start > ne) {
+      if (m.end < ns || m.start > ne ||
+          (!kind.mergesAdjacent && (m.end == ns || m.start == ne))) {
         keep.add(m);
       } else {
         if (m.start < ns) ns = m.start;
