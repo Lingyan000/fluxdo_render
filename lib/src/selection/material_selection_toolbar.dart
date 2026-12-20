@@ -12,8 +12,8 @@ const _maxVisibleRows = 4.5;
 const _buttonPadding = 12.0;
 const _listPadding = 18.0;
 
-/// 触摸和鼠标共用的 Material 划词菜单。定位按收起时的宽度计算，切换时固定靠近
-/// 选区的末端角。滚动正文只更新坐标，菜单自身的动画和滚动位置继续保留。
+/// 触摸和鼠标共用的 Material 划词菜单。展开时固定首排末端的上角或下角。
+/// 滚动正文只更新坐标，菜单自身的动画和滚动位置继续保留。
 class MaterialSelectionToolbar extends StatefulWidget {
   const MaterialSelectionToolbar({
     super.key,
@@ -104,10 +104,11 @@ class MaterialSelectionToolbarState extends State<MaterialSelectionToolbar>
       }
     }
     final metrics = _metrics!;
-    final (frame, up) = metrics.place(
+    final (:frame, :above, :opensUp) = metrics.place(
       widget.selection,
       viewport,
       fromTouch: widget.fromTouch,
+      rtl: rtl,
     );
     final row = math.min(
       metrics.rowHeight,
@@ -151,7 +152,7 @@ class MaterialSelectionToolbarState extends State<MaterialSelectionToolbar>
         ? SizedBox(height: row, width: metrics.width, child: primary)
         : _buildExpandablePanel(
             metrics: metrics,
-            up: up,
+            up: opensUp,
             height: frame.height,
             row: row,
             primary: primary,
@@ -162,7 +163,7 @@ class MaterialSelectionToolbarState extends State<MaterialSelectionToolbar>
     return Positioned.fromRect(
       rect: frame,
       child: Align(
-        alignment: up
+        alignment: opensUp
             ? AlignmentDirectional.bottomEnd
             : AlignmentDirectional.topEnd,
         child: TweenAnimationBuilder<double>(
@@ -172,9 +173,9 @@ class MaterialSelectionToolbarState extends State<MaterialSelectionToolbar>
           builder: (_, value, child) => Opacity(
             opacity: value,
             child: Transform.translate(
-              offset: Offset(0, (up ? 4 : -4) * (1 - value)),
+              offset: Offset(0, (above ? 4 : -4) * (1 - value)),
               child: Transform.scale(
-                alignment: up ? Alignment.bottomCenter : Alignment.topCenter,
+                alignment: above ? Alignment.bottomCenter : Alignment.topCenter,
                 scale: 0.955 + 0.045 * value,
                 child: child,
               ),
@@ -372,14 +373,44 @@ class _MenuMetrics {
   int get overflow => labels.length - widths.length;
   double get navigationWidth => math.min(target, maxWidth);
 
-  /// 同时考察两侧空间，首排显示时就确定展开方向，避免点开后跳到选区另一边。
-  (Rect, bool) place(Rect selection, Rect viewport, {required bool fromTouch}) {
-    final above = selection.top - 8 - viewport.top;
-    final gap = fromTouch ? TextSelectionToolbar.kHandleSize + 4 : 8.0;
-    final below = viewport.bottom - selection.bottom - gap;
-    final up =
-        above >= rowHeight * (1 + math.min(overflow, 2)) || above >= below;
-    final room = up ? above : below;
+  /// 首排相对选区的位置和列表展开方向分别计算，展开时首排所在的高度不变。
+  ({Rect frame, bool above, bool opensUp}) place(
+    Rect selection,
+    Rect viewport, {
+    required bool fromTouch,
+    required bool rtl,
+  }) {
+    final left = (selection.center.dx - width / 2)
+        .clamp(viewport.left, math.max(viewport.left, viewport.right - width))
+        .toDouble();
+    final handle = fromTouch ? TextSelectionToolbar.kHandleSize : 0.0;
+    final aboveBottom = selection.top - 8;
+    final belowTop = selection.bottom + math.max(8.0, handle + 4);
+    final aboveRoom = aboveBottom - viewport.top;
+    final belowRoom = viewport.bottom - belowTop;
+    // 长列表优先露出两项和下一项的一半，短列表只需容纳实际条目。
+    final preferredHeight = rowHeight * (1 + math.min(overflow, 2.5));
+
+    // 列表收窄后贴着首排末端。若能从文字和手柄旁边经过，即使上方
+    // 只够一行，也可将首排放在选区上方，点「更多」时原位向下展开。
+    final clearance = rtl
+        ? selection.left - (left + listWidth)
+        : left + width - listWidth - selection.right;
+    final above = aboveRoom >= rowHeight
+        ? aboveRoom >= preferredHeight ||
+              clearance >= handle ||
+              belowRoom < preferredHeight
+        : aboveRoom >= belowRoom;
+
+    // 从首排的两条边重新量可用高度。两边都放得下就远离选区展开，
+    // 否则选空间更大的一边。滚动越过临界位置时只需改变列表方向。
+    final rowTop = above ? aboveBottom - rowHeight : belowTop;
+    final upRoom = rowTop + rowHeight - viewport.top;
+    final downRoom = viewport.bottom - rowTop;
+    final opensUp = upRoom >= preferredHeight && downRoom >= preferredHeight
+        ? above
+        : upRoom >= downRoom;
+    final room = opensUp ? upRoom : downRoom;
     // 超长选区占满视口时，至少留出一项和返回按钮，优先保证操作可达。
     final minHeight = rowHeight * (overflow == 0 ? 1 : 2);
     final maxHeight = rowHeight * (1 + math.min(overflow, _maxVisibleRows));
@@ -387,13 +418,14 @@ class _MenuMetrics {
       viewport.height,
       room.clamp(minHeight, maxHeight).toDouble(),
     );
-    final top = (up ? viewport.top + above - height : viewport.bottom - below)
+    final top = (opensUp ? rowTop + rowHeight - height : rowTop)
         .clamp(viewport.top, math.max(viewport.top, viewport.bottom - height))
         .toDouble();
-    final left = (selection.center.dx - width / 2)
-        .clamp(viewport.left, math.max(viewport.left, viewport.right - width))
-        .toDouble();
-    return (Rect.fromLTWH(left, top, width, height), up);
+    return (
+      frame: Rect.fromLTWH(left, top, width, height),
+      above: above,
+      opensUp: opensUp,
+    );
   }
 }
 

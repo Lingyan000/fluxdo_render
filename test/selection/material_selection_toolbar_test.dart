@@ -17,14 +17,16 @@ void main() {
   );
   final list = find.byType(ListView);
 
-  SelectionData at(double y, {String text = '正文'}) {
-    final bounds = Rect.fromLTWH(16, y, 330, 104);
+  SelectionData selection(Rect bounds, {String text = '正文'}) {
     return SelectionData(
       plainText: text,
       globalBounds: bounds,
       globalRects: [bounds],
     );
   }
+
+  SelectionData at(double y, {String text = '正文'}) =>
+      selection(Rect.fromLTWH(16, y, 330, 104), text: text);
 
   Future<SelectionToolbar> mount(
     WidgetTester tester, {
@@ -33,6 +35,7 @@ void main() {
     bool reduceMotion = false,
     bool rtl = false,
     double scale = 1,
+    double safeTop = 0,
     double keyboard = 0,
     double bottomBar = 0,
   }) async {
@@ -56,6 +59,7 @@ void main() {
           data: MediaQuery.of(context).copyWith(
             textScaler: TextScaler.linear(scale),
             reduceMotion: reduceMotion,
+            padding: EdgeInsets.only(top: safeTop),
             viewInsets: EdgeInsets.only(bottom: keyboard),
           ),
           child: Directionality(
@@ -196,7 +200,82 @@ void main() {
     expect(more.hitTestable(), findsOneWidget);
   });
 
-  testWidgets('上方不足向下展开，避开键盘和底栏，减弱动效时一次完成', (tester) async {
+  testWidgets('顶部短选区上方保留首排，更多菜单固定右上角向下展开，再原位收回', (tester) async {
+    final toolbar = await mount(tester);
+    const bounds = Rect.fromLTWH(24, 118, 80, 20);
+    toolbar.show(selection(bounds));
+    await tester.pumpAndSettle();
+    final closed = tester.getRect(surface);
+    expect(closed.bottom, bounds.top - 8);
+    await tester.tap(more);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 125));
+    expect(tester.getRect(surface).topRight, closed.topRight);
+    await tester.pumpAndSettle();
+    final expanded = tester.getRect(surface);
+    expect(expanded.topRight, closed.topRight);
+    expect(expanded.height, 48 * 5.5);
+    expect(
+      expanded.left,
+      greaterThanOrEqualTo(bounds.right + TextSelectionToolbar.kHandleSize),
+    );
+    expect(tester.getRect(back).top, closed.top);
+    expect(tester.getRect(list).top, closed.bottom);
+    await tester.tap(back);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(surface), closed);
+  });
+
+  testWidgets('从右到左布局按左端避让，滚动越过上方安全区边界时只翻转列表', (tester) async {
+    final toolbar = await mount(tester, rtl: true, safeTop: 36);
+    // 顶部安全区 36、屏幕与选区边距各 8、首排和两项半共 168。
+    const bounds = Rect.fromLTWH(288, 219, 80, 20);
+    toolbar.show(selection(bounds));
+    await tester.pumpAndSettle();
+    final closed = tester.getRect(surface);
+    expect(closed.bottom, bounds.top - 8);
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(surface).topLeft, closed.topLeft);
+    expect(tester.getRect(surface).right, lessThan(bounds.left));
+    expect(tester.getRect(back).top, closed.top);
+    toolbar.reposition(selection(bounds.shift(const Offset(0, 1))));
+    await tester.pump();
+    final expanded = tester.getRect(surface);
+    expect(expanded.top, 36 + 8);
+    expect(expanded.bottomLeft, closed.bottomLeft + const Offset(0, 1));
+    expect(tester.getRect(back).bottom, expanded.bottom);
+  });
+
+  testWidgets('顶部连首排都放不下时显示在下方，底部只够首排时改向上展开', (tester) async {
+    final toolbar = await mount(tester);
+    const short = Rect.fromLTWH(24, 36, 80, 20);
+    toolbar.show(selection(short));
+    await tester.pumpAndSettle();
+    final closed = tester.getRect(surface);
+    expect(closed.top, greaterThan(short.bottom));
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(surface).topRight, closed.topRight);
+    final scroll = tester.widget<ListView>(list).controller!;
+    scroll.jumpTo(96);
+    await tester.pump();
+
+    const tall = Rect.fromLTRB(24, 36, 104, 730);
+    toolbar.reposition(selection(tall));
+    await tester.pumpAndSettle();
+    final expanded = tester.getRect(surface);
+    expect(tester.getRect(back).bottom, expanded.bottom);
+    expect(tester.getRect(back).top, greaterThan(tall.bottom));
+    expect(expanded.bottom, lessThanOrEqualTo(852 - 8));
+    expect(expanded.height, 48 * 5.5);
+    expect(scroll.offset, 96);
+    await tester.tap(back);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(surface).bottomRight, expanded.bottomRight);
+  });
+
+  testWidgets('宽选区向下展开会挡住文字，首排移至下方并避开键盘和底栏', (tester) async {
     final toolbar = await mount(
       tester,
       reduceMotion: true,
