@@ -8,6 +8,34 @@ SemanticNode doc(List<SemanticNode> children) =>
     SemanticNode('doc', content: children);
 
 void main() {
+  test('图文片段整段撤销，嵌套占位在撤销期间乱序完成后可以重做', () {
+    final s = SemanticEditorSession(doc([p('左选中右')]));
+    addTearDown(s.dispose);
+    final id = s.editor.blocks.single.id;
+    final a = SemanticNode('pending_upload');
+    final b = SemanticNode('pending_upload');
+    s.insertFragmentWithTransients(
+      doc([
+        SemanticNode('blockquote', content: [p('前'), a, p('中'), b, p('后')]),
+      ]),
+      {'a': a, 'b': b},
+      selection: EditorSelection(
+        base: EditorPosition(blockId: id, offset: 1),
+        extent: EditorPosition(blockId: id, offset: 3),
+      ),
+    );
+    expect(s.exportTree().textContent, '左前中后右');
+    expect(s.transientBlockIds('a'), hasLength(1));
+    expect(s.transientBlockIds('b'), hasLength(1));
+    s.editor.undo();
+    expect(s.tree.textContent, '左选中右');
+    s.resolveTransient('b', p('乙'));
+    s.resolveTransient('a', p('甲'));
+    s.editor.redo();
+    expect(s.tree.textContent, '左前甲中乙后右');
+    expect(s.tree.content[1].type, 'blockquote');
+  });
+
   test('非折叠选区上传仅替换选中文本且与插入共用一个 undo 步', () {
     final s = SemanticEditorSession(
       doc([

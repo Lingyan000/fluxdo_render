@@ -160,7 +160,7 @@ extension SemanticTransientOperations on SemanticEditorSession {
     }
   }
 
-  void _applyTransientPlan(
+  void _bindTransient(
     Object token,
     SemanticNode node,
     SemanticEditorProjection plan, {
@@ -191,6 +191,15 @@ extension SemanticTransientOperations on SemanticEditorSession {
       ids,
       origin!.split('/').length - 1,
     );
+  }
+
+  void _applyTransientPlan(
+    Object token,
+    SemanticNode node,
+    SemanticEditorProjection plan, {
+    String? insertedPath,
+  }) {
+    _bindTransient(token, node, plan, insertedPath: insertedPath);
     // 先登记以支持提交通知中同步完成；失败必须释放 token。
     _usedTransientTokens.add(token);
     try {
@@ -200,6 +209,46 @@ extension SemanticTransientOperations on SemanticEditorSession {
       });
     } catch (_) {
       _usedTransientTokens.remove(token);
+      rethrow;
+    }
+  }
+
+  /// 在同一次粘贴中登记多个独立占位。来源对象必须在片段中各出现一次，
+  /// 这样撤销、重做和乱序完成都能沿用单个临时块的历史映射。
+  void insertFragmentWithTransients(
+    SemanticNode fragment,
+    Map<Object, SemanticNode> placeholders, {
+    required EditorSelection selection,
+  }) {
+    if (fragment.type != 'doc' || placeholders.isEmpty) {
+      throw const SemanticEditorUnsupported('需要包含临时块的文档片段');
+    }
+    for (final entry in placeholders.entries) {
+      _checkTransientToken(entry.key, entry.value);
+    }
+    try {
+      editor.runAtomicEdit(() {
+        editor.sealHistory();
+        editor.updateSelection(selection);
+        if (!selection.isCollapsed) editor.deleteSelection();
+        final (plan, target) = _selectionFragmentPlan(fragment);
+        final used = <String>{};
+        for (final entry in placeholders.entries) {
+          _bindTransient(entry.key, entry.value, plan);
+          for (final id in plan._transients[entry.key]!) {
+            if (!used.add(id)) {
+              throw const SemanticEditorUnsupported('临时块来源重叠');
+            }
+          }
+        }
+        _usedTransientTokens.addAll(placeholders.keys);
+        _applyFragmentPlan(plan);
+        if (target != null) {
+          editor.updateSelection(EditorSelection.collapsed(target));
+        }
+      });
+    } catch (_) {
+      _usedTransientTokens.removeAll(placeholders.keys);
       rethrow;
     }
   }

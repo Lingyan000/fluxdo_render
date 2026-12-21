@@ -1852,6 +1852,13 @@ class ParagraphParser {
     );
   }
 
+  // data URI 的第一个逗号分隔元数据和载荷，不能把载荷当作另一个相对地址。
+  // 在候选起点识别协议，保留原来支持的无空格分隔形式。
+  static final _srcsetCandidate = RegExp(
+    r'(?:^|,)\s*(data:[^,]*,[^,]*|[^,]+)',
+    caseSensitive: false,
+  );
+
   /// 解析 srcset 属性为候选列表(Discourse responsive images 契约:
   /// `"主src, url 1.5x, url 2x"`,首项无描述符 = 1x)。
   ///
@@ -1861,8 +1868,8 @@ class ParagraphParser {
     final srcset = raw?.trim() ?? '';
     if (srcset.isEmpty) return const [];
     final out = <ImageSrcsetCandidate>[];
-    for (final part in srcset.split(',')) {
-      final candidate = part.trim();
+    for (final part in _srcsetCandidate.allMatches(srcset)) {
+      final candidate = part[1]!.trim();
       if (candidate.isEmpty) continue;
       final pieces = candidate.split(RegExp(r'\s+'));
       final url = pieces.first.trim();
@@ -1929,6 +1936,12 @@ class ParagraphParser {
     );
   }
 
+  // 没有 type 属性时，内嵌 SVG 的 MIME 类型在 data URI 头部，不在路径后缀里。
+  static final _inlineSvgSource = RegExp(
+    r'^data:image/svg\+xml;(?:[^,]*;)?base64,',
+    caseSensitive: false,
+  );
+
   /// 取 `<picture>` 内首个 `<source srcset>` 的候选档位列表(结构化,
   /// 保留倍率描述符)。无 source/srcset 返回空列表。
   List<ImageSrcsetCandidate> _pictureSourceSrcset(
@@ -1948,10 +1961,11 @@ class ParagraphParser {
         final isSvg =
             type == 'image/svg+xml' ||
             (type.isEmpty &&
-                candidates.every(
-                  (candidate) => Uri.tryParse(candidate.url)
-                      ?.path.toLowerCase().endsWith('.svg') == true,
-                ));
+                candidates.every((candidate) {
+                  if (_inlineSvgSource.hasMatch(candidate.url)) return true;
+                  final path = Uri.tryParse(candidate.url)?.path;
+                  return path?.toLowerCase().endsWith('.svg') ?? false;
+                }));
         if (!isSvg) continue;
       }
       return candidates;

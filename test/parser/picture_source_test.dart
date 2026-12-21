@@ -48,6 +48,22 @@ void main() {
     expect(image.src, 'https://cards.test/live');
   });
 
+  test('无 type 的内嵌 SVG 优先于备用快照，显式类型和 media 限制仍生效', () {
+    const svg = 'data:image/svg+xml;charset=utf-8;base64,PHN2Zy8+';
+    final images = collectImageRuns(
+      parser.parse(
+        '<picture><source srcset="$svg 1x, $source 2x">'
+        '<img src="$fallback"></picture>'
+        '<picture><source type="image/png" srcset="$svg 1x">'
+        '<img src="$fallback"></picture>'
+        '<picture><source media="(min-width: 900px)" srcset="$svg 1x">'
+        '<img src="$fallback"></picture>',
+      ),
+    );
+    expect(images.map((image) => image.src), [svg, fallback, fallback]);
+    expect(images.first.srcset.map((c) => c.url), [svg, source]);
+  });
+
   test('无 type 的 SVG 后缀也可选择，带 media 的来源不被无条件选中', () {
     final images = collectImageRuns(
       parser.parse(

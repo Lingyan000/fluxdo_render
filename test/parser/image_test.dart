@@ -242,6 +242,24 @@ void main() {
       expect(img.srcset[2].scale, 2.0);
     });
 
+    test('srcset 不把内嵌图片的载荷拆成相对 URL，混合档位仍各自独立', () {
+      const jpeg = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+      const png = 'DATA:image/png;charset=utf-8;BASE64,iVBORw0KGgo=';
+      final img = firstImage(
+        parser.parse(
+          '<p><img src="$jpeg" srcset="$jpeg, $png 1.5x,/large.jpg 2x"></p>',
+        ),
+      );
+      expect(img.srcset.map((c) => c.url), [jpeg, png, '/large.jpg']);
+      expect(img.srcset.map((c) => c.scale), [1.0, 1.5, 2.0]);
+      final source = firstImage(
+        parser.parse('<picture><source srcset="$jpeg 2x"></picture>'),
+      );
+      expect(source.src, jpeg);
+      expect(source.srcset.single.url, jpeg);
+      expect(source.srcset.single.scale, 2);
+    });
+
     test('无 srcset 时为空列表', () {
       final result = parser.parse('<p><img src="a.png"></p>');
       expect(firstImage(result).srcset, isEmpty);
