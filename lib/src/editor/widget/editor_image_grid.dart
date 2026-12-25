@@ -11,6 +11,7 @@ import '../../node/node.dart';
 import '../../render/image_handler.dart';
 import '../../render/node_factory.dart';
 import 'editor_table_grid.dart' show kEditorSelfManagedRegion;
+import '../../config/render_icons.dart';
 import '../../config/render_shapes.dart';
 
 /// 图片组内的单图目标，同时用于就地菜单、查看器和选中几何。
@@ -376,7 +377,7 @@ class EditorImageGridState extends State<EditorImageGrid> {
                             widget.onImageOpen!(selected);
                           }
                         },
-                  icon: const Icon(Icons.open_in_full_rounded, size: 18),
+                  icon: const RenderIcon(FluxdoRenderGlyph.expand, size: 18),
                 ),
                 Builder(
                   builder: (buttonContext) => IconButton(
@@ -392,7 +393,10 @@ class EditorImageGridState extends State<EditorImageGrid> {
                       final box = buttonContext.findRenderObject() as RenderBox;
                       _menu(index, box.localToGlobal(Offset.zero) & box.size);
                     },
-                    icon: const Icon(Icons.more_horiz_rounded, size: 20),
+                    icon: const RenderIcon(
+                      FluxdoRenderGlyph.moreHoriz,
+                      size: 20,
+                    ),
                   ),
                 ),
               ],
@@ -616,7 +620,7 @@ class EditorImageGridState extends State<EditorImageGrid> {
                     dimension: 16,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
-                : const Icon(Icons.add_photo_alternate_outlined, size: 18);
+                : const RenderIcon(FluxdoRenderGlyph.addPhoto, size: 18);
             if (available < 300 ||
                 MediaQuery.textScalerOf(context).scale(14) > 18) {
               return IconButton(
@@ -654,7 +658,7 @@ class EditorImageGridState extends State<EditorImageGrid> {
               : IconButton(
                   tooltip: '图片组操作',
                   onPressed: widget.onSelectGrid,
-                  icon: const Icon(Icons.more_horiz_rounded, size: 20),
+                  icon: const RenderIcon(FluxdoRenderGlyph.moreHoriz, size: 20),
                 );
           final header = available < 460
               ? Column(
@@ -700,7 +704,7 @@ class EditorImageGridState extends State<EditorImageGrid> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Icon(Icons.add_rounded, size: 26),
+                      const RenderIcon(FluxdoRenderGlyph.add, size: 26),
                       const SizedBox(height: 8),
                       Text(widget.addingImages ? '正在添加' : '添加图片'),
                     ],
@@ -766,12 +770,14 @@ class EditorImageGridState extends State<EditorImageGrid> {
                         IconButton(
                           tooltip: '向前浏览',
                           onPressed: () => _scrollCarousel(-tileSize - 8),
-                          icon: const Icon(Icons.chevron_left_rounded),
+                          icon: const RenderIcon(FluxdoRenderGlyph.chevronLeft),
                         ),
                         IconButton(
                           tooltip: '向后浏览',
                           onPressed: () => _scrollCarousel(tileSize + 8),
-                          icon: const Icon(Icons.chevron_right_rounded),
+                          icon: const RenderIcon(
+                            FluxdoRenderGlyph.chevronRight,
+                          ),
                         ),
                       ],
                       if (widget.showSelectionControls &&
@@ -824,12 +830,12 @@ class _ModeSegment extends StatelessWidget {
     segments: const [
       ButtonSegment(
         value: ImageGridMode.grid,
-        icon: Icon(Icons.grid_view_rounded, size: 16),
+        icon: RenderIcon(FluxdoRenderGlyph.grid, size: 16),
         label: Text('网格'),
       ),
       ButtonSegment(
         value: ImageGridMode.carousel,
-        icon: Icon(Icons.view_carousel_outlined, size: 16),
+        icon: RenderIcon(FluxdoRenderGlyph.carousel, size: 16),
         label: Text('轮播'),
       ),
     ],

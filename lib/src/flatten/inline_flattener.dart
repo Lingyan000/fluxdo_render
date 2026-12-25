@@ -46,6 +46,7 @@ import '../render/mention_handler.dart';
 import '../render/spoiler_effect.dart';
 import '../selection/projection.dart';
 import '../selection/projection_builder.dart';
+import '../config/render_icons.dart';
 import '../config/render_palette.dart';
 import '../config/render_shapes.dart';
 import '../config/render_style.dart';
@@ -567,10 +568,10 @@ class InlineFlattener {
   WidgetSpan _buildChecklistSpan(ChecklistRun node, _FlattenPass p) {
     final icon = Semantics(
       checked: node.checked,
-      child: Icon(
+      child: RenderIcon(
         node.checked
-            ? Icons.check_box_rounded
-            : Icons.check_box_outline_blank_rounded,
+            ? FluxdoRenderGlyph.boxChecked
+            : FluxdoRenderGlyph.boxUnchecked,
         size: p.emojiBaseSize * 1.2,
         color: node.checked && !node.permanent
             ? p.typographyTheme?.colorScheme.primary
@@ -641,13 +642,21 @@ class InlineFlattener {
                 children: [
                   // 行内基线跟随名称，避免不同图标字体影响文字对齐。
                   IgnoreBaseline(
-                    child: Icon(
-                      icon ??
-                          (isTag ? Icons.sell_outlined : Icons.folder_outlined),
-                      size: fontSize * 0.93,
-                      applyTextScaling: false,
-                      color: scheme.primary,
-                    ),
+                    child: icon != null
+                        ? Icon(
+                            icon,
+                            size: fontSize * 0.93,
+                            applyTextScaling: false,
+                            color: scheme.primary,
+                          )
+                        : RenderIcon(
+                            isTag
+                                ? FluxdoRenderGlyph.tag
+                                : FluxdoRenderGlyph.folder,
+                            size: fontSize * 0.93,
+                            applyTextScaling: false,
+                            color: scheme.primary,
+                          ),
                   ),
                   const SizedBox(width: 3),
                   Text(
@@ -800,8 +809,8 @@ class InlineFlattener {
           offset: Offset(0, p.emojiBaseSize * 0.1),
           child: Builder(
             builder: (iconCtx) {
-              final icon = Icon(
-                Icons.save_alt,
+              final icon = RenderIcon(
+                FluxdoRenderGlyph.download,
                 size: iconSize,
                 color: Theme.of(iconCtx).colorScheme.primary,
               );
@@ -1475,8 +1484,10 @@ class _LocalDateFallbackWidget extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Icon(
-            node.countdown ? Icons.schedule_rounded : Icons.public_rounded,
+          RenderIcon(
+            node.countdown
+                ? FluxdoRenderGlyph.clock
+                : FluxdoRenderGlyph.network,
             size: fontSize * 0.95,
             color: scheme.primary,
           ),

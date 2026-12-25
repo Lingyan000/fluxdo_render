@@ -21,6 +21,7 @@ import 'package:flutter/services.dart'
     show HardwareKeyboard, KeyDownEvent, KeyRepeatEvent, LogicalKeyboardKey;
 import 'package:material_ui/material_ui.dart';
 
+import '../../config/render_icons.dart';
 import '../../config/render_shapes.dart';
 import '../../node/node.dart';
 import '../../selection/selection_registry.dart';
@@ -902,8 +903,8 @@ class _EditorPreviewSourceBlockState extends State<EditorPreviewSourceBlock>
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Icon(
-                                    Icons.code_rounded,
+                                  RenderIcon(
+                                    FluxdoRenderGlyph.sourceCode,
                                     size: 13,
                                     color: scheme.onSurfaceVariant,
                                   ),
@@ -932,8 +933,8 @@ class _EditorPreviewSourceBlockState extends State<EditorPreviewSourceBlock>
                                 widget.onSelectRequest?.call();
                                 widget.onContextMenu!();
                               },
-                              icon: Icon(
-                                Icons.more_horiz_rounded,
+                              icon: RenderIcon(
+                                FluxdoRenderGlyph.moreHoriz,
                                 size: 16,
                                 color: scheme.onSurfaceVariant,
                               ),

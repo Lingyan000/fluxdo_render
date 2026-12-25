@@ -8,6 +8,7 @@ library;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../config/render_icons.dart';
 import '../model/editable_text_content.dart';
 import '../model/editor_state.dart';
 
@@ -90,25 +91,25 @@ class _EditorToolbarState extends State<EditorToolbar> {
           spacing: 2,
           children: [
             _MarkButton(
-              icon: Icons.format_bold,
+              icon: FluxdoRenderGlyph.bold,
               tooltip: '粗体 (Cmd+B)',
               active: marks.contains(MarkKind.strong),
               onPressed: () => state.toggleMark(MarkKind.strong),
             ),
             _MarkButton(
-              icon: Icons.format_italic,
+              icon: FluxdoRenderGlyph.italic,
               tooltip: '斜体 (Cmd+I)',
               active: marks.contains(MarkKind.em),
               onPressed: () => state.toggleMark(MarkKind.em),
             ),
             _MarkButton(
-              icon: Icons.strikethrough_s,
+              icon: FluxdoRenderGlyph.strikethrough,
               tooltip: '删除线 (Cmd+Shift+X)',
               active: marks.contains(MarkKind.lineThrough),
               onPressed: () => state.toggleMark(MarkKind.lineThrough),
             ),
             _MarkButton(
-              icon: Icons.code,
+              icon: FluxdoRenderGlyph.sourceCode,
               tooltip: '行内代码 (Cmd+E)',
               active: marks.contains(MarkKind.inlineCode),
               onPressed: () => state.toggleMark(MarkKind.inlineCode),
@@ -124,19 +125,19 @@ class _EditorToolbarState extends State<EditorToolbar> {
               ),
             const SizedBox(width: 8),
             _MarkButton(
-              icon: Icons.format_list_bulleted,
+              icon: FluxdoRenderGlyph.listView,
               tooltip: '无序列表',
               active: block?.isListItem == true && block?.ordered == false,
               onPressed: () => state.toggleList(ordered: false),
             ),
             _MarkButton(
-              icon: Icons.format_list_numbered,
+              icon: FluxdoRenderGlyph.numberedList,
               tooltip: '有序列表',
               active: block?.isListItem == true && block?.ordered == true,
               onPressed: () => state.toggleList(ordered: true),
             ),
             _MarkButton(
-              icon: Icons.format_quote,
+              icon: FluxdoRenderGlyph.quote,
               tooltip: '引用',
               active: (block?.quoteDepth ?? 0) > 0,
               onPressed: state.toggleQuote,
@@ -155,7 +156,7 @@ class _MarkButton extends StatefulWidget {
     required this.onPressed,
   }) : assert(icon != null || label != null);
 
-  final IconData? icon;
+  final FluxdoRenderGlyph? icon;
   final String? label;
   final String tooltip;
   final bool active;
@@ -179,7 +180,7 @@ class _MarkButtonState extends State<_MarkButton> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final child = widget.icon != null
-        ? Icon(widget.icon, size: 18)
+        ? RenderIcon(widget.icon!, size: 18, plain: true)
         : Text(widget.label!,
             style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600));
     return Tooltip(

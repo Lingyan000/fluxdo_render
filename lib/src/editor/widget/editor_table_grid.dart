@@ -30,6 +30,7 @@ import 'package:flutter/services.dart'
         LogicalKeyboardKey;
 import 'package:material_ui/material_ui.dart';
 
+import '../../config/render_icons.dart';
 import '../../config/render_shapes.dart';
 import '../../node/node.dart';
 import '../model/markdown_serializer.dart';
@@ -2076,9 +2077,9 @@ class _EditorTableGridState extends State<EditorTableGrid>
   Future<void> _showRowMenu(int r, Offset globalPos) async {
     if (r < 0 || r >= _rows) return;
     final action = await _showHandleMenu(globalPos, [
-      (Icons.arrow_upward_rounded, '上方插入行', 'above', false),
-      (Icons.arrow_downward_rounded, '下方插入行', 'below', false),
-      if (_rows > 1) (Icons.delete_outline_rounded, '删除此行', 'delete', false),
+      (FluxdoRenderGlyph.up, '上方插入行', 'above', false),
+      (FluxdoRenderGlyph.down, '下方插入行', 'below', false),
+      if (_rows > 1) (FluxdoRenderGlyph.trash, '删除此行', 'delete', false),
     ]);
     if (!mounted || action == null || r < 0 || r >= _rows) return;
     switch (action) {
@@ -2096,24 +2097,24 @@ class _EditorTableGridState extends State<EditorTableGrid>
     if (c < 0 || c >= _cols) return;
     final currentAlign = c < _alignments.length ? _alignments[c] : null;
     final action = await _showHandleMenu(globalPos, [
-      (Icons.arrow_back_rounded, '左侧插入列', 'left', false),
-      (Icons.arrow_forward_rounded, '右侧插入列', 'right', false),
-      if (_cols > 1) (Icons.delete_outline_rounded, '删除此列', 'delete', false),
+      (FluxdoRenderGlyph.back, '左侧插入列', 'left', false),
+      (FluxdoRenderGlyph.forward, '右侧插入列', 'right', false),
+      if (_cols > 1) (FluxdoRenderGlyph.trash, '删除此列', 'delete', false),
       null,
       (
-        Icons.format_align_left_rounded,
+        FluxdoRenderGlyph.alignLeft,
         '左对齐',
         'align_left',
         currentAlign == TextAlign.left,
       ),
       (
-        Icons.format_align_center_rounded,
+        FluxdoRenderGlyph.alignCenter,
         '居中',
         'align_center',
         currentAlign == TextAlign.center,
       ),
       (
-        Icons.format_align_right_rounded,
+        FluxdoRenderGlyph.alignRight,
         '右对齐',
         'align_right',
         currentAlign == TextAlign.right,
@@ -2138,7 +2139,7 @@ class _EditorTableGridState extends State<EditorTableGrid>
 
   Future<String?> _showHandleMenu(
     Offset globalPos,
-    List<(IconData, String, String, bool)?> items,
+    List<(FluxdoRenderGlyph, String, String, bool)?> items,
   ) {
     final overlayBox =
         Overlay.of(context).context.findRenderObject() as RenderBox?;
@@ -2171,7 +2172,7 @@ class _EditorTableGridState extends State<EditorTableGrid>
               height: 38,
               child: Row(
                 children: [
-                  Icon(
+                  RenderIcon(
                     entry.$1,
                     size: 15,
                     color: entry.$4 ? scheme.primary : scheme.onSurfaceVariant,
@@ -2188,7 +2189,11 @@ class _EditorTableGridState extends State<EditorTableGrid>
                     ),
                   ),
                   if (entry.$4)
-                    Icon(Icons.check_rounded, size: 15, color: scheme.primary),
+                    RenderIcon(
+                      FluxdoRenderGlyph.check,
+                      size: 15,
+                      color: scheme.primary,
+                    ),
                 ],
               ),
             ),
@@ -2479,8 +2484,8 @@ class _EditorTableGridState extends State<EditorTableGrid>
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    Icon(
-                                      Icons.more_horiz_rounded,
+                                    RenderIcon(
+                                      FluxdoRenderGlyph.moreHoriz,
                                       size: 15,
                                       color: scheme.onSurfaceVariant,
                                     ),
@@ -2532,8 +2537,8 @@ class _EditorTableGridState extends State<EditorTableGrid>
                                     ? scheme.primary
                                     : scheme.outlineVariant,
                               ),),),
-                            child: Icon(
-                              Icons.drag_indicator,
+                            child: RenderIcon(
+                              FluxdoRenderGlyph.dragHandle,
                               size: 12,
                               color: widget.selected
                                   ? scheme.onPrimary
@@ -3098,8 +3103,9 @@ class _EdgeAddBarState extends State<_EdgeAddBar> {
                     ),
                   ),
                 )
-              : Icon(
-                  Icons.add,
+              : RenderIcon(
+                  FluxdoRenderGlyph.add,
+                  plain: true,
                   size: 11,
                   color: (_hover || widget.dragging)
                       ? scheme.primary

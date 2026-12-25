@@ -37,6 +37,7 @@ library;
 import 'package:material_ui/material_ui.dart';
 
 import '../node/node.dart';
+import '../config/render_icons.dart';
 import '../config/render_shapes.dart';
 import 'content_tap_target.dart';
 
@@ -82,8 +83,8 @@ Widget _placeholder(BuildContext context, ImageRun image) {
     decoration: ShapeDecoration(color: scheme.surfaceContainerHigh,shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(4), side: BorderSide(color: scheme.outlineVariant),),),
     alignment: Alignment.center,
     padding: const EdgeInsets.all(4),
-    child: Icon(
-      Icons.broken_image_outlined,
+    child: RenderIcon(
+      FluxdoRenderGlyph.imageBroken,
       size: 24,
       color: scheme.onSurfaceVariant,
     ),

@@ -30,6 +30,7 @@ import 'package:flutter/services.dart'
         LogicalKeyboardKey;
 import 'package:material_ui/material_ui.dart';
 
+import '../../config/render_icons.dart';
 import '../../config/render_shapes.dart';
 import '../../node/node.dart';
 import '../../render/ai_content_badge.dart';
@@ -822,8 +823,8 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
                     widget.onSelectRequest?.call();
                     widget.onContextMenu!();
                   },
-                  icon: Icon(
-                    Icons.more_horiz_rounded,
+                  icon: RenderIcon(
+                    FluxdoRenderGlyph.moreHoriz,
                     size: 16,
                     color: scheme.onSurfaceVariant,
                   ),
@@ -975,8 +976,8 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
                           ),
                         ),
                       ),
-                      child: Icon(
-                        Icons.drag_indicator,
+                      child: RenderIcon(
+                        FluxdoRenderGlyph.dragHandle,
                         size: 12,
                         color: widget.selected
                             ? scheme.onPrimary

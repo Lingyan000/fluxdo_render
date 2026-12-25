@@ -24,6 +24,7 @@ import '../../render/node_factory.dart';
 import '../../selection/selection_registry.dart';
 import '../../selection/selection_scope.dart';
 import 'editor_table_grid.dart' show kEditorIslandRegion;
+import '../../config/render_icons.dart';
 import '../../config/render_shapes.dart';
 
 /// 官方 SCALES 同款档位。
@@ -344,7 +345,11 @@ class _InsertParagraphHandle extends StatelessWidget {
                 offset: Offset(0, 1),
               ),
             ],shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(10), ),),
-          child: Icon(Icons.add_rounded, size: 15, color: scheme.onPrimary),
+          child: RenderIcon(
+            FluxdoRenderGlyph.add,
+            size: 15,
+            color: scheme.onPrimary,
+          ),
         ),
       ),
     );

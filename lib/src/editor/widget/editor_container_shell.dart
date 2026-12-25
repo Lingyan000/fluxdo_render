@@ -11,6 +11,7 @@ library;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../config/render_icons.dart';
 import '../../config/render_palette.dart';
 import '../../config/render_shapes.dart';
 import '../../node/node.dart' show CalloutKind;
@@ -171,9 +172,13 @@ class EditorContainerShell extends StatelessWidget {
       case ExcerptFrame():
       case SpoilerFrame():
         final (key, icon, label) = switch (frame) {
-          TocFrame() => ('toc', Icons.toc_rounded, tocLabel),
-          ExcerptFrame() => ('excerpt', Icons.short_text_rounded, excerptLabel),
-          _ => ('spoiler', Icons.visibility_off_outlined, '剧透'),
+          TocFrame() => ('toc', FluxdoRenderGlyph.tableOfContents, tocLabel),
+          ExcerptFrame() => (
+            'excerpt',
+            FluxdoRenderGlyph.article,
+            excerptLabel,
+          ),
+          _ => ('spoiler', FluxdoRenderGlyph.blockSpoiler, '剧透'),
         };
         return DecoratedBox(
           decoration: ShapeDecoration(
@@ -199,7 +204,7 @@ class EditorContainerShell extends StatelessWidget {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(
+                      RenderIcon(
                         icon,
                         size: 13,
                         color: scheme.onSurfaceVariant,
@@ -242,8 +247,9 @@ class EditorContainerShell extends StatelessWidget {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(
-                        Icons.arrow_drop_down,
+                      RenderIcon(
+                        FluxdoRenderGlyph.chevronDown,
+                        plain: true,
                         size: 18,
                         color: scheme.onSurfaceVariant,
                       ),
@@ -264,8 +270,8 @@ class EditorContainerShell extends StatelessWidget {
                           child: AiContentBadge(framed: true),
                         ),
                       if (onTitleTap != null)
-                        Icon(
-                          Icons.edit_outlined,
+                        RenderIcon(
+                          FluxdoRenderGlyph.compose,
                           size: 13,
                           color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
                         ),
@@ -310,7 +316,7 @@ class EditorContainerShell extends StatelessWidget {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(calloutIcon, size: 16, color: calloutColor),
+                        RenderIcon(calloutIcon, size: 16, color: calloutColor),
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
@@ -324,8 +330,8 @@ class EditorContainerShell extends StatelessWidget {
                           ),
                         ),
                         if (onTitleTap != null)
-                          Icon(
-                            Icons.edit_outlined,
+                          RenderIcon(
+                            FluxdoRenderGlyph.compose,
                             size: 13,
                             color: calloutColor.withValues(alpha: 0.6),
                           ),
@@ -342,24 +348,24 @@ class EditorContainerShell extends StatelessWidget {
   }
 
   /// callout kind → (主题调色板语义色, 图标)，与 node_factory._calloutConfigFor 同源。
-  static (Color, IconData) _calloutStyle(
+  static (Color, FluxdoRenderGlyph) _calloutStyle(
     CalloutKind kind,
     FluxdoRenderPalette palette,
   ) => switch (kind) {
-    CalloutKind.note => (palette.blue, Icons.edit_note_rounded),
-    CalloutKind.summary => (palette.cyan, Icons.subject_rounded),
-    CalloutKind.info => (palette.blue, Icons.info_rounded),
-    CalloutKind.todo => (palette.blue, Icons.check_circle_rounded),
-    CalloutKind.tip => (palette.teal, Icons.tips_and_updates_rounded),
-    CalloutKind.success => (palette.green, Icons.check_circle_rounded),
-    CalloutKind.question => (palette.orange, Icons.help_rounded),
-    CalloutKind.warning => (palette.orange, Icons.warning_amber_rounded),
-    CalloutKind.failure => (palette.red, Icons.close_rounded),
-    CalloutKind.danger => (palette.red, Icons.dangerous_rounded),
-    CalloutKind.bug => (palette.red, Icons.bug_report_rounded),
-    CalloutKind.example => (palette.purple, Icons.list_rounded),
-    CalloutKind.quote => (palette.grey, Icons.format_quote_rounded),
-    CalloutKind.unknown => (palette.grey, Icons.format_quote_rounded),
+    CalloutKind.note => (palette.blue, FluxdoRenderGlyph.note),
+    CalloutKind.summary => (palette.cyan, FluxdoRenderGlyph.textLines),
+    CalloutKind.info => (palette.blue, FluxdoRenderGlyph.about),
+    CalloutKind.todo => (palette.blue, FluxdoRenderGlyph.todo),
+    CalloutKind.tip => (palette.teal, FluxdoRenderGlyph.idea),
+    CalloutKind.success => (palette.green, FluxdoRenderGlyph.checkCircle),
+    CalloutKind.question => (palette.orange, FluxdoRenderGlyph.help),
+    CalloutKind.warning => (palette.orange, FluxdoRenderGlyph.warning),
+    CalloutKind.failure => (palette.red, FluxdoRenderGlyph.cancelCircle),
+    CalloutKind.danger => (palette.red, FluxdoRenderGlyph.lightning),
+    CalloutKind.bug => (palette.red, FluxdoRenderGlyph.debug),
+    CalloutKind.example => (palette.purple, FluxdoRenderGlyph.lab),
+    CalloutKind.quote => (palette.grey, FluxdoRenderGlyph.quote),
+    CalloutKind.unknown => (palette.grey, FluxdoRenderGlyph.quote),
   };
 }
 

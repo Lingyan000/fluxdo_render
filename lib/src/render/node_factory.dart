@@ -63,6 +63,7 @@ import 'table_background_scope.dart';
 import 'table_column_layout.dart';
 import 'table_content_row.dart';
 import 'table_scroll_link.dart';
+import '../config/render_icons.dart';
 import '../config/render_palette.dart';
 import '../config/render_shapes.dart';
 import '../config/render_style.dart';
@@ -1753,7 +1754,11 @@ class NodeFactory {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.image_outlined, size: 28, color: scheme.onSurfaceVariant),
+          RenderIcon(
+            FluxdoRenderGlyph.photo,
+            size: 28,
+            color: scheme.onSurfaceVariant,
+          ),
           const SizedBox(height: 4),
           Text(
             'SVG',
@@ -1820,8 +1825,8 @@ class _LazyVideoThumbnailCard extends StatelessWidget {
                         borderRadius: context.renderShapes.borderRadius(8),
                       ),
                     ),
-                    child: const Icon(
-                      Icons.play_arrow_rounded,
+                    child: const RenderIcon(
+                      FluxdoRenderGlyph.play,
                       color: Colors.white,
                       size: 32,
                     ),
@@ -1860,8 +1865,8 @@ class _VideoPlaceholder extends StatelessWidget {
     return Container(
       color: Colors.black,
       child: const Center(
-        child: Icon(
-          Icons.video_library_outlined,
+        child: RenderIcon(
+          FluxdoRenderGlyph.video,
           size: 48,
           color: Colors.white54,
         ),
@@ -1990,8 +1995,12 @@ class _SourceRow extends StatelessWidget {
             child: Image.network(
               faviconUrl!,
               fit: BoxFit.contain,
-              errorBuilder: (_, _, _) =>
-                  Icon(Icons.public, size: 14, color: scheme.onSurfaceVariant),
+              errorBuilder: (_, _, _) => RenderIcon(
+                FluxdoRenderGlyph.network,
+                plain: true,
+                size: 14,
+                color: scheme.onSurfaceVariant,
+              ),
             ),
           ),
           const SizedBox(width: 6),
@@ -2067,8 +2076,8 @@ class _Body extends StatelessWidget {
               errorBuilder: (_, _, _) => Container(
                 color: theme.colorScheme.surfaceContainerHigh,
                 alignment: Alignment.center,
-                child: Icon(
-                  Icons.broken_image_outlined,
+                child: RenderIcon(
+                  FluxdoRenderGlyph.imageBroken,
                   size: 24,
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
@@ -2429,7 +2438,10 @@ class _CopyButtonState extends State<_CopyButton> {
     final scheme = Theme.of(context).colorScheme;
     return TextButton.icon(
       onPressed: _copy,
-      icon: Icon(_copied ? Icons.check_rounded : Icons.copy_rounded, size: 14),
+      icon: RenderIcon(
+        _copied ? FluxdoRenderGlyph.check : FluxdoRenderGlyph.copy,
+        size: 14,
+      ),
       label: Text(
         _copied ? 'Copied' : 'Copy',
         style: const TextStyle(fontSize: 11),
@@ -2586,8 +2598,9 @@ class _DetailsWidgetState extends State<_DetailsWidget>
                     children: [
                       RotationTransition(
                         turns: _iconTurns,
-                        child: Icon(
-                          Icons.chevron_right,
+                        child: RenderIcon(
+                          FluxdoRenderGlyph.chevronRight,
+                          plain: true,
                           size: 20,
                           color: scheme.onSurfaceVariant,
                         ),
@@ -2637,11 +2650,7 @@ class _DetailsWidgetState extends State<_DetailsWidget>
   }
 }
 
-/// Callout 视觉配置 — 子包内置版本(13 大类 + unknown 兜底)。
-///
-/// 对齐 legacy `callout_config.dart::getCalloutConfig`,但:
-/// - 不依赖 `app_icons`(子包零外部依赖原则),改用 Material `Icons.*`
-/// - color 直接用 Material 命名色(与 legacy 同)
+/// 提示块的图标、主题色和默认标题。
 class _CalloutConfig {
   const _CalloutConfig({
     required this.color,
@@ -2649,7 +2658,7 @@ class _CalloutConfig {
     required this.defaultTitle,
   });
   final Color color;
-  final IconData icon;
+  final FluxdoRenderGlyph icon;
   final String defaultTitle;
 }
 
@@ -2662,79 +2671,79 @@ _CalloutConfig _calloutConfigFor(
     case CalloutKind.note:
       return _CalloutConfig(
         color: palette.blue,
-        icon: Icons.edit_note_rounded,
+        icon: FluxdoRenderGlyph.note,
         defaultTitle: 'Note',
       );
     case CalloutKind.summary:
       return _CalloutConfig(
         color: palette.cyan,
-        icon: Icons.subject_rounded,
+        icon: FluxdoRenderGlyph.textLines,
         defaultTitle: 'Summary',
       );
     case CalloutKind.info:
       return _CalloutConfig(
         color: palette.blue,
-        icon: Icons.info_rounded,
+        icon: FluxdoRenderGlyph.about,
         defaultTitle: 'Info',
       );
     case CalloutKind.todo:
       return _CalloutConfig(
         color: palette.blue,
-        icon: Icons.check_circle_rounded,
+        icon: FluxdoRenderGlyph.todo,
         defaultTitle: 'Todo',
       );
     case CalloutKind.tip:
       return _CalloutConfig(
         color: palette.teal,
-        icon: Icons.tips_and_updates_rounded,
+        icon: FluxdoRenderGlyph.idea,
         defaultTitle: 'Tip',
       );
     case CalloutKind.success:
       return _CalloutConfig(
         color: palette.green,
-        icon: Icons.check_circle_rounded,
+        icon: FluxdoRenderGlyph.checkCircle,
         defaultTitle: 'Success',
       );
     case CalloutKind.question:
       return _CalloutConfig(
         color: palette.orange,
-        icon: Icons.help_rounded,
+        icon: FluxdoRenderGlyph.help,
         defaultTitle: 'Question',
       );
     case CalloutKind.warning:
       return _CalloutConfig(
         color: palette.orange,
-        icon: Icons.warning_amber_rounded,
+        icon: FluxdoRenderGlyph.warning,
         defaultTitle: 'Warning',
       );
     case CalloutKind.failure:
       return _CalloutConfig(
         color: palette.red,
-        icon: Icons.close_rounded,
+        icon: FluxdoRenderGlyph.cancelCircle,
         defaultTitle: 'Failure',
       );
     case CalloutKind.danger:
       return _CalloutConfig(
         color: palette.red,
-        icon: Icons.dangerous_rounded,
+        icon: FluxdoRenderGlyph.lightning,
         defaultTitle: 'Danger',
       );
     case CalloutKind.bug:
       return _CalloutConfig(
         color: palette.red,
-        icon: Icons.bug_report_rounded,
+        icon: FluxdoRenderGlyph.debug,
         defaultTitle: 'Bug',
       );
     case CalloutKind.example:
       return _CalloutConfig(
         color: palette.purple,
-        icon: Icons.list_rounded,
+        icon: FluxdoRenderGlyph.lab,
         defaultTitle: 'Example',
       );
     case CalloutKind.quote:
       return _CalloutConfig(
         color: palette.grey,
-        icon: Icons.format_quote_rounded,
+        icon: FluxdoRenderGlyph.quote,
         defaultTitle: 'Quote',
       );
     case CalloutKind.unknown:
@@ -2744,7 +2753,7 @@ _CalloutConfig _calloutConfigFor(
           : '${typeRaw[0].toUpperCase()}${typeRaw.substring(1)}';
       return _CalloutConfig(
         color: palette.grey,
-        icon: Icons.format_quote_rounded,
+        icon: FluxdoRenderGlyph.quote,
         defaultTitle: defaultTitle,
       );
   }
@@ -2772,12 +2781,12 @@ class _CalloutTitleRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: [
-        Icon(config.icon, size: 18, color: config.color),
+        RenderIcon(config.icon, size: 18, color: config.color),
         const SizedBox(width: 8),
         Expanded(child: titleWidget),
         if (foldable)
-          Icon(
-            Icons.expand_more_rounded,
+          RenderIcon(
+            FluxdoRenderGlyph.chevronDown,
             size: 18,
             color: config.color.withValues(alpha: 0.7),
           ),
@@ -2881,13 +2890,13 @@ class _FoldableCalloutWidgetState extends State<_FoldableCalloutWidget>
                 padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
                 child: Row(
                   children: [
-                    Icon(config.icon, size: 18, color: config.color),
+                    RenderIcon(config.icon, size: 18, color: config.color),
                     const SizedBox(width: 8),
                     Expanded(child: widget.titleWidget),
                     RotationTransition(
                       turns: _iconTurns,
-                      child: Icon(
-                        Icons.expand_more_rounded,
+                      child: RenderIcon(
+                        FluxdoRenderGlyph.chevronDown,
                         size: 18,
                         color: config.color.withValues(alpha: 0.7),
                       ),
@@ -2917,7 +2926,7 @@ class _FoldableCalloutWidgetState extends State<_FoldableCalloutWidget>
 /// 子包内置 iframe 占位卡(主项目不注入 iframeBuilder 时的 fallback)。
 ///
 /// 视觉:Container 灰底 + 圆角 8 + outline,内部:
-///   左:Icon(open_in_new_rounded)
+///   左侧显示外链图标
 ///   中:Text(域名 / "嵌入内容")标题 + src 灰色副标
 ///   右:箭头图标(暗示可点)
 class _IframePlaceholderCard extends StatelessWidget {
@@ -2951,8 +2960,8 @@ class _IframePlaceholderCard extends StatelessWidget {
           ),
           child: Row(
             children: [
-              Icon(
-                Icons.open_in_new_rounded,
+              RenderIcon(
+                FluxdoRenderGlyph.openInNew,
                 size: 22,
                 color: scheme.onSurfaceVariant,
               ),
@@ -2984,8 +2993,8 @@ class _IframePlaceholderCard extends StatelessWidget {
                   ],
                 ),
               ),
-              Icon(
-                Icons.chevron_right_rounded,
+              RenderIcon(
+                FluxdoRenderGlyph.chevronRight,
                 size: 18,
                 color: scheme.onSurfaceVariant,
               ),
@@ -3049,8 +3058,8 @@ class _VideoPlaceholderCard extends StatelessWidget {
                     errorBuilder: (_, _, _) => Container(
                       color: Colors.black,
                       child: const Center(
-                        child: Icon(
-                          Icons.movie_rounded,
+                        child: RenderIcon(
+                          FluxdoRenderGlyph.film,
                           size: 48,
                           color: Colors.white54,
                         ),
@@ -3066,8 +3075,8 @@ class _VideoPlaceholderCard extends StatelessWidget {
                         borderRadius: context.renderShapes.borderRadius(8),
                       ),
                     ),
-                    child: const Icon(
-                      Icons.play_arrow_rounded,
+                    child: const RenderIcon(
+                      FluxdoRenderGlyph.play,
                       color: Colors.white,
                       size: 32,
                     ),
@@ -3100,8 +3109,8 @@ class _VideoPlaceholderCard extends StatelessWidget {
           ),
           child: Row(
             children: [
-              Icon(
-                Icons.play_circle_outline_rounded,
+              RenderIcon(
+                FluxdoRenderGlyph.playCircle,
                 size: 24,
                 color: scheme.onSurfaceVariant,
               ),
@@ -3116,8 +3125,8 @@ class _VideoPlaceholderCard extends StatelessWidget {
                   ),
                 ),
               ),
-              Icon(
-                Icons.chevron_right_rounded,
+              RenderIcon(
+                FluxdoRenderGlyph.chevronRight,
                 size: 18,
                 color: scheme.onSurfaceVariant,
               ),
@@ -3163,8 +3172,8 @@ class _AudioPlaceholderCard extends StatelessWidget {
           ),
           child: Row(
             children: [
-              Icon(
-                Icons.audiotrack_rounded,
+              RenderIcon(
+                FluxdoRenderGlyph.audio,
                 size: 22,
                 color: scheme.onSurfaceVariant,
               ),
@@ -3179,8 +3188,8 @@ class _AudioPlaceholderCard extends StatelessWidget {
                   ),
                 ),
               ),
-              Icon(
-                Icons.chevron_right_rounded,
+              RenderIcon(
+                FluxdoRenderGlyph.chevronRight,
                 size: 18,
                 color: scheme.onSurfaceVariant,
               ),
@@ -3672,7 +3681,7 @@ class _TableFootnoteActionState extends State<_TableFootnoteAction> {
                   padding: const EdgeInsets.symmetric(horizontal: 4),
                   child: Text('·', style: TextStyle(fontSize: 11, color: fg)),
                 ),
-                Icon(Icons.open_in_full_rounded, size: 12.5, color: fg),
+                RenderIcon(FluxdoRenderGlyph.expand, size: 12.5, color: fg),
               ],
             ),
           ),
@@ -4111,7 +4120,7 @@ class _PollFallbackCard extends StatelessWidget {
       ),
       child: Row(
         children: [
-          Icon(Icons.bar_chart_rounded, size: 20, color: scheme.primary),
+          RenderIcon(FluxdoRenderGlyph.poll, size: 20, color: scheme.primary),
           const SizedBox(width: 8),
           Expanded(
             child: Column(
@@ -4179,8 +4188,8 @@ class _ChatTranscriptFallbackCard extends StatelessWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(
-                    Icons.tag_rounded,
+                  RenderIcon(
+                    FluxdoRenderGlyph.hash,
                     size: 14,
                     color: scheme.onSurfaceVariant,
                   ),

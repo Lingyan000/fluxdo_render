@@ -12,6 +12,8 @@ library;
 export 'src/chunk/html_chunk.dart';
 export 'src/chunk/html_chunker.dart';
 export 'src/config/render_config.dart';
+export 'src/config/render_icons.dart'
+    show FluxdoRenderGlyph, FluxdoRenderIconBuilder, FluxdoRenderIcons;
 export 'src/config/render_palette.dart';
 export 'src/config/render_shapes.dart';
 export 'src/config/render_style.dart' hide fontWeightAxisMapHash;
