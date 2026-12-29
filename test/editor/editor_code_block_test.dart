@@ -2,8 +2,9 @@
 /// 语义、选择柄整选、mermaid 不接管。
 library;
 
+import '../render_test_app.dart';
 import 'package:flutter/gestures.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
@@ -32,8 +33,8 @@ Future<void> pump(
   void Function(IslandBlock, String, String?)? onCodeBlockEdited,
 }) async {
   await tester.pumpWidget(
-    MaterialApp(
-      home: Scaffold(
+    RenderTestApp(
+      home: RenderTestPage(
         body: FluxdoEditor(state: state, onCodeBlockEdited: onCodeBlockEdited),
       ),
     ),
@@ -57,7 +58,7 @@ void main() {
     await tester.tap(find.text(node.code));
     await tester.pump();
     await tester.pump();
-    expect(find.byType(TextField), findsOneWidget);
+    expect(find.byType(ContentField), findsOneWidget);
     expect(docToMarkdown(state.blocks), node.code);
   });
 
@@ -98,15 +99,15 @@ void main() {
     await tester.tap(find.text('main() {}'));
     await tester.pump();
     await tester.pump();
-    expect(find.byType(TextField), findsNWidgets(2), reason: 'code + lang 两框');
+    expect(find.byType(ContentField), findsNWidgets(2), reason: 'code + lang 两框');
 
     // 改代码 + 改语言
     final codeField = find.byWidgetPredicate(
-      (w) => w is TextField && w.controller?.text == 'main() {}',
+      (w) => w is ContentField && w.controller?.text == 'main() {}',
     );
     await tester.enterText(codeField, 'void main() => print(1);');
     final langField = find.byWidgetPredicate(
-      (w) => w is TextField && w.controller?.text == 'dart',
+      (w) => w is ContentField && w.controller?.text == 'dart',
     );
     await tester.enterText(langField, 'Python');
 
@@ -131,7 +132,7 @@ void main() {
     await tester.pump();
     await tester.pump();
     final codeField = find.byWidgetPredicate(
-      (w) => w is TextField && w.controller?.text == 'main() {}',
+      (w) => w is ContentField && w.controller?.text == 'main() {}',
     );
     await tester.enterText(codeField, '改了');
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
@@ -140,7 +141,7 @@ void main() {
 
     expect(commits, 0);
     expect(find.text('main() {}'), findsOneWidget, reason: '展示态回原文');
-    expect(find.byType(TextField), findsNothing);
+    expect(find.byType(ContentField), findsNothing);
   });
 
   testWidgets('提交后 updateIslandNode:岛 id 不变,undo 一步回原码', (tester) async {
@@ -159,7 +160,7 @@ void main() {
     await tester.pump();
     await tester.pump();
     final codeField = find.byWidgetPredicate(
-      (w) => w is TextField && w.controller?.text == 'main() {}',
+      (w) => w is ContentField && w.controller?.text == 'main() {}',
     );
     await tester.enterText(codeField, 'x = 1');
     await tester.tap(find.text('前文'), warnIfMissed: false);
@@ -205,8 +206,8 @@ void main() {
     variant: const TargetPlatformVariant({TargetPlatform.macOS}),
     (tester) async {
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: SizedBox(
             width: 640,
             child: EditorCodeBlock(

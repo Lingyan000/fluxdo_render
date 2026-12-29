@@ -13,7 +13,8 @@
 /// (代码块复制 ```lang)。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../config/render_theme.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/rendering.dart';
 
 import '../config/render_shapes.dart';
@@ -272,7 +273,7 @@ class _SelectableTextBoxState extends State<SelectableTextBox> {
     // 行内代码、提及和按键共用文字下层的背景绘制。
     final projection = widget.projectionGetter();
     if (widget.codeLanguage == null && projection.hasInlineBackground) {
-      final scheme = Theme.of(context).colorScheme;
+      final scheme = RenderTheme.of(context).colorScheme;
       keyedChild = CustomPaint(
         painter: InlineCodeBackgroundPainter(
           paragraphGetter: _findParagraph,
@@ -309,7 +310,7 @@ class _SelectableTextBoxState extends State<SelectableTextBox> {
     // 高亮画在内容**上层**(盖 emoji/图片),必须用低透明度主题色,不能用
     // DefaultSelectionStyle.selectionColor —— 后者透明度不可控(某些主题接近
     // 不透明),画上层会糊住文字。统一用 primary @0.3,可控且文字/占位符透出。
-    final highlightColor = Theme.of(
+    final highlightColor = RenderTheme.of(
       context,
     ).colorScheme.primary.withValues(alpha: 0.3);
     if (!widget.paintSelection) return keyedChild;

@@ -1,4 +1,5 @@
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
@@ -10,7 +11,7 @@ void main() {
     final id = state.blocks.first.id;
     state.updateSelection(EditorSelection.collapsed(EditorPosition(blockId: id, offset: 4)));
     state.toggleQuote();
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SingleChildScrollView(
+    await tester.pumpWidget(RenderTestApp(home: RenderTestPage(body: SingleChildScrollView(
       child: FluxdoEditor(state: state),
     ))));
     await tester.pump();

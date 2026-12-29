@@ -1,7 +1,8 @@
 // buildVideo/buildAudio:注入 builder 时用 builder,否则占位卡。
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
+import 'render_test_app.dart';
 
 void main() {
   testWidgets('注入 videoBuilder → 用主项目 widget', (tester) async {
@@ -9,8 +10,8 @@ void main() {
     final factory = NodeFactory(
       videoBuilder: (ctx, n) => const Text('CUSTOM_VIDEO'),
     );
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(body: Builder(builder: (c) => factory.build(c, node))),
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(body: Builder(builder: (c) => factory.build(c, node))),
     ));
     expect(find.text('CUSTOM_VIDEO'), findsOneWidget);
   });
@@ -19,11 +20,11 @@ void main() {
     var tapped = '';
     const node = AudioNode(id: 'b_0', src: '/x.mp3', title: '/x.mp3');
     final factory = NodeFactory(linkHandler: (ctx, href) => tapped = href);
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(body: Builder(builder: (c) => factory.build(c, node))),
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(body: Builder(builder: (c) => factory.build(c, node))),
     ));
     expect(find.text('/x.mp3'), findsOneWidget);
-    await tester.tap(find.byType(InkWell));
+    await tester.tap(find.byType(ContentAction));
     expect(tapped, '/x.mp3');
   });
 }

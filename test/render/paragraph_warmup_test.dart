@@ -3,7 +3,8 @@ library;
 
 import 'dart:async';
 
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
 
@@ -24,8 +25,8 @@ void main() {
     ];
 
     // 第一次挂载:登记探针(真实 theme/env/宽度)。
-    await tester.pumpWidget(const MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(const RenderTestApp(
+      home: RenderTestPage(
         body: FluxdoRender(cookedHtml: '', parsedNodes: nodes),
       ),
     ));
@@ -33,7 +34,7 @@ void main() {
         reason: '直绘块挂载后探针应已收敛');
 
     // 卸载(模拟 sliver 回收)+ 清缓存(模拟这些段落从未见过)。
-    await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    await tester.pumpWidget(const RenderTestApp(home: SizedBox()));
     FlattenCache.evictAll();
     ParagraphLayoutCache.evictAll();
 
@@ -55,8 +56,8 @@ void main() {
     expect(ParagraphLayoutCache.length, greaterThanOrEqualTo(2));
 
     // 重新挂载:两层缓存都应命中,miss 不再增长。
-    await tester.pumpWidget(const MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(const RenderTestApp(
+      home: RenderTestPage(
         body: FluxdoRender(cookedHtml: '', parsedNodes: nodes),
       ),
     ));
@@ -88,20 +89,19 @@ void main() {
 
     var tick = 0;
     var showLocalThemes = false;
-    var seedColor = Colors.blue;
+    var seedColor = RenderSwatches.blue;
     late StateSetter setHostState;
 
     await tester.pumpWidget(
       StatefulBuilder(
         builder: (context, setState) {
           setHostState = setState;
-          final baseTheme = ThemeData(
-            colorScheme: ColorScheme.fromSeed(seedColor: seedColor),
+          final baseTheme = RenderThemeData(
+            colorScheme: RenderThemeData.standardColors(primary: seedColor),
           );
-          return MaterialApp(
+          return RenderTestApp(
             theme: baseTheme,
-            themeAnimationDuration: Duration.zero,
-            home: Scaffold(
+            home: RenderTestPage(
               body: SingleChildScrollView(
                 child: Column(
                   children: [
@@ -110,14 +110,14 @@ void main() {
                     if (showLocalThemes)
                       for (var i = 0; i < 24; i++)
                         Builder(
-                          builder: (ctx) => Theme(
-                            // 构造多个全新 ThemeData 挤出 Flutter 全局本地化主题缓存
-                            data: Theme.of(ctx).copyWith(
-                              splashColor: Color.fromARGB(255, i, i, i),
+                          builder: (ctx) => RenderTheme(
+                            // 构造具有独立悬停色的局部主题，验证不会击穿正文缓存
+                            data: RenderTheme.of(ctx).copyWith(
+                              hoverColor: Color.fromARGB(255, i, i, i),
                             ),
                             child: Builder(
                               builder: (innerCtx) {
-                                Theme.of(innerCtx);
+                                RenderTheme.of(innerCtx);
                                 return const SizedBox.shrink();
                               },
                             ),
@@ -154,7 +154,7 @@ void main() {
     // 真实切换主题配色后，FlattenCache 必须失效并按新色重压平
     setHostState(() {
       showLocalThemes = false;
-      seedColor = Colors.red;
+      seedColor = RenderSwatches.red;
       tick++;
     });
     await tester.pump();
@@ -180,8 +180,8 @@ void main() {
     ];
 
     // 先在 280 宽下挂载 24 段
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: SizedBox(
           width: 280,
           child: SingleChildScrollView(
@@ -193,8 +193,8 @@ void main() {
     expect(ParagraphWarmupProbe.snapshot()!.maxWidth, closeTo(280, 0.5));
 
     // 切到 360 宽且只挂载 4 段
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: SizedBox(
           width: 360,
           child: FluxdoRender(
@@ -209,7 +209,7 @@ void main() {
     expect(snapshot.maxWidth, closeTo(360, 0.5),
         reason: '活跃实例更新为 360 后不应继续沿用旧宽度 280');
 
-    final ctx = tester.element(find.byType(Scaffold));
+    final ctx = tester.element(find.byType(RenderTestPage));
     final next = ParagraphWarmup.warmParagraphs(
       nodes: nextNodes,
       ctx: snapshot,
@@ -220,8 +220,8 @@ void main() {
     expect(next, -1);
 
     final layoutMissesAfterWarm = ParagraphLayoutCache.misses;
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: SizedBox(
           width: 360,
           child: FluxdoRender(cookedHtml: '', parsedNodes: nextNodes),
@@ -244,8 +244,8 @@ void main() {
         ParagraphNode(id: 'b_$i', inlines: [TextRun('页面 B 段落 $i')]),
     ];
 
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: Row(
           children: [
             ParagraphWarmupScope(
@@ -282,8 +282,8 @@ void main() {
         ParagraphNode(id: 'g_$i', inlines: [TextRun('字形预烤测试段落 $i')]),
     ];
 
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: SizedBox(
           width: 300,
           child: FluxdoRender(cookedHtml: '', parsedNodes: [nodes.first]),
@@ -291,7 +291,7 @@ void main() {
       ),
     ));
     final snapshot = ParagraphWarmupProbe.snapshot()!;
-    final ctx = tester.element(find.byType(Scaffold));
+    final ctx = tester.element(find.byType(RenderTestPage));
 
     final recordedBakes = <(int count, int w, int h, double dpr)>[];
     final completers = <Completer<void>>[];

@@ -16,8 +16,9 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import '../config/render_theme.dart';
 import 'package:flutter/foundation.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/scheduler.dart' show Ticker;
 
 import '../widget/render_interaction_state.dart';
@@ -363,7 +364,7 @@ class SpoilerEffectPainter extends CustomPainter {
     canvas.clipRSuperellipse(rrect);
     final s = shader;
     if (s != null && size.width > 0 && size.height > 0) {
-      final baseColor = isDark ? Colors.white : Colors.grey.shade800;
+      final baseColor = isDark ? RenderSwatches.white : RenderSwatches.darkGrey;
       // shader 输出不透明色(背景已并入)→ 单次绘制、无半透明混合层;
       // setFloat 只改 uniform,零分配。
       s

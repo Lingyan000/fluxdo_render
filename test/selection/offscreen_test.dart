@@ -5,7 +5,8 @@
 /// 对齐 Flutter SelectionArea / CodeMirror state.doc 行为的关键回归。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/node/inline_node.dart';
 import 'package:fluxdo_render/src/render/inline_span_text.dart';
@@ -82,8 +83,8 @@ void main() {
   testWidgets('中间段落被回收(widget 移除)后,跨段复制仍含中间段', (tester) async {
     final c = SelectionController(SelectionRegistry());
 
-    Widget host(List<(String, int)> paras) => MaterialApp(
-          home: Scaffold(
+    Widget host(List<(String, int)> paras) => RenderTestApp(
+          home: RenderTestPage(
             body: SelectionScope(
               controller: c,
               child: Column(

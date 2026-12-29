@@ -14,7 +14,9 @@ library;
 import 'dart:math' show Random;
 import 'dart:ui' as ui show FragmentShader;
 
-import 'package:material_ui/material_ui.dart';
+import '../config/render_theme.dart';
+import '../config/content_controls.dart';
+import 'package:flutter/widgets.dart';
 
 import 'package:flutter/rendering.dart'
     show PipelineOwner, RenderProxyBox, ShaderMaskLayer;
@@ -135,7 +137,7 @@ class NodeFactory {
   final FluxdoTypographySpec typographySpec;
 
   TextStyle _bodyStyle(BuildContext context) => typographySpec
-      .resolveThemedBodyStyle(Theme.of(context), baseStyle: baseTextStyle);
+      .resolveThemedBodyStyle(RenderTheme.of(context).textTheme.bodyMedium, baseStyle: baseTextStyle);
 
   /// 所属 chunk 的文档序号(长帖 sliver 分 chunk 时该 chunk 的位置;整帖渲染 0)。
   /// 与 [docOrderOf] 一起组成全局文档序 SelectableBlockId(chunkIndex, docOrder)。
@@ -645,7 +647,7 @@ class NodeFactory {
     bool trimTop = false,
     bool trimBottom = false,
   }) {
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final headingStyle = FluxdoRenderStyle.of(theme).applyHeading(
       headingStyleFor(
         _bodyStyle(context),
@@ -675,7 +677,7 @@ class NodeFactory {
     TextAlign? textAlign,
   ) => InlineSpanText(
     inlines: inlines,
-    baseStyle: FluxdoRenderStyle.of(Theme.of(context)).applyFontWeight(baseStyle),
+    baseStyle: FluxdoRenderStyle.of(RenderTheme.of(context)).applyFontWeight(baseStyle),
     documentOrder: docOrderOf(node),
     chunkIndex: chunkIndex,
     textAlign: textAlign,
@@ -733,7 +735,7 @@ class NodeFactory {
   /// 列表缩进与条目间距以当前正文 em 为基准。
   Widget buildList(BuildContext context, ListNode node) {
     final baseStyle = FluxdoRenderStyle.of(
-      Theme.of(context),
+      RenderTheme.of(context),
     ).applyFontWeight(_bodyStyle(context));
     final em = baseStyle.fontSize!;
     final childFactory = _compactCopy();
@@ -766,7 +768,7 @@ class NodeFactory {
       fontFeatures: list.ordered ? const [FontFeature.tabularFigures()] : null,
     );
     final markerColor =
-        markerStyle.color ?? Theme.of(context).colorScheme.onSurface;
+        markerStyle.color ?? RenderTheme.of(context).colorScheme.onSurface;
     final blocks = item.blocks;
     final children = item.children;
     final hasInline =
@@ -840,7 +842,7 @@ class NodeFactory {
           if (node.items[i].term.isNotEmpty)
             InlineSpanText(
               inlines: node.items[i].term,
-              baseStyle: FluxdoRenderStyle.of(Theme.of(context))
+              baseStyle: FluxdoRenderStyle.of(RenderTheme.of(context))
                   .applyFontWeight(
                     baseStyle.copyWith(
                       fontWeight: FluxdoTypographySpec.emphasisWeight,
@@ -878,7 +880,7 @@ class NodeFactory {
     bool trimTop = false,
     bool trimBottom = false,
   }) {
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final scheme = theme.colorScheme;
     final renderStyle = FluxdoRenderStyle.of(theme);
     final isFirst = !_continuesPrevious(node);
@@ -932,7 +934,7 @@ class NodeFactory {
   Widget buildHorizontalRule(BuildContext context, HorizontalRuleNode node) =>
       Container(
         height: 1,
-        color: Theme.of(
+        color: RenderTheme.of(
           context,
         ).colorScheme.outlineVariant.withValues(alpha: 0.5),
       );
@@ -957,7 +959,7 @@ class NodeFactory {
         (footnoteTapHandler != null && !screenshotMode)) {
       return const SizedBox.shrink();
     }
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final scheme = theme.colorScheme;
     final base = FluxdoRenderStyle.of(theme).applyFontWeight(_bodyStyle(context));
     // 脚注正文比正文小一号(对齐网页 footnotes 字号习惯),次要色。
@@ -1083,7 +1085,7 @@ class NodeFactory {
       );
       if (card != null) return card;
     }
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final scheme = theme.colorScheme;
     final langLabel = (node.language ?? 'TEXT').toUpperCase();
     return Container(
@@ -1139,7 +1141,7 @@ class NodeFactory {
   }
 
   Widget buildQuoteCard(BuildContext context, QuoteCardNode node) {
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final scheme = theme.colorScheme;
     final baseBody = _bodyStyle(context);
     final quoteBodyStyle = baseBody.copyWith(
@@ -1321,7 +1323,7 @@ class NodeFactory {
     bool trimTop = false,
     bool trimBottom = false,
   }) {
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final scheme = theme.colorScheme;
     final config = _calloutConfigFor(
       node.kind,
@@ -1711,7 +1713,7 @@ class NodeFactory {
     if (node.latex.isEmpty) return const SizedBox.shrink();
     final custom = mathBlockBuilder?.call(context, node);
     if (custom != null) return custom;
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     return Center(
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
@@ -1739,7 +1741,7 @@ class NodeFactory {
     final custom = svgBuilder?.call(context, node);
     if (custom != null) return custom;
     // 子包 fallback:不引 jovial_svg,只画占位(对齐 image/iframe fallback 风格)。
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final scheme = theme.colorScheme;
     return Container(
       height: 96,
@@ -1789,13 +1791,13 @@ class _LazyVideoThumbnailCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final scheme = theme.colorScheme;
     final brand = _brandColorFor(node.provider);
     return ClipRSuperellipse(
       borderRadius: context.renderShapes.borderRadius(8),
       child: Container(
-        color: Colors.black,
+        color: RenderSwatches.black,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1827,7 +1829,7 @@ class _LazyVideoThumbnailCard extends StatelessWidget {
                     ),
                     child: const RenderIcon(
                       FluxdoRenderGlyph.play,
-                      color: Colors.white,
+                      color: RenderSwatches.white,
                       size: 32,
                     ),
                   ),
@@ -1863,12 +1865,12 @@ class _VideoPlaceholder extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      color: Colors.black,
+      color: RenderSwatches.black,
       child: const Center(
         child: RenderIcon(
           FluxdoRenderGlyph.video,
           size: 48,
-          color: Colors.white54,
+          color: RenderSwatches.white54,
         ),
       ),
     );
@@ -1933,7 +1935,7 @@ class _DefaultOneboxCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final scheme = theme.colorScheme;
     return Container(
       decoration: ShapeDecoration(
@@ -1943,11 +1945,11 @@ class _DefaultOneboxCard extends StatelessWidget {
           side: BorderSide(color: scheme.outlineVariant, width: 1),
         ),
       ),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
+      child: ContentSurface(
+        color: RenderSwatches.transparent,
+        child: ContentAction(
           onTap: onTap,
-          customBorder: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(8)),
+          shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(8)),
           child: Padding(
             padding: const EdgeInsets.all(12),
             child: Column(
@@ -1982,7 +1984,7 @@ class _SourceRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final scheme = RenderTheme.of(context).colorScheme;
     return Row(
       children: [
         if (faviconUrl != null && faviconUrl!.isNotEmpty) ...[
@@ -2031,7 +2033,7 @@ class _Body extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final hasThumb = thumbnailUrl != null && thumbnailUrl!.isNotEmpty;
     final textCol = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2153,7 +2155,7 @@ class _CodeBlockBodyState extends State<_CodeBlockBody> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final scheme = theme.colorScheme;
 
@@ -2175,11 +2177,11 @@ class _CodeBlockBodyState extends State<_CodeBlockBody> {
       fontSize: 13,
       height: 1.5,
       color: isDark
-          ? Colors.white.withValues(alpha: 0.35)
-          : Colors.black.withValues(alpha: 0.35),
+          ? RenderSwatches.white.withValues(alpha: 0.35)
+          : RenderSwatches.black.withValues(alpha: 0.35),
     );
     final borderColor = scheme.outlineVariant.withValues(alpha: 0.3);
-    final thumbColor = (isDark ? Colors.white : Colors.black).withValues(
+    final thumbColor = (isDark ? RenderSwatches.white : RenderSwatches.black).withValues(
       alpha: 0.15,
     );
 
@@ -2195,8 +2197,8 @@ class _CodeBlockBodyState extends State<_CodeBlockBody> {
             decoration: BoxDecoration(
               border: Border(right: BorderSide(color: borderColor)),
               color: isDark
-                  ? Colors.white.withValues(alpha: 0.02)
-                  : Colors.black.withValues(alpha: 0.02),
+                  ? RenderSwatches.white.withValues(alpha: 0.02)
+                  : RenderSwatches.black.withValues(alpha: 0.02),
             ),
             child: SelectionContainer.disabled(
               child: ScrollConfiguration(
@@ -2324,7 +2326,7 @@ class _SpoilerBlockWidgetState extends State<_SpoilerBlockWidget>
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final scheme = theme.colorScheme;
     if (spoilerRevealed) {
       return widget.child;
@@ -2435,23 +2437,19 @@ class _CopyButtonState extends State<_CopyButton> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return TextButton.icon(
+    final scheme = RenderTheme.of(context).colorScheme;
+    return ContentButton(
       onPressed: _copy,
       icon: RenderIcon(
         _copied ? FluxdoRenderGlyph.check : FluxdoRenderGlyph.copy,
         size: 14,
       ),
-      label: Text(
+      foregroundColor: _copied ? scheme.primary : scheme.onSurfaceVariant,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      minimumSize: const Size(0, 20),
+      child: Text(
         _copied ? 'Copied' : 'Copy',
         style: const TextStyle(fontSize: 11),
-      ),
-      style: TextButton.styleFrom(
-        foregroundColor: _copied ? scheme.primary : scheme.onSurfaceVariant,
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        minimumSize: const Size(0, 28),
-        visualDensity: VisualDensity.compact,
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       ),
     );
   }
@@ -2560,7 +2558,7 @@ class _DetailsWidgetState extends State<_DetailsWidget>
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final scheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
     final borderColor = isDark
@@ -2582,12 +2580,12 @@ class _DetailsWidgetState extends State<_DetailsWidget>
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             // 头:可点击 + 旋转箭头 + summary
-            Material(
+            ContentSurface(
               color: headerBgColor,
               shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.vertical(
                 top: context.renderShapes.radius(7),
               )),
-              child: InkWell(
+              child: ContentAction(
                 onTap: _toggle,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
@@ -2884,7 +2882,7 @@ class _FoldableCalloutWidgetState extends State<_FoldableCalloutWidget>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            InkWell(
+            ContentAction(
               onTap: _toggle,
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
@@ -2936,18 +2934,18 @@ class _IframePlaceholderCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final scheme = theme.colorScheme;
     final host = _extractHost(node.src);
     final title = node.title?.isNotEmpty == true ? node.title! : host;
-    return Material(
+    return ContentSurface(
       color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
       shape: RoundedSuperellipseBorder(
         borderRadius: context.renderShapes.borderRadius(8),
       ),
-      child: InkWell(
+      child: ContentAction(
         onTap: onTap,
-        customBorder: RoundedSuperellipseBorder(
+        shape: RoundedSuperellipseBorder(
           borderRadius: context.renderShapes.borderRadius(8),
         ),
         child: Container(
@@ -3029,7 +3027,7 @@ class _VideoPlaceholderCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final scheme = theme.colorScheme;
     final hasPoster = node.poster != null && node.poster!.isNotEmpty;
     final aspect =
@@ -3045,7 +3043,7 @@ class _VideoPlaceholderCard extends StatelessWidget {
         child: ContentTapTarget(
           onTap: onTap,
           child: Container(
-            color: Colors.black,
+            color: RenderSwatches.black,
             child: AspectRatio(
               aspectRatio: aspect,
               child: Stack(
@@ -3056,12 +3054,12 @@ class _VideoPlaceholderCard extends StatelessWidget {
                     node.poster!,
                     fit: BoxFit.cover,
                     errorBuilder: (_, _, _) => Container(
-                      color: Colors.black,
+                      color: RenderSwatches.black,
                       child: const Center(
                         child: RenderIcon(
                           FluxdoRenderGlyph.film,
                           size: 48,
-                          color: Colors.white54,
+                          color: RenderSwatches.white54,
                         ),
                       ),
                     ),
@@ -3070,14 +3068,14 @@ class _VideoPlaceholderCard extends StatelessWidget {
                     width: 60,
                     height: 42,
                     decoration: ShapeDecoration(
-                      color: Colors.black.withValues(alpha: 0.55),
+                      color: RenderSwatches.black.withValues(alpha: 0.55),
                       shape: RoundedSuperellipseBorder(
                         borderRadius: context.renderShapes.borderRadius(8),
                       ),
                     ),
                     child: const RenderIcon(
                       FluxdoRenderGlyph.play,
-                      color: Colors.white,
+                      color: RenderSwatches.white,
                       size: 32,
                     ),
                   ),
@@ -3089,14 +3087,14 @@ class _VideoPlaceholderCard extends StatelessWidget {
       );
     }
     // 无封面：横条卡（同 _IframePlaceholderCard 观感）
-    return Material(
+    return ContentSurface(
       color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
       shape: RoundedSuperellipseBorder(
         borderRadius: context.renderShapes.borderRadius(8),
       ),
-      child: InkWell(
+      child: ContentAction(
         onTap: onTap,
-        customBorder: RoundedSuperellipseBorder(
+        shape: RoundedSuperellipseBorder(
           borderRadius: context.renderShapes.borderRadius(8),
         ),
         child: Container(
@@ -3147,19 +3145,19 @@ class _AudioPlaceholderCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final scheme = theme.colorScheme;
     final label = (node.title != null && node.title!.isNotEmpty)
         ? node.title!
         : (node.src.isEmpty ? '音频' : node.src);
-    return Material(
+    return ContentSurface(
       color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
       shape: RoundedSuperellipseBorder(
         borderRadius: context.renderShapes.borderRadius(8),
       ),
-      child: InkWell(
+      child: ContentAction(
         onTap: onTap,
-        customBorder: RoundedSuperellipseBorder(
+        shape: RoundedSuperellipseBorder(
           borderRadius: context.renderShapes.borderRadius(8),
         ),
         child: Container(
@@ -3241,7 +3239,7 @@ class _TableWidgetState extends State<_TableWidget> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final scheme = theme.colorScheme;
     final renderStyle = FluxdoRenderStyle.of(theme);
     final isCard = renderStyle.tableStyle == FluxdoTableStyle.card;
@@ -3602,7 +3600,7 @@ class _TableWidgetState extends State<_TableWidget> {
 
   Widget _buildInfoBar(
     BuildContext context,
-    ThemeData theme,
+    RenderThemeData theme,
     Color borderColor,
     int totalRows,
   ) {
@@ -3650,7 +3648,7 @@ class _TableFootnoteActionState extends State<_TableFootnoteAction> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final scheme = RenderTheme.of(context).colorScheme;
     final fg = scheme.onSurfaceVariant.withValues(alpha: _hovered ? 0.92 : 0.6);
 
     return SelectionContainer.disabled(
@@ -3766,7 +3764,7 @@ class _HorizontalScrollEdgeFadeState extends State<_HorizontalScrollEdgeFade> {
     final scroll = SingleChildScrollView(
       controller: _controller,
       scrollDirection: Axis.horizontal,
-      physics: FluxdoRenderStyle.of(Theme.of(context)).tableScrollPhysics,
+      physics: FluxdoRenderStyle.of(RenderTheme.of(context)).tableScrollPhysics,
       clipBehavior: link != null ? Clip.none : Clip.hardEdge,
       child: widget.enabled
           ? _ScrollContentBoundary(controller: _controller, child: widget.child)
@@ -3987,10 +3985,10 @@ class _RenderEdgeFadeMask extends RenderProxyBox {
     final bounds = Offset.zero & size;
     final shader = LinearGradient(
       colors: [
-        if (_fadeLeft) Colors.transparent else Colors.white,
-        Colors.white,
-        Colors.white,
-        if (_fadeRight) Colors.transparent else Colors.white,
+        if (_fadeLeft) RenderSwatches.transparent else RenderSwatches.white,
+        RenderSwatches.white,
+        RenderSwatches.white,
+        if (_fadeRight) RenderSwatches.transparent else RenderSwatches.white,
       ],
       stops: [0.0, fadeL, 1.0 - fadeR, 1.0],
     ).createShader(bounds);
@@ -4031,7 +4029,7 @@ class _PolicyFallbackCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final scheme = theme.colorScheme;
     final accept = node.acceptLabel?.isNotEmpty == true
         ? node.acceptLabel!
@@ -4108,7 +4106,7 @@ class _PollFallbackCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final scheme = theme.colorScheme;
     return Container(
       padding: const EdgeInsets.all(12),
@@ -4160,7 +4158,7 @@ class _ChatTranscriptFallbackCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final scheme = theme.colorScheme;
     final messageText = _stripHtml(node.messagesHtml);
     return Container(
@@ -4212,7 +4210,7 @@ class _ChatTranscriptFallbackCard extends StatelessWidget {
             ),
             child: Row(
               children: [
-                CircleAvatar(
+                ContentAvatar(
                   radius: 12,
                   backgroundColor: scheme.surfaceContainerHighest,
                   child: Text(

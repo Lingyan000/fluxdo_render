@@ -1,4 +1,7 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
+import 'package:fluxdo_render/preview.dart';
+
+import 'gallery_frame.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
 
 import 'editor_demo_page.dart';
@@ -7,23 +10,39 @@ void main() {
   runApp(const GalleryApp());
 }
 
-class GalleryApp extends StatelessWidget {
+class GalleryApp extends StatefulWidget {
   const GalleryApp({super.key});
 
   @override
+  State<GalleryApp> createState() => _GalleryAppState();
+}
+
+class _GalleryAppState extends State<GalleryApp> {
+  final _hero = HeroController();
+  Brightness? _override;
+
+  void toggle(Brightness current) {
+    setState(
+      () => _override = current == Brightness.light
+          ? Brightness.dark
+          : Brightness.light,
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return MaterialApp(
+    return WidgetsApp(
       title: 'fluxdo_render gallery',
+      color: const Color(0xFF6750A4),
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorSchemeSeed: const Color(0xFF6750A4),
-        useMaterial3: true,
-        brightness: Brightness.light,
-      ),
-      darkTheme: ThemeData(
-        colorSchemeSeed: const Color(0xFF6750A4),
-        useMaterial3: true,
-        brightness: Brightness.dark,
+      navigatorObservers: [_hero],
+      pageRouteBuilder: <T>(settings, builder) =>
+          galleryRoute<T>(builder: builder, settings: settings),
+      builder: (context, child) => RenderTheme(
+        data: RenderThemeData(
+          brightness: _override ?? MediaQuery.platformBrightnessOf(context),
+        ),
+        child: child!,
       ),
       home: const GalleryPage(),
     );
@@ -40,7 +59,6 @@ class GalleryPage extends StatefulWidget {
 class _GalleryPageState extends State<GalleryPage> {
   late final Map<String, List<FixtureEntry>> _grouped;
   FixtureEntry? _selected;
-  Brightness _brightness = Brightness.light;
 
   @override
   void initState() {
@@ -54,64 +72,51 @@ class _GalleryPageState extends State<GalleryPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Theme(
-      data: _brightness == Brightness.light
-          ? ThemeData(
-              colorSchemeSeed: const Color(0xFF6750A4),
-              useMaterial3: true,
-              brightness: Brightness.light,
-            )
-          : ThemeData(
-              colorSchemeSeed: const Color(0xFF6750A4),
-              useMaterial3: true,
-              brightness: Brightness.dark,
+    final brightness = RenderTheme.of(context).brightness;
+    return GalleryFrame(
+      appBar: GalleryTitle(
+        title: Text('fluxdo_render gallery · ${allFixtures.length} fixtures'),
+        actions: [
+          ContentButton(
+            tooltip: '编辑内核 M1 demo',
+            icon: const Icon(IconData(0xf04f6, fontFamily: 'MaterialIcons')),
+            onPressed: () => Navigator.of(
+              context,
+            ).push(galleryRoute(builder: (_) => const EditorDemoPage())),
+          ),
+          ContentButton(
+            tooltip: 'Toggle theme',
+            icon: Icon(
+              brightness == Brightness.light
+                  ? const IconData(0xe1b0, fontFamily: 'MaterialIcons')
+                  : const IconData(0xe37a, fontFamily: 'MaterialIcons'),
             ),
-      child: Scaffold(
-        appBar: AppBar(
-          title: Text('fluxdo_render gallery · ${allFixtures.length} fixtures'),
-          actions: [
-            IconButton(
-              tooltip: '编辑内核 M1 demo',
-              icon: const Icon(Icons.edit_note),
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => const EditorDemoPage(),
-                ),
-              ),
+            onPressed: () => context
+                .findAncestorStateOfType<_GalleryAppState>()!
+                .toggle(brightness),
+          ),
+        ],
+      ),
+      body: Row(
+        children: [
+          SizedBox(
+            width: 260,
+            child: _FixtureNav(
+              grouped: _grouped,
+              selected: _selected,
+              onSelect: (f) => setState(() => _selected = f),
             ),
-            IconButton(
-              tooltip: 'Toggle theme',
-              icon: Icon(
-                _brightness == Brightness.light
-                    ? Icons.dark_mode
-                    : Icons.light_mode,
-              ),
-              onPressed: () => setState(() {
-                _brightness = _brightness == Brightness.light
-                    ? Brightness.dark
-                    : Brightness.light;
-              }),
-            ),
-          ],
-        ),
-        body: Row(
-          children: [
-            SizedBox(
-              width: 260,
-              child: _FixtureNav(
-                grouped: _grouped,
-                selected: _selected,
-                onSelect: (f) => setState(() => _selected = f),
-              ),
-            ),
-            const VerticalDivider(width: 1),
-            Expanded(
-              child: _selected == null
-                  ? const Center(child: Text('Select a fixture'))
-                  : _FixtureDetail(fixture: _selected!),
-            ),
-          ],
-        ),
+          ),
+          Container(
+            width: 1,
+            color: RenderTheme.of(context).colorScheme.outlineVariant,
+          ),
+          Expanded(
+            child: _selected == null
+                ? const Center(child: Text('Select a fixture'))
+                : _FixtureDetail(fixture: _selected!),
+          ),
+        ],
       ),
     );
   }
@@ -130,7 +135,7 @@ class _FixtureNav extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final groupKeys = grouped.keys.toList()..sort();
     return ListView(
       children: [
@@ -146,18 +151,38 @@ class _FixtureNav extends StatelessWidget {
             ),
           ),
           for (final f in grouped[key]!)
-            ListTile(
-              dense: true,
+            Semantics(
               selected: identical(f, selected),
-              title: Text(
-                f.relativePath.split('/').last.replaceAll('.html', ''),
-                style: const TextStyle(fontSize: 13),
+              button: true,
+              child: ContentAction(
+                onTap: () => onSelect(f),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 10,
+                  ),
+                  color: identical(f, selected)
+                      ? theme.colorScheme.primaryContainer
+                      : null,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        f.relativePath.split('/').last.replaceAll('.html', ''),
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                      if (f.edgeCase)
+                        const Text(
+                          'edge case',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: RenderSwatches.orange,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               ),
-              subtitle: f.edgeCase
-                  ? const Text('edge case',
-                      style: TextStyle(fontSize: 11, color: Colors.orange))
-                  : null,
-              onTap: () => onSelect(f),
             ),
         ],
       ],
@@ -203,12 +228,15 @@ class _FixtureDetailState extends State<_FixtureDetail> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final f = widget.fixture;
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        Text(f.relativePath, style: theme.textTheme.titleLarge),
+        Text(
+          f.relativePath,
+          style: theme.textTheme.titleMedium?.copyWith(fontSize: 22),
+        ),
         const SizedBox(height: 4),
         if (f.notes.isNotEmpty) ...[
           Text(
@@ -224,26 +252,38 @@ class _FixtureDetailState extends State<_FixtureDetail> {
           spacing: 8,
           runSpacing: 4,
           children: [
-            Chip(
-              avatar: const Icon(Icons.label_outline, size: 16),
+            _Metric(
+              avatar: const Icon(
+                IconData(
+                  0xe364,
+                  fontFamily: 'MaterialIcons',
+                  matchTextDirection: true,
+                ),
+                size: 16,
+              ),
               label: Text(f.nodeType),
-              visualDensity: VisualDensity.compact,
             ),
-            Chip(
-              avatar: const Icon(Icons.speed, size: 16),
+            _Metric(
+              avatar: const Icon(
+                IconData(0xe5e0, fontFamily: 'MaterialIcons'),
+                size: 16,
+              ),
               label: Text('parse $_parseUs µs'),
-              visualDensity: VisualDensity.compact,
             ),
-            Chip(
-              avatar: const Icon(Icons.account_tree_outlined, size: 16),
+            _Metric(
+              avatar: const Icon(
+                IconData(0xee36, fontFamily: 'MaterialIcons'),
+                size: 16,
+              ),
               label: Text('${_nodes.length} block nodes'),
-              visualDensity: VisualDensity.compact,
             ),
             if (f.edgeCase)
-              const Chip(
-                avatar: Icon(Icons.warning_amber, size: 16),
+              const _Metric(
+                avatar: Icon(
+                  IconData(0xe6cc, fontFamily: 'MaterialIcons'),
+                  size: 16,
+                ),
                 label: Text('edge case'),
-                visualDensity: VisualDensity.compact,
               ),
           ],
         ),
@@ -251,7 +291,7 @@ class _FixtureDetailState extends State<_FixtureDetail> {
 
         _SectionCard(
           title: 'Rendered',
-          icon: Icons.visibility,
+          icon: const IconData(0xe6bd, fontFamily: 'MaterialIcons'),
           child: Container(
             padding: const EdgeInsets.all(8),
             decoration: BoxDecoration(
@@ -263,21 +303,17 @@ class _FixtureDetailState extends State<_FixtureDetail> {
             child: FluxdoRender(
               cookedHtml: f.html,
               linkHandler: (ctx, href) {
-                ScaffoldMessenger.of(ctx).showSnackBar(
-                  SnackBar(content: Text('link tapped: $href')),
-                );
+                GalleryFrame.notify(ctx, 'link tapped: $href');
               },
               emojiImageBuilder: _galleryEmojiBuilder,
               mentionTapHandler: (ctx, username, href) {
-                ScaffoldMessenger.of(ctx).showSnackBar(
-                  SnackBar(content: Text('mention tapped: @$username ($href)')),
-                );
+                GalleryFrame.notify(ctx, 'mention tapped: @$username ($href)');
               },
               imageContentBuilder: _galleryImageBuilder,
               footnoteTapHandler: (ctx, fnId, contentHtml) {
-                showDialog<void>(
+                showEditorPrompt(
                   context: ctx,
-                  builder: (_) => AlertDialog(
+                  builder: (_) => EditorPrompt(
                     title: Text('Footnote $fnId'),
                     // demo 里直接展示原始 HTML;主项目接入会再走一遍
                     // FluxdoRender 渲染成富文本。
@@ -285,7 +321,7 @@ class _FixtureDetailState extends State<_FixtureDetail> {
                       child: Text(contentHtml ?? '(无内容)'),
                     ),
                     actions: [
-                      TextButton(
+                      ContentButton(
                         onPressed: () => Navigator.of(ctx).pop(),
                         child: const Text('Close'),
                       ),
@@ -299,36 +335,30 @@ class _FixtureDetailState extends State<_FixtureDetail> {
 
         _SectionCard(
           title: 'Cooked HTML source',
-          icon: Icons.code,
+          icon: const IconData(0xe176, fontFamily: 'MaterialIcons'),
           initiallyExpanded: false,
-          child: SelectableText(
+          child: GallerySource(
             f.html,
-            style: const TextStyle(
-              fontFamily: 'monospace',
-              fontSize: 12,
-            ),
+            style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
           ),
         ),
 
         _SectionCard(
           title: 'Node tree',
-          icon: Icons.account_tree,
+          icon: const IconData(0xe044, fontFamily: 'MaterialIcons'),
           initiallyExpanded: false,
-          child: SelectableText(
+          child: GallerySource(
             _formatNodeTree(_nodes),
-            style: const TextStyle(
-              fontFamily: 'monospace',
-              fontSize: 12,
-            ),
+            style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
           ),
         ),
 
         if (f.source.isNotEmpty)
           _SectionCard(
             title: 'Source',
-            icon: Icons.link,
+            icon: const IconData(0xe380, fontFamily: 'MaterialIcons'),
             initiallyExpanded: false,
-            child: SelectableText(
+            child: GallerySource(
               f.source,
               style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
             ),
@@ -363,8 +393,10 @@ void _writeNode(StringBuffer buf, BlockNode node, int indent) {
       buf.writeln('$pad$node');
       for (int i = 0; i < node.items.length; i++) {
         final item = node.items[i];
-        buf.writeln('$pad  [$i] ${item.inlines.length} inlines'
-            '${item.children == null ? "" : ", ${item.children!.length} children"}');
+        buf.writeln(
+          '$pad  [$i] ${item.inlines.length} inlines'
+          '${item.children == null ? "" : ", ${item.children!.length} children"}',
+        );
         for (final inline in item.inlines) {
           _writeInline(buf, inline, indent + 2);
         }
@@ -418,7 +450,9 @@ void _writeNode(StringBuffer buf, BlockNode node, int indent) {
     case TableNode():
       buf.writeln('$pad$node');
     case PluginBlockNode():
-      buf.writeln('${pad}PluginBlockNode(${node.kind.name}, ${node.attributes})');
+      buf.writeln(
+        '${pad}PluginBlockNode(${node.kind.name}, ${node.attributes})',
+      );
       for (final row in node.calendarRows) {
         buf.writeln('$pad  ${row.title} ${row.start.date}');
       }
@@ -513,7 +547,29 @@ void _writeInline(StringBuffer buf, InlineNode node, int indent) {
   }
 }
 
-class _SectionCard extends StatelessWidget {
+class _Metric extends StatelessWidget {
+  const _Metric({required this.avatar, required this.label});
+  final Widget avatar;
+  final Widget label;
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+    decoration: ShapeDecoration(
+      shape: const StadiumBorder(),
+      color: RenderTheme.of(context).colorScheme.surfaceContainerHigh,
+    ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        avatar,
+        const SizedBox(width: 6),
+        Flexible(child: label),
+      ],
+    ),
+  );
+}
+
+class _SectionCard extends StatefulWidget {
   const _SectionCard({
     required this.title,
     required this.icon,
@@ -527,18 +583,52 @@ class _SectionCard extends StatelessWidget {
   final bool initiallyExpanded;
 
   @override
-  Widget build(BuildContext context) {
-    return Card(
-      margin: const EdgeInsets.only(bottom: 12),
-      child: ExpansionTile(
-        initiallyExpanded: initiallyExpanded,
-        leading: Icon(icon),
-        title: Text(title),
-        childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-        children: [SizedBox(width: double.infinity, child: child)],
-      ),
-    );
-  }
+  State<_SectionCard> createState() => _SectionCardState();
+}
+
+class _SectionCardState extends State<_SectionCard> {
+  late bool _expanded = widget.initiallyExpanded;
+  @override
+  Widget build(BuildContext context) => Container(
+    margin: const EdgeInsets.only(bottom: 12),
+    clipBehavior: Clip.antiAlias,
+    decoration: BoxDecoration(
+      color: RenderTheme.of(context).colorScheme.surfaceContainerLow,
+      borderRadius: context.renderShapes.borderRadius(16),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Semantics(
+          expanded: _expanded,
+          child: ContentAction(
+            onTap: () => setState(() => _expanded = !_expanded),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                children: [
+                  Icon(widget.icon),
+                  const SizedBox(width: 12),
+                  Expanded(child: Text(widget.title)),
+                  RotatedBox(
+                    quarterTurns: _expanded ? 2 : 0,
+                    child: const Icon(
+                      IconData(0xf720, fontFamily: 'MaterialIcons'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        if (_expanded)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            child: widget.child,
+          ),
+      ],
+    ),
+  );
 }
 
 /// Gallery 内置 emoji builder。
@@ -549,11 +639,7 @@ class _SectionCard extends StatelessWidget {
 ///
 /// 自定义 emoji(如 :bili_114:)没有 Unicode 对应,fall through 到子包
 /// defaultEmojiImageBuilder 的 chip 占位 —— 那是合理的演示场景。
-Widget _galleryEmojiBuilder(
-  BuildContext context,
-  EmojiRun emoji,
-  double size,
-) {
+Widget _galleryEmojiBuilder(BuildContext context, EmojiRun emoji, double size) {
   final unicode = _emojiUnicode[emoji.name];
   if (unicode == null) {
     return defaultEmojiImageBuilder(context, emoji, size);
@@ -562,10 +648,7 @@ Widget _galleryEmojiBuilder(
     width: size,
     height: size,
     child: Center(
-      child: Text(
-        unicode,
-        style: TextStyle(fontSize: size, height: 1.0),
-      ),
+      child: Text(unicode, style: TextStyle(fontSize: size, height: 1.0)),
     ),
   );
 }
@@ -598,18 +681,20 @@ Widget _galleryImageBuilder(
   int totalImagesInPost,
 ) {
   final heroTag = 'gallery_img_${image.indexInPost}';
-  final scheme = Theme.of(context).colorScheme;
+  final scheme = RenderTheme.of(context).colorScheme;
   final width = image.width ?? 160;
   final height = image.height ?? 100;
   return GestureDetector(
     onTap: () {
-      Navigator.of(context).push(MaterialPageRoute<void>(
-        builder: (ctx) => _GalleryImageViewerPage(
-          image: image,
-          heroTag: heroTag,
-          totalImagesInPost: totalImagesInPost,
+      Navigator.of(context).push(
+        galleryRoute<void>(
+          builder: (ctx) => _GalleryImageViewerPage(
+            image: image,
+            heroTag: heroTag,
+            totalImagesInPost: totalImagesInPost,
+          ),
         ),
-      ));
+      );
     },
     child: Hero(
       tag: heroTag,
@@ -622,13 +707,11 @@ Widget _galleryImageBuilder(
             end: Alignment.bottomRight,
             colors: [
               scheme.primaryContainer,
-              scheme.tertiaryContainer,
+              Color.lerp(scheme.surface, scheme.tertiary, .25)!,
             ],
           ),
           borderRadius: BorderRadius.circular(6),
-          border: Border.all(
-            color: scheme.outline.withValues(alpha: 0.3),
-          ),
+          border: Border.all(color: scheme.outline.withValues(alpha: 0.3)),
         ),
         padding: const EdgeInsets.all(6),
         child: Column(
@@ -636,7 +719,7 @@ Widget _galleryImageBuilder(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             Icon(
-              Icons.image_outlined,
+              const IconData(0xf120, fontFamily: 'MaterialIcons'),
               size: 24,
               color: scheme.onPrimaryContainer.withValues(alpha: 0.7),
             ),
@@ -686,12 +769,12 @@ class _GalleryImageViewerPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Scaffold(
-      backgroundColor: Colors.black,
-      appBar: AppBar(
-        backgroundColor: Colors.black54,
-        foregroundColor: Colors.white,
+    final scheme = RenderTheme.of(context).colorScheme;
+    return GalleryFrame(
+      backgroundColor: RenderSwatches.black,
+      appBar: GalleryTitle(
+        backgroundColor: RenderSwatches.black54,
+        foregroundColor: RenderSwatches.white,
         title: Text('image #${image.indexInPost + 1} / $totalImagesInPost'),
       ),
       body: Center(
@@ -706,7 +789,7 @@ class _GalleryImageViewerPage extends StatelessWidget {
                 end: Alignment.bottomRight,
                 colors: [
                   scheme.primaryContainer,
-                  scheme.tertiaryContainer,
+                  Color.lerp(scheme.surface, scheme.tertiary, .25)!,
                 ],
               ),
               borderRadius: BorderRadius.circular(12),
@@ -716,7 +799,7 @@ class _GalleryImageViewerPage extends StatelessWidget {
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Icon(
-                  Icons.image_outlined,
+                  const IconData(0xf120, fontFamily: 'MaterialIcons'),
                   size: 96,
                   color: scheme.onPrimaryContainer.withValues(alpha: 0.7),
                 ),

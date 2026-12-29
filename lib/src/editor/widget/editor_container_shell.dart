@@ -9,7 +9,9 @@
 /// 不遮蔽 —— 编辑时内容必须可见,对齐官方 rich editor 行为)。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../../config/render_theme.dart';
+import '../../config/content_controls.dart';
+import 'package:flutter/widgets.dart';
 
 import '../../config/render_icons.dart';
 import '../../config/render_palette.dart';
@@ -55,7 +57,7 @@ class EditorContainerShell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final scheme = theme.colorScheme;
     final column = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -396,14 +398,13 @@ class _TitleRow extends StatelessWidget {
     }
     return MetaData(
       metaData: kEditorSelfManagedRegion,
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(
+      child: ContentSurface(
+        child: ContentAction(
           onTap: onTap,
           onLongPress: onContextMenu,
           onSecondaryTap: onSecondaryTapUp == null ? onContextMenu : null,
           onSecondaryTapUp: onSecondaryTapUp,
-          customBorder: RoundedSuperellipseBorder(
+          shape: RoundedSuperellipseBorder(
             borderRadius: context.renderShapes.borderRadius(4),
           ),
           child: padded,

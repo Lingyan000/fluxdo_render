@@ -1,7 +1,8 @@
 /// 孤岛集成 widget 测试:选岛/删岛/registry 隔离/岛前后建段。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
 import 'package:fluxdo_render/src/node/node.dart';
@@ -18,8 +19,8 @@ EditorState makeDoc() => EditorState(blocks: [
 Future<EditorState> pumpEditor(WidgetTester tester, EditorState state) async {
   addTearDown(state.dispose);
   await tester.pumpWidget(
-    MaterialApp(
-      home: Scaffold(
+    RenderTestApp(
+      home: RenderTestPage(
         body: SingleChildScrollView(
           padding: const EdgeInsets.all(16),
           child: FluxdoEditor(

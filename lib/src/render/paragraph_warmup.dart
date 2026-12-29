@@ -22,7 +22,8 @@
 /// 后果只是缓存 miss 重做,不会串色 —— 挂载路径永远自建正确产物。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../config/render_theme.dart';
+import 'package:flutter/widgets.dart';
 
 import '../config/render_style.dart';
 import '../config/typography_spec.dart';
@@ -50,7 +51,7 @@ class ParagraphWarmupStyle {
   }) : themeKey = FlattenThemeKey.fromTheme(theme);
 
   final TextStyle baseStyle;
-  final ThemeData theme;
+  final RenderThemeData theme;
   final FlattenThemeKey themeKey;
   final InlineFlattener flattener;
 
@@ -81,7 +82,7 @@ class WarmupContext {
   final TextStyle baseStyle;
   // 表头须从应用可变字体字重映射前的正文派生，直接保留真实挂载样式。
   final TextStyle? tableHeaderStyle;
-  final ThemeData theme;
+  final RenderThemeData theme;
   final InlineFlattener flattener;
   final ParagraphEnv env;
   final double minWidth;
@@ -255,7 +256,7 @@ class ParagraphWarmupProbe {
 
   /// 兼容接口:手动登记样式(独立调用时取最近一次样本)。
   static void noteStyle(
-      TextStyle baseStyle, ThemeData theme, InlineFlattener flattener) {
+      TextStyle baseStyle, RenderThemeData theme, InlineFlattener flattener) {
     _legacyLatestStyle = _StyleKey(baseStyle, theme, flattener);
   }
 
@@ -341,7 +342,7 @@ class _StyleKey {
       : themeKey = FlattenThemeKey.fromTheme(theme);
 
   final TextStyle baseStyle;
-  final ThemeData theme;
+  final RenderThemeData theme;
   final FlattenThemeKey themeKey;
   final InlineFlattener flattener;
 

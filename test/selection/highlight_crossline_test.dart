@@ -1,4 +1,5 @@
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/selection/selection_highlight_painter.dart';
@@ -8,8 +9,8 @@ import 'package:fluxdo_render/src/selection/selection_highlight_painter.dart';
 void main() {
   testWidgets('真实跨行选区不会合并成整段矩形', (tester) async {
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: Align(
             alignment: Alignment.topLeft,
             child: SizedBox(
@@ -47,8 +48,8 @@ void main() {
 
   testWidgets('单行选区只有一个矩形', (tester) async {
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: Align(
             alignment: Alignment.topLeft,
             child: SizedBox(

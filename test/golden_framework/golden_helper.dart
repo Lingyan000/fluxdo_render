@@ -26,7 +26,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
 
@@ -59,9 +60,8 @@ void testGolden(
       addTearDown(tester.view.resetDevicePixelRatio);
 
       await tester.pumpWidget(
-        MaterialApp(
-          debugShowCheckedModeBanner: false,
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: Builder(
               builder: (context) => MediaQuery(
                 // 关掉动画 → spoiler 等无限动画走静态遮罩(确定 + pumpAndSettle

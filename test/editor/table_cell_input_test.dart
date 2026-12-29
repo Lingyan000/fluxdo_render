@@ -1,5 +1,6 @@
+import '../render_test_app.dart';
 import 'package:flutter/foundation.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/editor/model/doc_converter.dart';
 import 'package:fluxdo_render/src/editor/model/editor_state.dart';
@@ -28,8 +29,8 @@ void main() {
           ),
         );
         await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
+          RenderTestApp(
+            home: RenderTestPage(
               body: SingleChildScrollView(
                 child: FluxdoEditor(
                   state: state,
@@ -137,8 +138,8 @@ void main() {
           () => 'e_${id++}',
         ),
       );
-      Widget harness(double keyboard) => MaterialApp(
-        home: Scaffold(
+      Widget harness(double keyboard) => RenderTestApp(
+        home: RenderTestPage(
           body: MediaQuery(
             data: MediaQueryData(
               size: const Size(800, 600),
@@ -213,8 +214,8 @@ void main() {
         ),
       );
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: MediaQuery(
               data: MediaQueryData(
                 size: const Size(800, 600),

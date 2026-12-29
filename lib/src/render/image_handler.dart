@@ -34,7 +34,8 @@
 
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../config/render_theme.dart';
+import 'package:flutter/widgets.dart';
 
 import '../node/node.dart';
 import '../config/render_icons.dart';
@@ -76,7 +77,7 @@ Widget defaultImageContentBuilder(
 }
 
 Widget _placeholder(BuildContext context, ImageRun image) {
-  final scheme = Theme.of(context).colorScheme;
+  final scheme = RenderTheme.of(context).colorScheme;
   return Container(
     width: image.width ?? 120,
     height: image.height ?? 80,

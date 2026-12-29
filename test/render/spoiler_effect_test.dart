@@ -4,7 +4,8 @@
 /// - 动画态:未揭示时挂 SpoilerEffectPainter(shader 粒子尘埃遮盖)。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/render/frame_aligned_wakeup.dart';
 import 'package:fluxdo_render/src/render/spoiler_effect.dart';
@@ -21,8 +22,8 @@ void main() {
     tester,
   ) async {
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: Builder(
             builder: (c) => MediaQuery(
               data: MediaQuery.of(c).copyWith(disableAnimations: true),
@@ -45,8 +46,8 @@ void main() {
     // fromAsset 是真实异步 IO,fake-async 区内不会完成 → runAsync 预加载。
     await tester.runAsync(() => SpoilerShader.ensureLoaded());
     await tester.pumpWidget(
-      const MaterialApp(
-        home: Scaffold(body: FluxdoRender(cookedHtml: spoilerHtml)),
+      const RenderTestApp(
+        home: RenderTestPage(body: FluxdoRender(cookedHtml: spoilerHtml)),
       ),
     );
     await tester.pump(); // 布局
@@ -63,8 +64,8 @@ void main() {
   testWidgets('粒子时钟:约 33ms 推进一次,两次推进之间不请求空帧', (tester) async {
     await tester.runAsync(() => SpoilerShader.ensureLoaded());
     await tester.pumpWidget(
-      const MaterialApp(
-        home: Scaffold(body: FluxdoRender(cookedHtml: spoilerHtml)),
+      const RenderTestApp(
+        home: RenderTestPage(body: FluxdoRender(cookedHtml: spoilerHtml)),
       ),
     );
     await tester.pump();
@@ -94,8 +95,8 @@ void main() {
 
   testWidgets('点击揭开:涟漪动画 → 揭示;二次点击不回遮', (tester) async {
     await tester.pumpWidget(
-      const MaterialApp(
-        home: Scaffold(body: FluxdoRender(cookedHtml: spoilerHtml)),
+      const RenderTestApp(
+        home: RenderTestPage(body: FluxdoRender(cookedHtml: spoilerHtml)),
       ),
     );
     await tester.pump();
@@ -127,8 +128,8 @@ void main() {
   testWidgets('块级 spoiler:点击揭开 → 揭示后无回遮手势', (tester) async {
     const blockHtml = '<div class="spoiler"><p>secret</p></div>';
     await tester.pumpWidget(
-      const MaterialApp(
-        home: Scaffold(body: FluxdoRender(cookedHtml: blockHtml)),
+      const RenderTestApp(
+        home: RenderTestPage(body: FluxdoRender(cookedHtml: blockHtml)),
       ),
     );
     await tester.pump();

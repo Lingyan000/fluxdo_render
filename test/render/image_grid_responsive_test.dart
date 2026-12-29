@@ -1,4 +1,5 @@
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
 
@@ -22,8 +23,8 @@ void main() {
       },
     );
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: SingleChildScrollView(
             child: Column(
               children: [
@@ -76,7 +77,7 @@ void main() {
         },
       );
       return tester.pumpWidget(
-        MaterialApp(
+        RenderTestApp(
           home: Align(
             alignment: Alignment.topLeft,
             child: SizedBox(
@@ -131,7 +132,7 @@ void main() {
           SizedBox.expand(key: ValueKey(image.src)),
     );
     Future<void> show(double width) => tester.pumpWidget(
-      MaterialApp(
+      RenderTestApp(
         home: Align(
           alignment: Alignment.topLeft,
           child: SizedBox(

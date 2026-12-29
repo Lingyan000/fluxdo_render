@@ -11,7 +11,8 @@
 ///   复制/序列化/undo 全部无感知,本文件的投影用例钉这个不变量。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
@@ -823,8 +824,8 @@ void main() {
         ),
       );
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: FluxdoEditor(
               state: state,
               autofocus: true,

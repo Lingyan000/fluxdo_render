@@ -1,4 +1,5 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
+import 'render_theme.dart';
 
 /// 按正文容器的实际可用宽度选择排版档位。
 enum FluxdoTypographyTier { compact, regular, expanded }
@@ -98,8 +99,7 @@ class FluxdoTypographySpec {
   );
 
   /// 默认沿用主题正文的字族与颜色，排版参数由档位决定。
-  TextStyle resolveThemedBodyStyle(ThemeData theme, {TextStyle? baseStyle}) {
-    final themed = theme.textTheme.bodyMedium;
+  TextStyle resolveThemedBodyStyle(TextStyle? themed, {TextStyle? baseStyle}) {
     final defaults = (themed ?? const TextStyle()).copyWith(
       fontSize: baseFontSize,
       height: bodyLineHeight,
@@ -115,7 +115,7 @@ class FluxdoTypographySpec {
   TextStyle headingStyleFor(
     TextStyle base,
     int level, {
-    ColorScheme? colorScheme,
+    RenderColorRoles? colorScheme,
   }) {
     final index = level - 1;
     return resolveBodyStyle(base).copyWith(

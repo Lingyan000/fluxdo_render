@@ -1,4 +1,5 @@
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/node/node.dart';
 import 'package:fluxdo_render/src/render/node_factory.dart';
@@ -12,8 +13,8 @@ void main() {
     final c = SelectionController(SelectionRegistry());
     final factory = NodeFactory();
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: SelectionScope(
             controller: c,
             child: Builder(
@@ -66,8 +67,8 @@ void main() {
     final c = SelectionController(SelectionRegistry());
     final factory = NodeFactory();
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: SelectionScope(
             controller: c,
             child: Builder(

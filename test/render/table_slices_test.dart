@@ -1,3 +1,4 @@
+import '../render_test_app.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
 import 'package:fluxdo_render/src/render/table_column_layout.dart';
 import 'package:fluxdo_render/src/render/table_content_row.dart';
@@ -5,7 +6,7 @@ import 'package:fluxdo_render/src/selection/selection_exporter.dart';
 import 'package:fluxdo_render/src/selection/selection_geometry.dart';
 import 'package:flutter/rendering.dart' show ShaderMaskLayer;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 class _PaintCounter extends CustomPainter {
   _PaintCounter(Listenable signal) : super(repaint: signal);
@@ -60,14 +61,14 @@ Widget _page(
   ImageContentBuilder? imageBuilder,
   bool rtl = false,
   TargetPlatform? platform,
-}) => MaterialApp(
-  theme: ThemeData(
+}) => RenderTestApp(
+  theme: RenderThemeData(
     platform: platform,
     extensions: [
       FluxdoRenderStyle(tableStyle: style, tableWidthMode: widthMode),
     ],
   ),
-  home: Scaffold(
+  home: RenderTestPage(
     body: Directionality(
       textDirection: rtl ? TextDirection.rtl : TextDirection.ltr,
       child: SizedBox(
@@ -232,10 +233,10 @@ void main() {
 
     Iterable<ShaderMaskLayer> masks() =>
         tester.layers.whereType<ShaderMaskLayer>();
-    await show(parts.first, Colors.transparent);
-    final background = Theme.of(
-      tester.element(find.byType(Scaffold)),
-    ).scaffoldBackgroundColor;
+    await show(parts.first, RenderSwatches.transparent);
+    final background = RenderTheme.of(
+      tester.element(find.byType(RenderTestPage)),
+    ).colorScheme.surface;
     final position = tester
         .stateList<ScrollableState>(find.byType(Scrollable))
         .firstWhere((s) => s.position.axis == Axis.horizontal)
@@ -278,7 +279,7 @@ void main() {
       await tester.pumpWidget(
         TableBackgroundScope(
           table: node,
-          color: ThemeData().scaffoldBackgroundColor,
+          color: RenderThemeData().colorScheme.surface,
           child: page,
         ),
       );

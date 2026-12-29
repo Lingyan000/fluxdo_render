@@ -1,22 +1,20 @@
 /// 编辑器移动端上下文动作条(复制/剪切/粘贴/全选)。
 ///
-/// 壳照 SelectionToolbar 模式:OverlayEntry 浮层、选区上方定位、滚动
-/// yCompensation 消抖;内容用 [AdaptiveTextSelectionToolbar.buttonItems]
-/// —— iOS/Material 双形态、暗色、触控高度全部系统免费。
-///
+/// 复用阅读选区的菜单和安全区约束。滚动时只补偿定位变化。
 /// 与选区手柄配套(拖手柄时上层 hide,松手 show);定位 clamp 进
 /// 键盘上方安全区。
 library;
 
 import 'dart:math' as math;
 
-import 'package:material_ui/material_ui.dart';
+import '../../config/content_controls.dart';
+import '../../config/render_theme.dart';
+import '../../selection/cupertino_selection_toolbar.dart';
+import '../../selection/material_selection_toolbar.dart';
+import 'package:flutter/widgets.dart';
 
 class EditorContextBar {
-  EditorContextBar({
-    required this.context,
-    this.tapRegionGroupId,
-  });
+  EditorContextBar({required this.context, this.tapRegionGroupId});
 
   final BuildContext context;
 
@@ -88,7 +86,7 @@ class EditorContextBar {
 
     final mq = MediaQuery.maybeOf(ctx);
     final screenH = mq?.size.height ?? overlayBox.size.height;
-    final minTop = (mq?.viewPadding.top ?? 0) + kToolbarHeight;
+    final minTop = (mq?.viewPadding.top ?? 0) + contentToolbarHeight;
     // 软键盘弹出时 viewInsets.bottom 已覆盖底部安全区，取较大值消除双重扣减。
     final bottomObstruction = math.max(
       mq?.viewInsets.bottom ?? 0.0,
@@ -96,7 +94,7 @@ class EditorContextBar {
     );
     final safeBottom = screenH - bottomObstruction;
 
-    // AdaptiveTextSelectionToolbar 按 anchors 自定位(primary 上方优先,
+    // 选区条按锚点定位(primary 上方优先,
     // 放不下翻 secondary 下方);锚点竖直 clamp 进安全区。
     final primary = Offset(
       selRect.center.dx,
@@ -104,11 +102,10 @@ class EditorContextBar {
     );
     final secondary = Offset(
       selRect.center.dx,
-      selRect.bottom
-          .clamp(minTop, math.max(minTop, safeBottom - _barHeight)),
+      selRect.bottom.clamp(minTop, math.max(minTop, safeBottom - _barHeight)),
     );
 
-    final bar = AdaptiveTextSelectionToolbar.buttonItems(
+    final bar = EditorSelectionToolbar(
       anchors: TextSelectionToolbarAnchors(
         primaryAnchor: primary,
         secondaryAnchor: secondary,
@@ -121,5 +118,48 @@ class EditorContextBar {
         : TapRegion(groupId: tapRegionGroupId, child: bar);
 
     return Positioned.fill(child: child);
+  }
+}
+
+class EditorSelectionToolbar extends StatelessWidget {
+  const EditorSelectionToolbar({
+    super.key,
+    required this.anchors,
+    required this.buttonItems,
+  });
+  final TextSelectionToolbarAnchors anchors;
+  final List<ContextMenuButtonItem> buttonItems;
+
+  @override
+  Widget build(BuildContext context) {
+    if (buttonItems.isEmpty) return const SizedBox.shrink();
+    final media = MediaQuery.of(context);
+    final viewport = (media.padding + media.viewInsets).deflateRect(
+      Offset.zero & media.size,
+    );
+    final rect = Rect.fromPoints(
+      anchors.primaryAnchor,
+      anchors.secondaryAnchor ?? anchors.primaryAnchor,
+    ).shift(-viewport.topLeft);
+    final widget = RenderTheme.of(context).platform == TargetPlatform.iOS
+        ? CupertinoSelectionToolbar(
+            selection: rect,
+            viewportSize: viewport.size,
+            items: buttonItems,
+          )
+        : MaterialSelectionToolbar(
+            selection: rect,
+            viewportSize: viewport.size,
+            items: buttonItems,
+            fromTouch: true,
+          );
+    return Stack(
+      children: [
+        Positioned.fromRect(
+          rect: viewport,
+          child: Stack(fit: StackFit.expand, children: [widget]),
+        ),
+      ],
+    );
   }
 }

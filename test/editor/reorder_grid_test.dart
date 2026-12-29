@@ -1,8 +1,9 @@
 /// reorderImageInGrid 命令 + EditorImageGrid 拖拽排序 widget 行为。
 library;
 
+import '../render_test_app.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind, kLongPressTimeout;
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
@@ -54,8 +55,8 @@ void main() {
       ),
     ]);
     addTearDown(state.dispose);
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: SingleChildScrollView(
           child: FluxdoEditor(state: state, autofocus: true),
         ),
@@ -100,8 +101,8 @@ void main() {
       ),
     ]);
     addTearDown(state.dispose);
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: FluxdoEditor(state: state, autofocus: true),
       ),
     ));

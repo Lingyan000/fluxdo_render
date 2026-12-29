@@ -1,6 +1,8 @@
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/config/render_style.dart';
+import 'package:fluxdo_render/src/config/render_theme.dart';
 import 'package:fluxdo_render/src/node/node.dart';
 import 'package:fluxdo_render/src/render/inline_span_text.dart';
 import 'package:fluxdo_render/src/render/node_factory.dart';
@@ -13,7 +15,7 @@ import 'package:fluxdo_render/src/render/table_content_row.dart';
 ///    无界水平约束安全退化)。
 void main() {
   Future<void> pump(WidgetTester tester, Widget child) =>
-      tester.pumpWidget(MaterialApp(home: Scaffold(body: child)));
+      tester.pumpWidget(RenderTestApp(home: RenderTestPage(body: child)));
 
   testWidgets('cell 内含 LayoutBuilder(SVG 主项目注入结构) 不抛异常', (tester) async {
     // 主项目 _svgBuilder 的结构:LayoutBuilder 按可用宽度等比算高。
@@ -538,10 +540,10 @@ void main() {
 
     Future<double> pumpAndMeasure(double scale) async {
       await tester.pumpWidget(
-        MaterialApp(
+        RenderTestApp(
           home: MediaQuery(
             data: MediaQueryData(textScaler: TextScaler.linear(scale)),
-            child: Scaffold(
+            child: RenderTestPage(
               body: SizedBox(
                 width: 600,
                 child: Builder(builder: (c) => factory.build(c, table)),
@@ -585,13 +587,13 @@ void main() {
     );
 
     await tester.pumpWidget(
-      MaterialApp(
-        theme: ThemeData(
+      RenderTestApp(
+        theme: RenderThemeData(
           extensions: const [
             FluxdoRenderStyle(tableStyle: FluxdoTableStyle.card),
           ],
         ),
-        home: Scaffold(
+        home: RenderTestPage(
           body: SizedBox(
             width: 360,
             child: Builder(builder: (c) => factory.build(c, table)),
@@ -603,7 +605,7 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.byType(ClipRSuperellipse), findsOneWidget);
     // 卡片模式下表头行带有 surfaceContainerHighest 背景色
-    final theme = Theme.of(tester.element(find.byType(ClipRSuperellipse)));
+    final theme = RenderTheme.of(tester.element(find.byType(ClipRSuperellipse)));
     final headerBgBoxes = tester
         .widgetList<DecoratedBox>(find.byType(DecoratedBox))
         .where((b) {
@@ -635,8 +637,8 @@ void main() {
     );
 
     await tester.pumpWidget(
-      MaterialApp(
-        theme: ThemeData(
+      RenderTestApp(
+        theme: RenderThemeData(
           extensions: const [
             FluxdoRenderStyle(
               tableStyle: FluxdoTableStyle.minimal,
@@ -644,7 +646,7 @@ void main() {
             ),
           ],
         ),
-        home: Scaffold(
+        home: RenderTestPage(
           body: SizedBox(
             width: 500,
             child: Builder(builder: (c) => factory.build(c, table)),
@@ -701,7 +703,7 @@ void main() {
       ),
     );
 
-    final btn = find.byIcon(Icons.open_in_full_rounded);
+    final btn = find.byIcon(const IconData(0xf0032, fontFamily: 'MaterialIcons'));
     expect(btn, findsOneWidget);
     await tester.tap(btn);
     await tester.pump();
@@ -721,7 +723,7 @@ void main() {
         child: Builder(builder: (c) => screenshotFactory.build(c, table)),
       ),
     );
-    expect(find.byIcon(Icons.open_in_full_rounded), findsNothing);
+    expect(find.byIcon(const IconData(0xf0032, fontFamily: 'MaterialIcons')), findsNothing);
 
     // 超过 8 行的长表在表头上方和表尾共显示 2 个无底色极轻入口，点击顶部入口亦可触发
     final longTable = TableNode(
@@ -754,7 +756,7 @@ void main() {
         child: Builder(builder: (c) => factory.build(c, longTable)),
       ),
     );
-    final longBtns = find.byIcon(Icons.open_in_full_rounded);
+    final longBtns = find.byIcon(const IconData(0xf0032, fontFamily: 'MaterialIcons'));
     expect(longBtns, findsNWidgets(2));
     await tester.tap(longBtns.first);
     await tester.pump();

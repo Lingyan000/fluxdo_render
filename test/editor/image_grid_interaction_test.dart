@@ -1,4 +1,5 @@
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
@@ -45,11 +46,11 @@ Future<EditorState> pumpGrid(
   );
   addTearDown(state.dispose);
   await tester.pumpWidget(
-    MaterialApp(
-      theme: ThemeData(
+    RenderTestApp(
+      theme: RenderThemeData(
         platform: desktop ? TargetPlatform.macOS : TargetPlatform.android,
       ),
-      home: Scaffold(
+      home: RenderTestPage(
         body: SingleChildScrollView(
           padding: const EdgeInsets.all(20),
           child: FluxdoEditor(
@@ -65,7 +66,7 @@ Future<EditorState> pumpGrid(
                 width: 100,
                 height: 80,
                 child: ColoredBox(
-                  color: Colors.blueGrey,
+                  color: RenderSwatches.blueGrey,
                   child: Center(child: Text(image.src)),
                 ),
               ),
@@ -95,7 +96,7 @@ void main() {
   testWidgets('待上传瓦片只显示在目标网格内部且不进入正文导出', (tester) async {
     final state = await pumpGrid(tester, twoGroups: true, onAdd: (_) {},
       pendingBuilder: (context, id) => id == 'grid'
-        ? [const ColoredBox(key: ValueKey('pending-upload'), color: Colors.blue)] : []);
+        ? [const ColoredBox(key: ValueKey('pending-upload'), color: RenderSwatches.blue)] : []);
     expect(find.byKey(const ValueKey('pending-upload')), findsOneWidget);
     expect(state.exportMarkdown(), isNot(contains('pending-upload')));
     final rect = tester.getRect(find.byKey(const ValueKey('pending-upload')));
@@ -176,8 +177,8 @@ void main() {
       final more = find.byKey(const ValueKey('grid-image-more-grid-0'));
       await mouse.moveTo(tester.getCenter(more));
       await tester.pump(const Duration(seconds: 1));
-      final tooltip = find.descendant(of: more, matching: find.byType(Tooltip));
-      tester.state<TooltipState>(tooltip).ensureTooltipVisible();
+      final tooltip = find.descendant(of: more, matching: find.byType(RawTooltip));
+      tester.state<RawTooltipState>(tooltip).ensureTooltipVisible();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
       expect(find.text('图片操作'), findsOneWidget);

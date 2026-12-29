@@ -14,12 +14,14 @@ library;
 import 'dart:async' show unawaited;
 import 'dart:math' as math;
 
+import '../../config/render_theme.dart';
+import '../../config/content_controls.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/rendering.dart' show RenderEditable;
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart'
     show HardwareKeyboard, KeyDownEvent, KeyRepeatEvent, LogicalKeyboardKey;
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 import '../../config/render_icons.dart';
 import '../../config/render_shapes.dart';
@@ -391,7 +393,8 @@ class _EditorPreviewSourceBlockState extends State<EditorPreviewSourceBlock>
       _scheduleEditingRectReport();
       return;
     }
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    // 焦点树稳定后就可以提交，静止的输入框不保证还会产生下一帧。
+    Future.microtask(() {
       if (!mounted || _deactivated || !_editing || _committing) return;
       if (_focusNode.hasFocus) {
         _scheduleEditingRectReport();
@@ -824,7 +827,7 @@ class _EditorPreviewSourceBlockState extends State<EditorPreviewSourceBlock>
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final scheme = RenderTheme.of(context).colorScheme;
     final codeStyle = TextStyle(
       fontFamily: 'monospace',
       fontFamilyFallback: const ['Menlo', 'Consolas', 'monospace'],
@@ -889,10 +892,10 @@ class _EditorPreviewSourceBlockState extends State<EditorPreviewSourceBlock>
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          InkWell(
+                          ContentAction(
                             key: kPreviewSourceEditButtonKey,
                             onTap: _startEdit,
-                            customBorder: RoundedSuperellipseBorder(
+                            shape: RoundedSuperellipseBorder(
                               borderRadius: context.renderShapes.borderRadius(4),
                             ),
                             child: Padding(
@@ -921,9 +924,8 @@ class _EditorPreviewSourceBlockState extends State<EditorPreviewSourceBlock>
                             ),
                           ),
                           if (widget.onContextMenu != null)
-                            IconButton(
+                            ContentButton(
                               tooltip: '块操作',
-                              visualDensity: VisualDensity.compact,
                               constraints: const BoxConstraints.tightFor(
                                 width: 32,
                                 height: 28,
@@ -1039,43 +1041,23 @@ class _EditorPreviewSourceBlockState extends State<EditorPreviewSourceBlock>
                       ),
                       Listener(
                         onPointerDown: (_) => _ignoreNextBlurCommit = true,
-                        child: TextButton(
+                        child: ContentButton(
                           key: kPreviewSourceCancelButtonKey,
                           onPressed: _committing ? null : _cancel,
-                          style: TextButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 4,
-                            ),
-                            minimumSize: Size.zero,
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          ),
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), minimumSize: Size.zero,
                           child: const Text('取消', style: TextStyle(fontSize: 12)),
                         ),
                       ),
                       const SizedBox(width: 4),
                       Listener(
                         onPointerDown: (_) => _ignoreNextBlurCommit = true,
-                        child: FilledButton(
+                        child: ContentButton(
+                          filled: true,
                           key: kPreviewSourceApplyButtonKey,
                           onPressed: _committing
                               ? null
                               : () => unawaited(_commitAsync(returnFocus: true)),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: scheme.primary,
-                            foregroundColor: scheme.onPrimary,
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 4,
-                            ),
-                            minimumSize: Size.zero,
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            shape: RoundedSuperellipseBorder(
-                              borderRadius: context.renderShapes.borderRadius(6),
-                            ),
-                          ),
+                          backgroundColor: scheme.primary, foregroundColor: scheme.onPrimary, padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4), minimumSize: Size.zero, shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(6)),
                           child: Text(
                             _committing ? '应用中…' : '应用',
                             style: const TextStyle(fontSize: 12),
@@ -1114,7 +1096,7 @@ class _EditorPreviewSourceBlockState extends State<EditorPreviewSourceBlock>
                         onKeyEvent: _handleSourceKeyEvent,
                         child: KeyedSubtree(
                           key: kPreviewSourceTextFieldKey,
-                          child: TextField(
+                          child: ContentField(
                             key: _fieldKey,
                             controller: _controller,
                             focusNode: _focusNode,
@@ -1123,17 +1105,6 @@ class _EditorPreviewSourceBlockState extends State<EditorPreviewSourceBlock>
                             // 图表上方的源码框在换行时保持稳定，长源码内部滚动。
                             maxLines: live == null ? null : 5,
                             minLines: live == null ? 3 : 5,
-                            decoration: const InputDecoration(
-                              filled: false,
-                              isDense: true,
-                              isCollapsed: true,
-                              border: InputBorder.none,
-                              enabledBorder: InputBorder.none,
-                              focusedBorder: InputBorder.none,
-                              errorBorder: InputBorder.none,
-                              focusedErrorBorder: InputBorder.none,
-                              disabledBorder: InputBorder.none,
-                            ),
                           ),
                         ),
                       ),
@@ -1208,7 +1179,7 @@ class _SourceCodeEditingController extends TextEditingController {
     required bool withComposing,
   }) {
     final base = style ?? const TextStyle();
-    final scheme = Theme.of(context).colorScheme;
+    final scheme = RenderTheme.of(context).colorScheme;
     final composing = value.composing;
     final hasComposing =
         withComposing && composing.isValid && !composing.isCollapsed;
@@ -1253,7 +1224,7 @@ class _SourceCodeEditingController extends TextEditingController {
     return TextSpan(style: base, children: spans);
   }
 
-  TextStyle _styleForToken(String token, String lang, ColorScheme scheme) {
+  TextStyle _styleForToken(String token, String lang, RenderColorRoles scheme) {
     if ((lang == 'latex' && token.startsWith('%')) ||
         (lang == 'mermaid' && token.startsWith('%%')) ||
         (lang == 'html' && token.startsWith('<!--'))) {

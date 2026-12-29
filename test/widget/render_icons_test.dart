@@ -1,19 +1,20 @@
+import '../render_test_app.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
 import 'package:fluxdo_render/src/editor/widget/editor_container_shell.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 Widget _hostIcon(FluxdoRenderGlyph glyph, {double? size, Color? color}) =>
     ColoredBox(
       key: ValueKey(glyph),
-      color: color ?? Colors.transparent,
+      color: color ?? RenderSwatches.transparent,
       child: SizedBox.square(dimension: size),
     );
 
-Widget _host(Widget body) => MaterialApp(
-  theme: ThemeData(extensions: const [FluxdoRenderIcons(builder: _hostIcon)]),
-  home: Scaffold(body: body),
+Widget _host(Widget body) => RenderTestApp(
+  theme: RenderThemeData(extensions: const [FluxdoRenderIcons(builder: _hostIcon)]),
+  home: RenderTestPage(body: body),
 );
 
 void main() {
@@ -35,8 +36,8 @@ void main() {
         ),
       ],
     );
-    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: body)));
-    expect(find.byIcon(Icons.check_circle_rounded), findsNWidgets(3));
+    await tester.pumpWidget(const RenderTestApp(home: RenderTestPage(body: body)));
+    expect(find.byIcon(const IconData(0xf635, fontFamily: 'MaterialIcons')), findsNWidgets(3));
 
     await tester.pumpWidget(_host(body));
     await tester.pumpAndSettle();
@@ -71,7 +72,7 @@ void main() {
     final bold = find.byKey(const ValueKey(FluxdoRenderGlyph.bold));
     expect(tester.getSize(bold), const Size.square(18));
     final download = find.byKey(const ValueKey(FluxdoRenderGlyph.download));
-    final theme = Theme.of(tester.element(download));
+    final theme = RenderTheme.of(tester.element(download));
     expect(
       tester.widget<ColoredBox>(download).color,
       theme.colorScheme.primary,
@@ -84,7 +85,7 @@ void main() {
     final previous = hashtagIconResolver;
     addTearDown(() => hashtagIconResolver = previous);
     hashtagIconResolver = (_, _, href) =>
-        href == '/c/dev/4' ? Icons.science_outlined : null;
+        href == '/c/dev/4' ? const IconData(0xf33d, fontFamily: 'MaterialIcons') : null;
     await tester.pumpWidget(
       _host(
         const FluxdoRender(
@@ -94,7 +95,7 @@ void main() {
         ),
       ),
     );
-    expect(find.byIcon(Icons.science_outlined), findsOneWidget);
+    expect(find.byIcon(const IconData(0xf33d, fontFamily: 'MaterialIcons')), findsOneWidget);
     expect(find.byKey(const ValueKey(FluxdoRenderGlyph.folder)), findsNothing);
     expect(find.byKey(const ValueKey(FluxdoRenderGlyph.tag)), findsOneWidget);
   });

@@ -1,4 +1,5 @@
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/selection/selection_data.dart';
 import 'package:fluxdo_render/src/selection/selection_toolbar.dart';
@@ -6,7 +7,7 @@ import 'package:fluxdo_render/src/selection/selection_toolbar.dart';
 void main() {
   // 用一个能拿到 Overlay 的 host 测 toolbar show/reposition/hide。
   //
-  // 复制、全选走 MaterialLocalizations（测试环境默认英文），其他按钮使用传入的文案。
+  // 复制、全选走 WidgetsLocalizations（测试环境默认英文），其他按钮使用传入的文案。
   Future<SelectionToolbar> mountToolbar(
     WidgetTester tester, {
     required void Function(String) onQuote,
@@ -14,8 +15,8 @@ void main() {
   }) async {
     late BuildContext ctx;
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: Builder(builder: (c) {
             ctx = c;
             return const SizedBox(width: 400, height: 800);
@@ -204,7 +205,7 @@ void main() {
     final first = await mountToolbar(tester, onQuote: (_) {});
     first.show(dataAt(const Rect.fromLTWH(100, 200, 80, 20)));
     await tester.pump();
-    final ctx = tester.element(find.byType(Scaffold));
+    final ctx = tester.element(find.byType(RenderTestPage));
     final second = SelectionToolbar(
       context: ctx,
       fromTouch: true,

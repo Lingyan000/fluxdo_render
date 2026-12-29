@@ -1,5 +1,6 @@
+import '../render_test_app.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
@@ -25,8 +26,8 @@ void main() {
           final state = EditorState(blocks: blocks)..mode = mode;
           addTearDown(state.dispose);
           await tester.pumpWidget(
-            MaterialApp(
-              home: Scaffold(body: FluxdoEditor(state: state, autofocus: true)),
+            RenderTestApp(
+              home: RenderTestPage(body: FluxdoEditor(state: state, autofocus: true)),
             ),
           );
           await tester.pump();

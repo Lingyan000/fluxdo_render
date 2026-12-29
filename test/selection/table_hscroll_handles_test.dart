@@ -7,8 +7,9 @@
 /// 4. 整个选区滚出表格可视区再滚回时，工具栏随可见性自动隐藏与恢复。
 library;
 
+import '../render_test_app.dart';
 import 'package:flutter/gestures.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/node/node.dart';
 import 'package:fluxdo_render/src/render/node_factory.dart';
@@ -146,8 +147,8 @@ void main() {
     final orderedFactory = NodeFactory(docOrders: orders);
 
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: SizedBox(
@@ -392,8 +393,8 @@ void main() {
       (tester) async {
     TableNode? openedTable;
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: Align(
             alignment: Alignment.topLeft,
             child: SizedBox(

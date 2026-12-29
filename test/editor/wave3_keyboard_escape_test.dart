@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../render_test_app.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
@@ -7,7 +8,7 @@ import 'package:fluxdo_render/fluxdo_render.dart';
 import 'package:fluxdo_render/src/editor/input/editor_key_handler.dart';
 import 'package:fluxdo_render/src/editor/widget/editor_container_shell.dart';
 import 'package:fluxdo_render/src/editor/widget/editor_pending_edit_target.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -34,8 +35,8 @@ void main() {
       });
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: FluxdoEditor(state: state, focusNode: focus),
           ),
         ),
@@ -75,8 +76,8 @@ void main() {
       });
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: FluxdoEditor(state: state, focusNode: focus),
           ),
         ),
@@ -109,8 +110,8 @@ void main() {
       });
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: FluxdoEditor(state: state, focusNode: focus),
           ),
         ),
@@ -174,8 +175,8 @@ void main() {
       });
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: FluxdoEditor(state: state, focusNode: focus),
           ),
         ),
@@ -248,8 +249,8 @@ void main() {
       });
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: FluxdoEditor(state: state, focusNode: focus),
           ),
         ),
@@ -311,8 +312,8 @@ void main() {
       });
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: FluxdoEditor(state: state, focusNode: focus),
           ),
         ),
@@ -362,8 +363,8 @@ void main() {
       });
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: FluxdoEditor(
               state: state,
               focusNode: focus,
@@ -525,8 +526,8 @@ void main() {
         });
 
         await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
+          RenderTestApp(
+            home: RenderTestPage(
               body: FluxdoEditor(
                 state: oldState,
                 focusNode: focus,
@@ -551,8 +552,8 @@ void main() {
 
         // 异步导入未完成前热换 state，完成时不得错插进 newState 或 oldState
         await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
+          RenderTestApp(
+            home: RenderTestPage(
               body: FluxdoEditor(state: newState, focusNode: focus),
             ),
           ),
@@ -604,8 +605,8 @@ void main() {
       });
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: FluxdoEditor(
               state: state,
               focusNode: editorFocus,
@@ -613,7 +614,7 @@ void main() {
               nodeFactory: _PendingFlagNodeFactory(pendingController),
               transientBlockBuilder: (context, block) {
                 if (block.id != 'isl_upload') return null;
-                return TextButton(
+                return ContentButton(
                   focusNode: uploadBtnFocus,
                   onPressed: () {},
                   child: const Text('取消上传'),
@@ -675,8 +676,8 @@ void main() {
       addTearDown(state.dispose);
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(body: FluxdoEditor(state: state)),
+        RenderTestApp(
+          home: RenderTestPage(body: FluxdoEditor(state: state)),
         ),
       );
       await tester.pump();

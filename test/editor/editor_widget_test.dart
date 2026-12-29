@@ -8,8 +8,9 @@
 /// tester.testTextInput.log 捕获并更新平台值(平台总是接受)。
 library;
 
+import '../render_test_app.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
 
@@ -74,8 +75,8 @@ void main() {
     final state = EditorState.fromTexts(['draft']);
     final first = FluxdoEditorContentActions();
     final second = FluxdoEditorContentActions();
-    Widget editor(FluxdoEditorContentActions actions) => MaterialApp(
-      home: Scaffold(
+    Widget editor(FluxdoEditorContentActions actions) => RenderTestApp(
+      home: RenderTestPage(
         body: SingleChildScrollView(
           child: FluxdoEditor(
             key: const ValueKey('editor'),
@@ -103,8 +104,8 @@ void main() {
     // dispose 取消 seal 空闲定时器,否则 teardown 报 pending timer
     addTearDown(state.dispose);
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: SingleChildScrollView(
             padding: const EdgeInsets.all(16),
             child: FluxdoEditor(

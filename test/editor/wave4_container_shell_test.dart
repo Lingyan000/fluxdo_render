@@ -2,15 +2,16 @@
 /// QuoteCardFrame 标题行单击选中与长按/右键菜单、SpoilerFrame 标题行长按/右键菜单）。
 library;
 
+import '../render_test_app.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
 import 'package:fluxdo_render/src/editor/widget/editor_container_shell.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
-Widget _wrap(Widget child) => MaterialApp(
-  home: Scaffold(
+Widget _wrap(Widget child) => RenderTestApp(
+  home: RenderTestPage(
     body: Padding(
       padding: const EdgeInsets.all(24),
       child: child,

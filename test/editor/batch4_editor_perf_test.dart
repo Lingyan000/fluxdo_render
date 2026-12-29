@@ -1,6 +1,7 @@
 /// 第 4 批编辑器核心性能优化（P-P0-1 / P-P0-2 / P-P1-8 + L-P1-19 / L-P2-13）综合回归测试。
 library;
 
+import '../render_test_app.dart';
 import 'package:flutter/foundation.dart' show listEquals, mapEquals, setEquals;
 import 'package:flutter/gestures.dart' show PointerDeviceKind, kLongPressTimeout;
 import 'package:flutter_test/flutter_test.dart';
@@ -14,6 +15,7 @@ import 'package:fluxdo_render/fluxdo_render.dart'
         MentionRun,
         NodeFactory,
         SelectionScope;
+import 'package:fluxdo_render/src/config/content_controls.dart';
 import 'package:fluxdo_render/src/editor/model/inline_spin.dart'
     show
         debugFoldInlineMarksForExportCount,
@@ -34,7 +36,7 @@ import 'package:fluxdo_render/src/selection/selection_geometry.dart'
     show SelectableBlockId;
 import 'package:fluxdo_render/src/selection/selection_registry.dart'
     show SelectionController, SelectionRegistry;
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 class _CountingNodeFactory extends NodeFactory {
   final Map<String, int> hrBuildCounts = {};
@@ -176,8 +178,8 @@ void main() {
       }
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SingleChildScrollView(
               child: FluxdoEditor(
                 state: state,
@@ -281,8 +283,8 @@ void main() {
 
         late StateSetter rebuildParent;
         await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
+          RenderTestApp(
+            home: RenderTestPage(
               body: SingleChildScrollView(
                 child: StatefulBuilder(
                   builder: (context, setState) {
@@ -344,7 +346,7 @@ void main() {
         await tester.pump();
         expect(find.text('上传失败，点击重试'), findsNothing);
         expect(find.byType(EditorCodeBlock), findsOneWidget);
-        expect(find.byType(TextField), findsWidgets, reason: '脱离 transient 后应消费保留的 autoEdit 自动进入编辑态');
+        expect(find.byType(ContentField), findsWidgets, reason: '脱离 transient 后应消费保留的 autoEdit 自动进入编辑态');
       },
     );
 
@@ -362,8 +364,8 @@ void main() {
       }
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SingleChildScrollView(
               child: FluxdoEditor(
                 state: state,
@@ -431,8 +433,8 @@ void main() {
       late StateSetter setHostState;
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: StatefulBuilder(
               builder: (context, setState) {
                 setHostState = setState;
@@ -625,8 +627,8 @@ void main() {
         );
 
         await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
+          RenderTestApp(
+            home: RenderTestPage(
               body: SingleChildScrollView(
                 controller: scrollController,
                 child: SizedBox(
@@ -746,8 +748,8 @@ void main() {
         );
 
         await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
+          RenderTestApp(
+            home: RenderTestPage(
               body: SingleChildScrollView(
                 controller: scrollController,
                 child: SizedBox(
@@ -828,8 +830,8 @@ void main() {
         addTearDown(state.dispose);
 
         await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
+          RenderTestApp(
+            home: RenderTestPage(
               body: SingleChildScrollView(
                 controller: scrollController,
                 child: SizedBox(
@@ -932,8 +934,8 @@ void main() {
         );
 
         await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
+          RenderTestApp(
+            home: RenderTestPage(
               body: SingleChildScrollView(
                 controller: scrollController,
                 child: SizedBox(
@@ -1011,8 +1013,8 @@ void main() {
         );
 
         await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
+          RenderTestApp(
+            home: RenderTestPage(
               body: SingleChildScrollView(
                 controller: scrollController,
                 child: SizedBox(
@@ -1097,8 +1099,8 @@ void main() {
       var current = state1;
       late StateSetter setHostState;
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: StatefulBuilder(
               builder: (context, setState) {
                 setHostState = setState;
@@ -1161,8 +1163,8 @@ void main() {
       late StateSetter setHostState;
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: StatefulBuilder(
               builder: (context, setState) {
                 setHostState = setState;
@@ -1214,8 +1216,8 @@ void main() {
         late StateSetter setHostState;
 
         await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
+          RenderTestApp(
+            home: RenderTestPage(
               body: Padding(
                 padding: const EdgeInsets.only(top: 120, left: 16, right: 16),
                 child: StatefulBuilder(
@@ -1398,8 +1400,8 @@ void main() {
           var suppressHandles = false;
           late StateSetter setHostState;
           await tester.pumpWidget(
-            MaterialApp(
-              home: Scaffold(
+            RenderTestApp(
+              home: RenderTestPage(
                 body: Padding(
                   padding: const EdgeInsets.only(top: 48, left: 16, right: 16),
                   child: StatefulBuilder(
@@ -1600,8 +1602,8 @@ void main() {
         var suppressHandles = false;
         late StateSetter setHostState;
         await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
+          RenderTestApp(
+            home: RenderTestPage(
               body: Padding(
                 padding: const EdgeInsets.only(top: 120, left: 16, right: 16),
                 child: StatefulBuilder(
@@ -2174,8 +2176,8 @@ void main() {
       late StateSetter setHostState;
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SelectionScope(
               controller: controller,
               child: StatefulBuilder(
@@ -2290,8 +2292,8 @@ void main() {
       int? revealAt = 0;
       late StateSetter setHostState;
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: StatefulBuilder(
               builder: (context, setState) {
                 setHostState = setState;
@@ -2364,8 +2366,8 @@ void main() {
       var activeBlock = TextBlock(id: 'links', content: bareAndExplicit);
       revealAt = 0;
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: StatefulBuilder(
               builder: (context, setState) {
                 setHostState = setState;
@@ -2463,8 +2465,8 @@ void main() {
 
       Future<bool?> pumpAndReadForceStrut(EditableTextContent content) async {
         await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
+          RenderTestApp(
+            home: RenderTestPage(
               body: EditableParagraph(
                 block: TextBlock(id: 'strut', content: content),
                 documentOrder: 0,
@@ -2525,8 +2527,8 @@ void main() {
       addTearDown(focusNode.dispose);
       Rect? latestCaret;
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SingleChildScrollView(
               child: FluxdoEditor(
                 state: state,

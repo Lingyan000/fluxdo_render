@@ -4,8 +4,9 @@
 /// 而不是卡在原块。
 library;
 
+import '../render_test_app.dart';
 import 'package:flutter/gestures.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/node/inline_node.dart';
 import 'package:fluxdo_render/src/render/inline_span_text.dart';
@@ -20,8 +21,8 @@ void main() {
     final sc = ScrollController();
 
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: SingleChildScrollView(
             controller: sc,
             child: SelectionScope(
@@ -80,8 +81,8 @@ void main() {
     final sc = ScrollController();
 
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: ListView.builder(
             controller: sc,
             itemCount: 30,

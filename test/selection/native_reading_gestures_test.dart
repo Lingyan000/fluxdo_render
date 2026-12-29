@@ -1,13 +1,16 @@
 import 'dart:ui' show GestureSettings;
 
+import '../render_test_app.dart';
+import 'package:fluxdo_render/src/editor/widget/editor_context_bar.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/node/inline_node.dart';
 import 'package:fluxdo_render/src/render/inline_span_text.dart';
+import 'package:fluxdo_render/src/selection/content_selection_controls.dart';
 import 'package:fluxdo_render/src/selection/selection_range.dart';
 import 'package:fluxdo_render/src/selection/selection_gesture_layer.dart';
 import 'package:fluxdo_render/src/selection/selection_registry.dart';
@@ -87,8 +90,8 @@ Future<_Harness> _mount(
     ],
   );
   await tester.pumpWidget(
-    MaterialApp(
-      home: Scaffold(
+    RenderTestApp(
+      home: RenderTestPage(
         body: Padding(
           padding: const EdgeInsets.only(top: 110),
           child: Align(
@@ -96,7 +99,12 @@ Future<_Harness> _mount(
             child: SizedBox(
               width: 300,
               child: native
-                  ? SelectionArea(
+                  ? SelectableRegion(
+                      selectionControls: contentSelectionControls,
+                      contextMenuBuilder: (_, state) => EditorSelectionToolbar(
+                        anchors: state.contextMenuAnchors,
+                        buttonItems: state.contextMenuButtonItems,
+                      ),
                       onSelectionChanged: (value) =>
                           harness.nativeSelection = value?.plainText ?? '',
                       child: content,
@@ -308,8 +316,8 @@ void main() {
           const nextParagraph = '下一段';
           String? quoted;
           await tester.pumpWidget(
-            MaterialApp(
-              home: Scaffold(
+            RenderTestApp(
+              home: RenderTestPage(
                 body: PageView(
                   children: [
                     ListView(

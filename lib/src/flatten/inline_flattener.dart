@@ -26,8 +26,9 @@ library;
 import 'dart:math' show Random;
 import 'dart:ui' as ui show FragmentShader, PlaceholderAlignment;
 
+import '../config/render_theme.dart';
 import 'package:flutter/gestures.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 import '../config/typography_spec.dart';
 import '../node/inline_node.dart';
@@ -222,7 +223,7 @@ class _FlattenPass {
   /// flatten 期间同步读主题色 + 判定"是否创建 recognizer"用;
   /// **不进任何点击闭包**(那边走 [mount])。
   final BuildContext? context;
-  final ThemeData? typographyTheme;
+  final RenderThemeData? typographyTheme;
   late final renderStyle = typographyTheme == null
       ? FluxdoRenderStyle.standard
       : FluxdoRenderStyle.of(typographyTheme!);
@@ -285,7 +286,7 @@ class InlineFlattener {
     int totalImagesInPost = 0,
     int documentOrder = 0,
     BuildContext? context,
-    ThemeData? typographyTheme,
+    RenderThemeData? typographyTheme,
   }) {
     final pass = _FlattenPass(
       handler: linkHandler ?? defaultLinkHandler,
@@ -301,7 +302,7 @@ class InlineFlattener {
       baseFontFamily: baseStyle.fontFamily,
       totalImagesInPost: totalImagesInPost,
       context: context,
-      typographyTheme: typographyTheme ?? (context == null ? null : Theme.of(context)),
+      typographyTheme: typographyTheme ?? (context == null ? null : RenderTheme.of(context)),
       mount: SpanMountContext(),
     );
     final children = <InlineSpan>[
@@ -610,7 +611,7 @@ class InlineFlattener {
       baseline: TextBaseline.alphabetic,
       child: Builder(
         builder: (ctx) {
-          final scheme = Theme.of(ctx).colorScheme;
+          final scheme = RenderTheme.of(ctx).colorScheme;
           // 图标解析放在 build 里:宿主要拿 context 去查分类表(cooked 给
           // 的默认图标是个色块,分类自己配的图标才是想要的那个)。
           final icon = resolver?.call(ctx, iconName, href);
@@ -812,7 +813,7 @@ class InlineFlattener {
               final icon = RenderIcon(
                 FluxdoRenderGlyph.download,
                 size: iconSize,
-                color: Theme.of(iconCtx).colorScheme.primary,
+                color: RenderTheme.of(iconCtx).colorScheme.primary,
               );
               if (!interactive) return icon;
               return ContentTapTarget(
@@ -1074,7 +1075,7 @@ class InlineFlattener {
     final ctx = p.context;
     final mount = p.mount;
     final mentionHandler = p.mentionHandler;
-    final scheme = ctx == null ? null : Theme.of(ctx).colorScheme;
+    final scheme = ctx == null ? null : RenderTheme.of(ctx).colorScheme;
     // onTap 只捕获 mount,点击时现取活 context(链接同款,不悬空)。
     final recognizer = ctx == null
         ? null
@@ -1115,7 +1116,7 @@ class InlineFlattener {
       child: Builder(
         builder: (ctx) {
           // 全部用挂载处活 ctx:Theme 随挂载点、onTap 不悬空,产物可跨挂载复用。
-          final scheme = Theme.of(ctx).colorScheme;
+          final scheme = RenderTheme.of(ctx).colorScheme;
           final fontSize = emojiBaseSize * 0.82;
           final statusEmojiSize = fontSize * 1.2;
           // chip 高度锁定 = 正文行高(主项目正文统一 height:1.5),让 chip
@@ -1286,14 +1287,14 @@ class _FootnoteRefWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final scheme = RenderTheme.of(context).colorScheme;
     final label = Padding(
         padding: const EdgeInsets.symmetric(horizontal: 2),
         child: Transform.translate(
           offset: const Offset(0, -3),
           child: Text(
             '[${node.number}]',
-            style: FluxdoRenderStyle.of(Theme.of(context)).applyFontWeight(
+            style: FluxdoRenderStyle.of(RenderTheme.of(context)).applyFontWeight(
               TextStyle(
                 color: scheme.primary,
                 fontSize: fontSize,
@@ -1369,7 +1370,7 @@ class _SpoilerInlineWidgetState extends State<_SpoilerInlineWidget>
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final scheme = theme.colorScheme;
     final richText = Text.rich(TextSpan(children: widget.spans));
     if (spoilerRevealed) {
@@ -1472,7 +1473,7 @@ class _LocalDateFallbackWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final scheme = theme.colorScheme;
     final fontSize = theme.textTheme.bodyMedium?.fontSize ?? 14;
     final text = node.fallbackText.isNotEmpty
@@ -1523,7 +1524,7 @@ class _ClickCountWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final palette = FluxdoRenderPalette.of(theme);
     final bgColor = palette.clickCountBackground ??
@@ -1569,7 +1570,7 @@ class _MathInlineFallbackWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final fontSize = theme.textTheme.bodyMedium?.fontSize ?? 14;
     return Text(
       r'$' + node.latex + r'$',

@@ -1,4 +1,5 @@
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
 import 'package:fluxdo_render/src/node/node.dart';
@@ -248,13 +249,13 @@ void main() {
     );
     addTearDown(session.dispose);
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(body: FluxdoEditor(state: session.editor)),
+      RenderTestApp(
+        home: RenderTestPage(body: FluxdoEditor(state: session.editor)),
       ),
     );
     expect(find.textContaining('不透明语义节点'), findsNothing);
-    expect(find.byIcon(Icons.play_circle_outline_rounded), findsOneWidget);
-    expect(find.byIcon(Icons.audiotrack_rounded), findsOneWidget);
+    expect(find.byIcon(const IconData(0xf00a2, fontFamily: 'MaterialIcons')), findsOneWidget);
+    expect(find.byIcon(const IconData(0xf593, fontFamily: 'MaterialIcons')), findsOneWidget);
     expect(find.text('测试音频'), findsOneWidget);
   });
 }

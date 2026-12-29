@@ -24,7 +24,7 @@
 
 library;
 
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 import '../node/node.dart' show CodeBlockNode;
 

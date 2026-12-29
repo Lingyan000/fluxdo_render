@@ -1,7 +1,8 @@
+import '../render_test_app.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 void main() {
   const target = 'https://hb.lafi.sh/%F0%9F%A7%A7/card';
@@ -23,8 +24,8 @@ void main() {
   for (final entry in examples.entries) {
     testWidgets('${entry.key} 图片点击保留外层链接并跟随当前回调', (tester) async {
       final opened = <String>[];
-      Widget host(String owner) => MaterialApp(
-        home: Scaffold(
+      Widget host(String owner) => RenderTestApp(
+        home: RenderTestPage(
           body: SizedBox(
             width: 240,
             child: FluxdoRender(
@@ -37,7 +38,7 @@ void main() {
                   key: ValueKey(image.indexInPost),
                   width: image.width,
                   height: image.height,
-                  child: const ColoredBox(color: Colors.blue),
+                  child: const ColoredBox(color: RenderSwatches.blue),
                 ),
               ),
             ),

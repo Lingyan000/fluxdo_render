@@ -12,8 +12,9 @@ import 'dart:async' show Timer;
 import 'dart:math' as math;
 import 'dart:ui' as ui show BoxHeightStyle;
 
-import 'package:cupertino_ui/cupertino_ui.dart'
-    show cupertinoTextSelectionControls;
+import '../../config/render_theme.dart';
+import '../../config/content_controls.dart';
+import '../../selection/content_selection_controls.dart';
 import 'package:flutter/foundation.dart'
     show
         debugPrint,
@@ -42,7 +43,7 @@ import 'package:flutter/rendering.dart'
 import 'package:flutter/scheduler.dart'
     show SchedulerBinding, SchedulerPhase, Ticker;
 import 'package:flutter/services.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 import '../../config/render_shapes.dart';
 import '../../config/render_style.dart';
@@ -716,7 +717,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
       _ime.detach(clearComposing: false);
       _ime = _createImeClient(widget.state)
         ..updateViewId(View.of(context).viewId)
-        ..updateKeyboardAppearance(Theme.of(context).brightness);
+        ..updateKeyboardAppearance(RenderTheme.of(context).brightness);
       widget.state.addListener(_onStateChanged);
       _explicitObjectTarget = null;
       _gridImageSel = null;
@@ -825,7 +826,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
   void didChangeDependencies() {
     super.didChangeDependencies();
     _ime.updateViewId(View.of(context).viewId);
-    _ime.updateKeyboardAppearance(Theme.of(context).brightness);
+    _ime.updateKeyboardAppearance(RenderTheme.of(context).brightness);
     _bindScrollPosition();
     MediaQuery.maybeOf(context);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1898,7 +1899,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
                         style:
                             (block.isHeading
                                     ? FluxdoRenderStyle.of(
-                                        Theme.of(context),
+                                        RenderTheme.of(context),
                                       ).applyHeading(
                                         headingStyleFor(
                                           baseStyle,
@@ -1908,7 +1909,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
                                       )
                                     : baseStyle)
                                 .copyWith(
-                                  color: Theme.of(context).colorScheme.outline,
+                                  color: RenderTheme.of(context).colorScheme.outline,
                                 ),
                       ),
                     ),
@@ -1943,7 +1944,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
       }
     }
     final baseStyle = spec.resolveThemedBodyStyle(
-      Theme.of(context),
+      RenderTheme.of(context).textTheme.bodyMedium,
       baseStyle: widget.baseTextStyle,
     );
     _lastBaseStyle = baseStyle;
@@ -2128,7 +2129,7 @@ class _FluxdoEditorState extends State<FluxdoEditor>
       children.add(
         SizedBox(
           key: _documentEndKey,
-          height: _builtShowTrailingParagraph ? kMinInteractiveDimension : 0,
+          height: _builtShowTrailingParagraph ? contentTouchTarget : 0,
           child: _builtShowTrailingParagraph
               ? Semantics(
                   key: const ValueKey('editor-trailing-paragraph'),
@@ -2166,8 +2167,8 @@ class _FluxdoEditorState extends State<FluxdoEditor>
                   builder: (context, info, _) => EditorCaret(
                     caretRect: info.$1,
                     color: _floatingCursor
-                        ? Theme.of(context).colorScheme.outline
-                        : Theme.of(context).colorScheme.primary,
+                        ? RenderTheme.of(context).colorScheme.outline
+                        : RenderTheme.of(context).colorScheme.primary,
                     alwaysVisible:
                         info.$3 || _floatingCursor || state.hasComposing,
                     moveGeneration: info.$2,

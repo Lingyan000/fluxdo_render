@@ -9,10 +9,10 @@
 /// base/extent 自然交换(由 orderedEndpoints 视觉序归一化吸收)。
 library;
 
-import 'package:cupertino_ui/cupertino_ui.dart'
-    show cupertinoTextSelectionControls;
+import '../config/render_theme.dart';
+import 'content_selection_controls.dart';
 import 'package:flutter/gestures.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
 
 import 'hit_tester.dart';
@@ -242,9 +242,7 @@ class SelectionHandlesController {
       _lastBuiltAnchors = anchors;
     }
 
-    final controls = Theme.of(context).platform == TargetPlatform.iOS
-        ? cupertinoTextSelectionControls
-        : materialTextSelectionControls;
+    final controls = contentHandlesFor(RenderTheme.of(context).platform);
     final viewport = viewportRect?.call();
 
     // 两个手柄始终按固定槽位与 ValueKey(side) 保留在 Stack.children 中，
@@ -330,7 +328,8 @@ class SelectionHandlesController {
     // 命中区放大到 ≥44px(手指友好),手柄绘制居中其中。
     // 减 comp:抵消外层/内部滚动时几何的一帧滞后 → 手柄与内容同帧对齐(消抖)。
     const touch = 44.0;
-    final left = local.dx - comp.dx - handleAnchor.dx - (touch - size.width) / 2;
+    final left =
+        local.dx - comp.dx - handleAnchor.dx - (touch - size.width) / 2;
     final top =
         local.dy - comp.dy - handleAnchor.dy - (touch - size.height) / 2;
     final handleKey = side == _DragSide.start ? _startHandleKey : _endHandleKey;
@@ -358,10 +357,8 @@ class SelectionHandlesController {
                         MediaQuery.maybeGestureSettingsOf(ctx);
                     recognizer.onStart = (d) =>
                         _onDragStart(side, d.globalPosition);
-                    recognizer.onUpdate = (d) => _onDragUpdate(
-                      d.delta,
-                      pointerGlobal: d.globalPosition,
-                    );
+                    recognizer.onUpdate = (d) =>
+                        _onDragUpdate(d.delta, pointerGlobal: d.globalPosition);
                     recognizer.onEnd = (_) => _onDragEnd(side);
                     recognizer.onCancel = () => _onDragEnd(side);
                   }),

@@ -1,7 +1,8 @@
+import '../render_test_app.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:fluxdo_render/editor.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
 import 'package:fluxdo_render/src/editor/widget/editable_paragraph.dart';
@@ -20,8 +21,8 @@ void main() {
 </ol>
 ''';
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SingleChildScrollView(
               child: SizedBox(
                 width: 390,
@@ -79,8 +80,8 @@ void main() {
           );
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SingleChildScrollView(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -121,8 +122,8 @@ void main() {
         (tester) async {
       const style = TextStyle(fontSize: 15, height: 1.5);
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SingleChildScrollView(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -174,8 +175,8 @@ void main() {
         (tester) async {
       const style = TextStyle(fontSize: 15, height: 1.5);
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: const [
@@ -253,8 +254,8 @@ void main() {
           );
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SingleChildScrollView(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -309,8 +310,8 @@ void main() {
       addTearDown(state.dispose);
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SizedBox(
               width: 390,
               height: 600,
@@ -368,8 +369,8 @@ void main() {
       addTearDown(state.dispose);
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SizedBox(
               width: 390,
               height: 400,

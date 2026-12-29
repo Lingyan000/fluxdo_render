@@ -1,4 +1,5 @@
-import 'package:material_ui/material_ui.dart';
+import '../../config/render_theme.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/rendering.dart';
 import '../../config/render_shapes.dart';
 
@@ -17,10 +18,10 @@ class EditorObjectFrame extends StatelessWidget {
   Widget build(BuildContext context) => DecoratedBox(
     position: DecorationPosition.foreground,
     decoration: ShapeDecoration(color: selected
-          ? Theme.of(context).colorScheme.primary.withValues(
+          ? RenderTheme.of(context).colorScheme.primary.withValues(
               alpha: MediaQuery.highContrastOf(context) ? .24 : .12,
             )
-          : Colors.transparent,shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(6), ),),
+          : RenderSwatches.transparent,shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(6), ),),
     child: _ObjectLayoutObserver(onLayout: onLayout, child: child),
   );
 }

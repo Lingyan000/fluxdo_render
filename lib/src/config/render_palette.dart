@@ -1,21 +1,22 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
+import 'render_theme.dart';
 
 /// 渲染引擎的语义色：ColorScheme 之外、随宿主主题变化的颜色。
 ///
-/// 宿主通过 `ThemeData.extensions` 注入；未注入时取默认值（Material 命名
+/// 宿主通过 `RenderThemeData.extensions` 注入；未注入时取默认值（Material 命名
 /// 色 + 原有点击数徽标配色），外观与引入本类之前一致。子包只依赖
 /// Flutter，不感知宿主的主题系统。
 @immutable
-class FluxdoRenderPalette extends ThemeExtension<FluxdoRenderPalette> {
+class FluxdoRenderPalette extends RenderStyleExtension<FluxdoRenderPalette> {
   const FluxdoRenderPalette({
-    this.blue = Colors.blue,
-    this.cyan = Colors.cyan,
-    this.teal = Colors.teal,
-    this.green = Colors.green,
-    this.orange = Colors.orange,
-    this.red = Colors.red,
-    this.purple = Colors.purple,
-    this.grey = Colors.grey,
+    this.blue = RenderSwatches.blue,
+    this.cyan = RenderSwatches.cyan,
+    this.teal = RenderSwatches.teal,
+    this.green = RenderSwatches.green,
+    this.orange = RenderSwatches.orange,
+    this.red = RenderSwatches.red,
+    this.purple = RenderSwatches.purple,
+    this.grey = RenderSwatches.grey,
     this.clickCountBackground,
     this.clickCountForeground,
   });
@@ -35,7 +36,7 @@ class FluxdoRenderPalette extends ThemeExtension<FluxdoRenderPalette> {
   final Color? clickCountForeground;
 
   /// [theme] 注入的调色板，未注入时返回默认值。
-  static FluxdoRenderPalette of(ThemeData theme) =>
+  static FluxdoRenderPalette of(RenderThemeData theme) =>
       theme.extension<FluxdoRenderPalette>() ?? const FluxdoRenderPalette();
 
   @override

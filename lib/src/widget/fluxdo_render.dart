@@ -1,4 +1,5 @@
-import 'package:material_ui/material_ui.dart';
+import '../config/render_theme.dart';
+import 'package:flutter/widgets.dart';
 
 import '../config/render_palette.dart';
 import '../config/render_shapes.dart';
@@ -331,7 +332,7 @@ class _FluxdoRenderState extends State<FluxdoRender> {
   /// - didUpdateWidget 检出渲染配置(handlers/样式/trim/chunkIndex)变化
   /// - 正文排版档位、主题、文字方向或视口高度变化。
   Widget? _cachedColumn;
-  ThemeData? _cacheThemeRaw;
+  RenderThemeData? _cacheThemeRaw;
   _RenderThemeKey? _cacheThemeKey;
   TextDirection? _cacheDirectionality;
   double? _cacheViewportHeight;
@@ -626,7 +627,7 @@ class _FluxdoRenderState extends State<FluxdoRender> {
     if (_nodes.isEmpty) {
       return const SizedBox.shrink();
     }
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final directionality = Directionality.of(context);
     final viewportHeight = MediaQuery.maybeSizeOf(context)?.height;
     var themeChanged = false;
@@ -802,9 +803,7 @@ class _FluxdoRenderState extends State<FluxdoRender> {
   }
 }
 
-/// 正文列缓存的主题值指纹:只比较真正影响 [NodeFactory] 产出的主题字段,
-/// 避免 `Theme.of(context)` 本地化缓存被其他页面局部主题挤出后产生同值新
-/// 实例,导致已渲染正文无故整棵重建。
+/// 只比较影响 [NodeFactory] 产出的主题字段，等值快照复用已渲染的正文。
 @immutable
 class _RenderThemeKey {
   const _RenderThemeKey({
@@ -818,11 +817,11 @@ class _RenderThemeKey {
     required this.renderShapes,
   });
 
-  factory _RenderThemeKey.fromTheme(ThemeData theme) => _RenderThemeKey(
+  factory _RenderThemeKey.fromTheme(RenderThemeData theme) => _RenderThemeKey(
         brightness: theme.brightness,
         colorScheme: theme.colorScheme,
         textTheme: theme.textTheme,
-        cardColor: theme.cardTheme.color,
+        cardColor: theme.cardColor,
         dividerColor: theme.dividerColor,
         renderStyle: FluxdoRenderStyle.of(theme),
         renderPalette: FluxdoRenderPalette.of(theme),
@@ -830,8 +829,8 @@ class _RenderThemeKey {
       );
 
   final Brightness brightness;
-  final ColorScheme colorScheme;
-  final TextTheme textTheme;
+  final RenderColorRoles colorScheme;
+  final RenderTextStyles textTheme;
   final Color? cardColor;
   final Color dividerColor;
   final FluxdoRenderStyle renderStyle;

@@ -11,6 +11,7 @@ library;
 
 import 'dart:ui' show GestureSettings;
 
+import '../render_test_app.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -18,7 +19,7 @@ import 'package:fluxdo_render/editor.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
 import 'package:fluxdo_render/src/selection/selection_range.dart';
 import 'package:fluxdo_render/src/selection/selection_registry.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 import '../test_text_finders.dart';
 
@@ -45,14 +46,14 @@ void main() {
 
     const scopeId = 'long-post-1001';
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               SizedBox(
                 height: 48,
-                child: TextField(focusNode: externalFocus),
+                child: ContentField(focusNode: externalFocus),
               ),
               const SizedBox(height: 16),
               FluxdoRender(
@@ -151,8 +152,8 @@ void main() {
 
     const scopeId = 'long-post-scroll-handoff';
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: ListView.builder(
             controller: scroll,
             scrollCacheExtent: const ScrollCacheExtent.pixels(100),
@@ -226,8 +227,8 @@ void main() {
     addTearDown(pageController.dispose);
 
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: PageView(
             controller: pageController,
             children: [
@@ -300,8 +301,8 @@ void main() {
     addTearDown(scroll.dispose);
 
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: ListView(
             controller: scroll,
             padding: const EdgeInsets.only(top: 120),
@@ -414,8 +415,8 @@ void main() {
     addTearDown(focusNode.dispose);
 
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: Padding(
             padding: const EdgeInsets.all(24),
             child: FluxdoEditor(

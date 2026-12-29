@@ -1,4 +1,5 @@
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
 import 'package:fluxdo_render/src/editor/widget/editor_table_grid.dart';
@@ -13,8 +14,8 @@ void main() {
         .single;
     EditorTableContext? current;
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: EditorTableGrid(
             node: node,
             autoEdit: true,
@@ -62,8 +63,8 @@ void main() {
           .single;
       EditorTableContext? current;
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: StatefulBuilder(
               builder: (context, rebuild) => EditorTableGrid(
                 node: node,

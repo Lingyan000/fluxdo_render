@@ -2,7 +2,8 @@
 /// 一大块底色(真机症状:选了个标签,整篇正文变成一个灰方块)。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/flatten/inline_flattener.dart';
 import 'package:fluxdo_render/src/node/inline_node.dart';
@@ -24,8 +25,8 @@ void main() {
       const TextStyle(fontSize: 14),
     );
 
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: SizedBox(width: 600, child: Text.rich(result.span)),
       ),
     ));

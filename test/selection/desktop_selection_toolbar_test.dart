@@ -1,13 +1,15 @@
+import '../render_test_app.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fluxdo_render/src/config/content_controls.dart';
 import 'package:fluxdo_render/src/node/inline_node.dart';
 import 'package:fluxdo_render/src/render/inline_span_text.dart';
 import 'package:fluxdo_render/src/selection/material_selection_toolbar.dart';
 import 'package:fluxdo_render/src/selection/selection_registry.dart';
 import 'package:fluxdo_render/src/selection/selection_scope.dart';
 import 'package:fluxdo_render/src/widget/selection_content_layer.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 import '../test_text_finders.dart';
 
@@ -20,8 +22,8 @@ void main() {
     final body = ScrollController();
     var pageEscapes = 0;
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: Focus(
             onKeyEvent: (_, event) {
               if (event is KeyDownEvent &&
@@ -63,7 +65,7 @@ void main() {
     final surface = find.descendant(
       of: toolbar,
       matching: find.byWidgetPredicate(
-        (w) => w is Material && w.type == MaterialType.card,
+        (w) => w is ContentSurface && w.elevation > 0,
       ),
     );
     final more = find.byKey(StandardComponentType.moreButton.key);

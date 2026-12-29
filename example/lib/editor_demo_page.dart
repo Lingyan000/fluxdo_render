@@ -5,9 +5,12 @@
 /// mention 可编辑;代码块/表格是只读孤岛。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
+import 'package:fluxdo_render/preview.dart';
+
+import 'gallery_frame.dart';
 import 'package:fluxdo_render/editor.dart';
-import 'package:fluxdo_render/fluxdo_render.dart' show ParagraphParser;
+import 'package:fluxdo_render/fluxdo_render.dart';
 
 const _demoHtml = '''
 <h2>编辑内核 M2 demo</h2>
@@ -45,10 +48,15 @@ class _EditorDemoPageState extends State<EditorDemoPage> {
 
   // 工具栏按钮不抢编辑器焦点(编辑器工具栏惯例:canRequestFocus=false,
   // 否则点 undo 会让光标消失)
-  final FocusNode _undoFocus =
-      FocusNode(canRequestFocus: false, skipTraversal: true);
-  final FocusNode _redoFocus =
-      FocusNode(canRequestFocus: false, skipTraversal: true);
+  final _exportFocus = FocusNode(canRequestFocus: false, skipTraversal: true);
+  final FocusNode _undoFocus = FocusNode(
+    canRequestFocus: false,
+    skipTraversal: true,
+  );
+  final FocusNode _redoFocus = FocusNode(
+    canRequestFocus: false,
+    skipTraversal: true,
+  );
 
   @override
   void initState() {
@@ -57,18 +65,20 @@ class _EditorDemoPageState extends State<EditorDemoPage> {
     EditorImeClient.debugLogging = true;
 
     var counter = 0;
-    _state = EditorState(
-      blocks: blockNodesToDoc(
-        ParagraphParser().parse(_demoHtml),
-        () => 'e_${counter++}',
-      ),
-    )
-      // demo 页固定即时渲染模式(显形/物化/二态全套可验)
-      ..mode = EditorMode.ir;
+    _state =
+        EditorState(
+            blocks: blockNodesToDoc(
+              ParagraphParser().parse(_demoHtml),
+              () => 'e_${counter++}',
+            ),
+          )
+          // demo 页固定即时渲染模式(显形/物化/二态全套可验)
+          ..mode = EditorMode.ir;
   }
 
   @override
   void dispose() {
+    _exportFocus.dispose();
     _undoFocus.dispose();
     _redoFocus.dispose();
     _state.dispose();
@@ -77,26 +87,28 @@ class _EditorDemoPageState extends State<EditorDemoPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
+    return GalleryFrame(
+      appBar: GalleryTitle(
         title: const Text('编辑内核 M2 demo'),
         actions: [
-          IconButton(
+          ContentButton(
             tooltip: '导出 markdown(控制台)',
-            focusNode: FocusNode(canRequestFocus: false, skipTraversal: true),
-            icon: const Icon(Icons.output),
+            focusNode: _exportFocus,
+            icon: const Icon(IconData(0xf0543, fontFamily: 'MaterialIcons')),
             onPressed: () {
               final md = _state.exportMarkdown();
               debugPrint('===== markdown =====\n$md\n===== end =====');
-              showDialog<void>(
+              showEditorPrompt(
                 context: context,
-                builder: (context) => AlertDialog(
+                builder: (context) => EditorPrompt(
                   title: const Text('markdown 导出'),
                   content: SingleChildScrollView(
-                    child: SelectableText(
+                    child: GallerySource(
                       md,
                       style: const TextStyle(
-                          fontFamily: 'monospace', fontSize: 12),
+                        fontFamily: 'monospace',
+                        fontSize: 12,
+                      ),
                     ),
                   ),
                 ),
@@ -107,16 +119,28 @@ class _EditorDemoPageState extends State<EditorDemoPage> {
             listenable: _state,
             builder: (context, _) => Row(
               children: [
-                IconButton(
+                ContentButton(
                   tooltip: 'Undo',
                   focusNode: _undoFocus,
-                  icon: const Icon(Icons.undo),
+                  icon: const Icon(
+                    IconData(
+                      0xe68c,
+                      fontFamily: 'MaterialIcons',
+                      matchTextDirection: true,
+                    ),
+                  ),
                   onPressed: _state.canUndo ? _state.undo : null,
                 ),
-                IconButton(
+                ContentButton(
                   tooltip: 'Redo',
                   focusNode: _redoFocus,
-                  icon: const Icon(Icons.redo),
+                  icon: const Icon(
+                    IconData(
+                      0xe512,
+                      fontFamily: 'MaterialIcons',
+                      matchTextDirection: true,
+                    ),
+                  ),
                   onPressed: _state.canRedo ? _state.redo : null,
                 ),
               ],
@@ -130,7 +154,10 @@ class _EditorDemoPageState extends State<EditorDemoPage> {
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
             child: EditorToolbar(state: _state),
           ),
-          const Divider(height: 1),
+          Container(
+            height: 1,
+            color: RenderTheme.of(context).colorScheme.outlineVariant,
+          ),
           Expanded(
             child: SingleChildScrollView(
               padding: const EdgeInsets.all(24),
@@ -140,7 +167,9 @@ class _EditorDemoPageState extends State<EditorDemoPage> {
                   DecoratedBox(
                     decoration: BoxDecoration(
                       border: Border.all(
-                        color: Theme.of(context).colorScheme.outlineVariant,
+                        color: RenderTheme.of(
+                          context,
+                        ).colorScheme.outlineVariant,
                       ),
                       borderRadius: BorderRadius.circular(8),
                     ),
@@ -149,10 +178,10 @@ class _EditorDemoPageState extends State<EditorDemoPage> {
                       child: FluxdoEditor(
                         state: _state,
                         autofocus: true,
-                        baseTextStyle: Theme.of(context)
+                        baseTextStyle: RenderTheme.of(context)
                             .textTheme
-                            .bodyLarge
-                            ?.copyWith(height: 1.6),
+                            .bodyMedium
+                            ?.copyWith(fontSize: 16, height: 1.6),
                       ),
                     ),
                   ),
@@ -166,9 +195,10 @@ class _EditorDemoPageState extends State<EditorDemoPage> {
                       'blocks: ${_state.blocks.length}  '
                       'undo: ${_state.canUndo}  redo: ${_state.canRedo}\n'
                       'pending: ${_state.pendingMarks}',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      style: RenderTheme.of(context).textTheme.bodySmall
+                          ?.copyWith(
                             fontFamily: 'monospace',
-                            color: Theme.of(context).colorScheme.outline,
+                            color: RenderTheme.of(context).colorScheme.outline,
                           ),
                     ),
                   ),

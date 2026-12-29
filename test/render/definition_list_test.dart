@@ -1,7 +1,8 @@
 /// 验证 DefinitionListNode 渲染:dt 文本可见(常规字重)+ dd 左缩进 1.25em。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/node/node.dart';
 import 'package:fluxdo_render/src/render/node_factory.dart';
@@ -11,8 +12,8 @@ import '../test_text_finders.dart';
 void main() {
   Future<void> pump(WidgetTester tester, DefinitionListNode node) async {
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: Builder(
             builder: (ctx) => NodeFactory().buildDefinitionList(ctx, node),
           ),

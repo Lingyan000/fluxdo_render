@@ -1,7 +1,8 @@
+import '../render_test_app.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:fluxdo_render/src/render/inline_span_text.dart';
 import 'package:fluxdo_render/src/render/selectable_object_block.dart';
 import 'package:fluxdo_render/src/widget/fluxdo_render.dart';
@@ -27,8 +28,8 @@ void main() {
 
       for (final selectable in [true, false]) {
         await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
+          RenderTestApp(
+            home: RenderTestPage(
               body: Padding(
                 padding: const EdgeInsets.all(40),
                 child: FluxdoRender(
@@ -69,7 +70,7 @@ void main() {
         await hover(trailingSpace, textCursor);
         await mouse.down(trailingSpace);
         await mouse.up();
-        final icon = tester.getCenter(find.byIcon(Icons.save_alt));
+        final icon = tester.getCenter(find.byIcon(const IconData(0xe551, fontFamily: 'MaterialIcons')));
         await hover(icon, SystemMouseCursors.click);
         await mouse.down(icon);
         await mouse.up();

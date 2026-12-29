@@ -1,4 +1,5 @@
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
 
@@ -8,8 +9,8 @@ void main() {
         (tester) async {
       String? tappedHref;
       String? tappedFilename;
-      await tester.pumpWidget(MaterialApp(
-        home: Scaffold(
+      await tester.pumpWidget(RenderTestApp(
+        home: RenderTestPage(
           body: FluxdoRender(
             cookedHtml:
                 '<p><a class="attachment" href="/uploads/default/1X/abc.pdf">报告.pdf</a> (1.2 MB)</p>',
@@ -23,9 +24,9 @@ void main() {
       ));
       await tester.pumpAndSettle();
       // 下载图标存在
-      expect(find.byIcon(Icons.save_alt), findsOneWidget);
+      expect(find.byIcon(const IconData(0xe551, fontFamily: 'MaterialIcons')), findsOneWidget);
       // 点击图标触发下载回调(带 filename)
-      await tester.tap(find.byIcon(Icons.save_alt));
+      await tester.tap(find.byIcon(const IconData(0xe551, fontFamily: 'MaterialIcons')));
       await tester.pump();
       expect(tappedHref, '/uploads/default/1X/abc.pdf');
       expect(tappedFilename, '报告.pdf');
@@ -33,8 +34,8 @@ void main() {
 
     testWidgets('未注入 onDownloadAttachment 时降级到 linkHandler', (tester) async {
       String? linkTapped;
-      await tester.pumpWidget(MaterialApp(
-        home: Scaffold(
+      await tester.pumpWidget(RenderTestApp(
+        home: RenderTestPage(
           body: FluxdoRender(
             cookedHtml:
                 '<p><a class="attachment" href="/uploads/default/1X/abc.pdf">f.pdf</a></p>',
@@ -44,7 +45,7 @@ void main() {
         ),
       ));
       await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(Icons.save_alt));
+      await tester.tap(find.byIcon(const IconData(0xe551, fontFamily: 'MaterialIcons')));
       await tester.pump();
       expect(linkTapped, '/uploads/default/1X/abc.pdf');
     });

@@ -1,7 +1,9 @@
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
 import 'package:fluxdo_render/fluxdo_render.dart' show ParagraphParser;
+import 'package:fluxdo_render/src/config/render_theme.dart';
 import 'package:fluxdo_render/src/editor/widget/editable_paragraph.dart';
 
 void main() {
@@ -20,9 +22,9 @@ void main() {
       final state = EditorState(blocks: blocks)..mode = mode;
       addTearDown(state.dispose);
       await tester.pumpWidget(
-        MaterialApp(
-          theme: ThemeData.dark(),
-          home: Scaffold(body: FluxdoEditor(state: state, autofocus: true)),
+        RenderTestApp(
+          theme: RenderThemeData(brightness: Brightness.dark),
+          home: RenderTestPage(body: FluxdoEditor(state: state, autofocus: true)),
         ),
       );
       await tester.pump();

@@ -1,6 +1,6 @@
 import 'dart:ui' show BoxHeightStyle, PointerDeviceKind;
 
-import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoTextMagnifier;
+import '../render_test_app.dart';
 import 'package:flutter/foundation.dart'
     show
         FlutterMemoryAllocations,
@@ -37,7 +37,7 @@ import 'package:fluxdo_render/src/selection/selection_registry.dart';
 import 'package:fluxdo_render/src/widget/selection_content_layer.dart';
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html_parser;
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 RenderTextProjection _textProjection(String text) {
   if (text.isEmpty) return RenderTextProjection.empty;
@@ -715,7 +715,7 @@ void main() {
         const highlightColor = Color(0x4D0000FF);
 
         await tester.pumpWidget(
-          MaterialApp(
+          RenderTestApp(
             home: Center(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -785,13 +785,13 @@ void main() {
           StatefulBuilder(
             builder: (context, setState) {
               setBoxHost = setState;
-              return MaterialApp(
-                theme: ThemeData(
-                  colorScheme: ColorScheme.fromSeed(seedColor: themePrimary),
+              return RenderTestApp(
+                theme: RenderThemeData(
+                  colorScheme: RenderThemeData.standardColors(primary: themePrimary),
                 ),
                 home: SelectionScope(
                   controller: boxController,
-                  child: Scaffold(
+                  child: RenderTestPage(
                     body: SelectableTextBox(
                       projectionGetter: () => _textProjection('Hello'),
                       documentOrder: order,
@@ -818,7 +818,7 @@ void main() {
         final p2 = findHighlightPaint().foregroundPainter!;
         expect(p2.shouldRepaint(p1), isFalse);
 
-        // 换 color（等待 MaterialApp AnimatedTheme 渐变完成）-> shouldRepaint == true
+        // 主题颜色变化后需要重绘
         setBoxHost(() => themePrimary = const Color(0xFFC62828));
         await tester.pumpAndSettle();
         final p3 = findHighlightPaint().foregroundPainter!;
@@ -895,7 +895,7 @@ void main() {
         late StateSetter setHostState;
 
         await tester.pumpWidget(
-          MaterialApp(
+          RenderTestApp(
             home: Center(
               child: StatefulBuilder(
                 builder: (context, setState) {
@@ -1139,10 +1139,10 @@ void main() {
         late StateSetter setHostState;
 
         await tester.pumpWidget(
-          MaterialApp(
+          RenderTestApp(
             home: SelectionScope(
               controller: controller,
-              child: Scaffold(
+              child: RenderTestPage(
                 body: StatefulBuilder(
                   builder: (context, setState) {
                     setHostState = setState;
@@ -1177,7 +1177,7 @@ void main() {
                             documentOrder: 2,
                             text: 'atom',
                             child: const ColoredBox(
-                              color: Colors.transparent,
+                              color: RenderSwatches.transparent,
                               child: SizedBox(width: 120, height: 60),
                             ),
                           ),
@@ -1510,15 +1510,15 @@ void main() {
                   ],
                 ),
               ];
-              return MaterialApp(
-                theme: darkMode ? ThemeData.dark() : ThemeData.light(),
-                home: Scaffold(
+              return RenderTestApp(
+                theme: darkMode ? RenderThemeData(brightness: Brightness.dark) : RenderThemeData(),
+                home: RenderTestPage(
                   body: FluxdoRender(
                     cookedHtml: '',
                     parsedNodes: nodes,
                     oneboxBuilder: (ctx, node) {
                       bodyBuildCalls++;
-                      final brightness = Theme.of(ctx).brightness;
+                      final brightness = RenderTheme.of(ctx).brightness;
                       return Text('${node.title}@${brightness.name}');
                     },
                   ),
@@ -1599,10 +1599,10 @@ void main() {
       addTearDown(fallbackController.dispose);
 
       await tester.pumpWidget(
-        MaterialApp(
+        RenderTestApp(
           home: SelectionScope(
             controller: fallbackController,
-            child: Scaffold(
+            child: RenderTestPage(
               body: Builder(
                 builder: (context) => Column(
                   children: [
@@ -1672,10 +1672,10 @@ void main() {
       );
 
       await tester.pumpWidget(
-        MaterialApp(
+        RenderTestApp(
           home: SelectionScope(
             controller: controller,
-            child: Scaffold(
+            child: RenderTestPage(
               body: Builder(
                 builder: (context) => Column(
                   children: [for (final n in nodes) factory.build(context, n)],
@@ -1724,8 +1724,8 @@ void main() {
 
       late BuildContext hostContext;
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: Builder(
               builder: (context) {
                 hostContext = context;
@@ -1786,8 +1786,8 @@ void main() {
       final pointer = FluxdoEditorVirtualPointer();
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SizedBox(
               width: 400,
               height: 240,
@@ -1850,8 +1850,8 @@ void main() {
 
       late BuildContext hostContext;
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: Builder(
               builder: (context) {
                 hostContext = context;
@@ -1878,8 +1878,8 @@ void main() {
       );
       await tester.pump();
       expect(magnifier.isShowing, isFalse);
-      expect(find.byType(TextMagnifier), findsNothing);
-      expect(find.byType(CupertinoTextMagnifier), findsNothing);
+      expect(find.byType(LineMagnifier), findsNothing);
+      expect(find.byType(InlineMagnifier), findsNothing);
 
       magnifier.hide();
       magnifier.dispose();
@@ -1897,8 +1897,8 @@ void main() {
 
         late BuildContext hostContext;
         await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
+          RenderTestApp(
+            home: RenderTestPage(
               body: Builder(
                 builder: (context) {
                   hostContext = context;
@@ -1941,7 +1941,7 @@ void main() {
         expect(magnifier.isShowing, isFalse);
         expect(tracker.disposedOverlays.contains(quickOverlays.single), isTrue);
         await tester.pump();
-        expect(find.byType(TextMagnifier), findsNothing);
+        expect(find.byType(LineMagnifier), findsNothing);
 
         // Android 层序：插入模拟手柄 entry，放大镜插在其 below
         const handleKey = ValueKey('android-mock-handle');
@@ -1964,12 +1964,12 @@ void main() {
 
         showAt(100, below: handleEntry);
         await tester.pump();
-        expect(find.byType(TextMagnifier), findsOneWidget);
+        expect(find.byType(LineMagnifier), findsOneWidget);
 
         // 验证 TextMagnifier 在 Overlay 子树中的绘制序位于 handleEntry 之前（即在其下方）
         final order = <String>[];
         void visit(Element el) {
-          if (el.widget is TextMagnifier) order.add('magnifier');
+          if (el.widget is LineMagnifier) order.add('magnifier');
           if (el.widget.key == handleKey) order.add('handle');
           el.visitChildren(visit);
         }
@@ -1983,7 +1983,7 @@ void main() {
         showAt(130, below: handleEntry);
         await tester.pump();
         expect(magnifier.isShowing, isTrue);
-        expect(find.byType(TextMagnifier), findsOneWidget);
+        expect(find.byType(LineMagnifier), findsOneWidget);
 
         // 终态 dispose 后迟到 show/hide 被忽略且释放 _info
         magnifier.dispose();
@@ -1999,7 +1999,7 @@ void main() {
         handleEntry.remove();
         handleEntry.dispose();
         await tester.pump();
-        expect(find.byType(TextMagnifier), findsNothing);
+        expect(find.byType(LineMagnifier), findsNothing);
         expect(tester.takeException(), isNull);
       },
     );
@@ -2009,15 +2009,15 @@ void main() {
       (tester) async {
         debugDefaultTargetPlatformOverride = TargetPlatform.android;
         addTearDown(() => debugDefaultTargetPlatformOverride = null);
-        final savedConfig = TextMagnifier.adaptiveMagnifierConfiguration;
+        final savedConfig = SelectionMagnifier.defaultConfiguration;
         addTearDown(
-          () => TextMagnifier.adaptiveMagnifierConfiguration = savedConfig,
+          () => SelectionMagnifier.defaultConfiguration = savedConfig,
         );
 
         late BuildContext hostContext;
         await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
+          RenderTestApp(
+            home: RenderTestPage(
               body: Builder(
                 builder: (context) {
                   hostContext = context;
@@ -2049,7 +2049,7 @@ void main() {
         List<String> collectOrder() {
           final order = <String>[];
           void visit(Element el) {
-            if (el.widget is TextMagnifier) order.add('magnifier');
+            if (el.widget is LineMagnifier) order.add('magnifier');
             if (el.widget.key == handleKey) order.add('handle');
             el.visitChildren(visit);
           }
@@ -2061,7 +2061,7 @@ void main() {
 
         // 1. 覆写全局 adaptiveMagnifierConfiguration.shouldDisplayHandlesInMagnifier = true
         //    即使传入 below: handleEntry，放大镜也插在手柄上方（允许映入手柄）
-        TextMagnifier.adaptiveMagnifierConfiguration =
+        SelectionMagnifier.defaultConfiguration =
             TextMagnifierConfiguration(
               shouldDisplayHandlesInMagnifier: true,
               magnifierBuilder: savedConfig.magnifierBuilder,
@@ -2076,18 +2076,18 @@ void main() {
           below: handleEntry,
         );
         await tester.pump();
-        expect(find.byType(TextMagnifier), findsOneWidget);
+        expect(find.byType(LineMagnifier), findsOneWidget);
         expect(collectOrder(), ['handle', 'magnifier']);
         adaptiveMag.dispose();
         await tester.pump();
 
         // 2. 恢复全局默认配置后，通过构造函数显式注入 configuration 同样生效
-        TextMagnifier.adaptiveMagnifierConfiguration = savedConfig;
+        SelectionMagnifier.defaultConfiguration = savedConfig;
         final injectedMag = SelectionMagnifier(
           hostContext,
           configuration: TextMagnifierConfiguration(
             shouldDisplayHandlesInMagnifier: true,
-            magnifierBuilder: (_, _, info) => TextMagnifier(magnifierInfo: info),
+            magnifierBuilder: (_, _, info) => LineMagnifier(magnifierInfo: info),
           ),
         );
         addTearDown(injectedMag.dispose);
@@ -2099,7 +2099,7 @@ void main() {
           below: handleEntry,
         );
         await tester.pump();
-        expect(find.byType(TextMagnifier), findsOneWidget);
+        expect(find.byType(LineMagnifier), findsOneWidget);
         expect(collectOrder(), ['handle', 'magnifier']);
         injectedMag.dispose();
 
@@ -2124,18 +2124,18 @@ void main() {
         SelectionMagnifier? pageMagnifier;
 
         await tester.pumpWidget(
-          MaterialApp(
+          RenderTestApp(
             home: Builder(
               builder: (rootCtx) {
                 nav = Navigator.of(rootCtx);
-                return const Scaffold(body: Text('Root'));
+                return const RenderTestPage(body: Text('Root'));
               },
             ),
           ),
         );
 
         nav.push(
-          MaterialPageRoute<void>(
+          testPageRoute<void>(
             builder: (_) => _MagnifierHostPage(
               onReady: (ctx, mag) {
                 pageContext = ctx;
@@ -2162,13 +2162,13 @@ void main() {
         mag.hide();
         expect(mag.isShowing, isFalse);
         await tester.pump();
-        expect(find.byType(CupertinoTextMagnifier), findsNothing);
+        expect(find.byType(InlineMagnifier), findsNothing);
 
         // 2. 挂载后同帧 hide + show（正常范围内同坐标），推进 200ms 后仍保持完全可见
         showAt(100);
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 200));
-        expect(find.byType(CupertinoTextMagnifier), findsOneWidget);
+        expect(find.byType(InlineMagnifier), findsOneWidget);
         expect(
           tester
               .widget<RawMagnifier>(find.byType(RawMagnifier))
@@ -2182,7 +2182,7 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 200));
         expect(mag.isShowing, isTrue);
-        expect(find.byType(CupertinoTextMagnifier), findsOneWidget);
+        expect(find.byType(InlineMagnifier), findsOneWidget);
         expect(
           tester
               .widget<RawMagnifier>(find.byType(RawMagnifier))
@@ -2273,7 +2273,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(mag.isDisposed, isTrue);
         expect(mag.isShowing, isFalse);
-        expect(find.byType(CupertinoTextMagnifier), findsNothing);
+        expect(find.byType(InlineMagnifier), findsNothing);
         expect(tester.takeException(), isNull);
       },
     );
@@ -2296,8 +2296,8 @@ void main() {
         late StateSetter setHostState;
 
         await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
+          RenderTestApp(
+            home: RenderTestPage(
               body: StatefulBuilder(
                 builder: (context, setState) {
                   setHostState = setState;
@@ -2378,10 +2378,10 @@ void main() {
         final directController = SelectionController(SelectionRegistry());
         addTearDown(directController.dispose);
         await tester.pumpWidget(
-          MaterialApp(
+          RenderTestApp(
             home: SelectionScope(
               controller: directController,
-              child: Scaffold(
+              child: RenderTestPage(
                 body: Builder(
                   builder: (ctx) {
                     directCtx = ctx;
@@ -2449,10 +2449,10 @@ void main() {
         late BuildContext hostContext;
 
         await tester.pumpWidget(
-          MaterialApp(
+          RenderTestApp(
             home: SelectionScope(
               controller: controller,
-              child: Scaffold(
+              child: RenderTestPage(
                 body: Padding(
                   padding: const EdgeInsets.all(60),
                   child: Builder(
@@ -2626,6 +2626,6 @@ class _MagnifierHostPageState extends State<_MagnifierHostPage> {
 
   @override
   Widget build(BuildContext context) {
-    return const Scaffold(body: Center(child: Text('Magnifier Host')));
+    return const RenderTestPage(body: Center(child: Text('Magnifier Host')));
   }
 }

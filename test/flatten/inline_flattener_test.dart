@@ -1,6 +1,8 @@
+import '../render_test_app.dart';
 import 'package:flutter/gestures.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fluxdo_render/src/config/render_theme.dart';
 import 'package:fluxdo_render/src/flatten/inline_flattener.dart';
 import 'package:fluxdo_render/src/flatten/soft_break.dart';
 import 'package:fluxdo_render/src/node/inline_node.dart';
@@ -57,7 +59,7 @@ void main() {
   });
 
   test('编辑态无手势的链接及显式文字颜色能穿过嵌套样式传给代码', () {
-    final theme = ThemeData();
+    final theme = RenderThemeData();
     const code = StyledRun(
       kind: InlineStyleKind.underline,
       children: [
@@ -66,9 +68,9 @@ void main() {
     );
     for (final (node, color) in [
       (const LinkRun(href: '/x', children: [code]), theme.colorScheme.primary),
-      (const ColoredRun(color: Colors.teal, children: [code]), Colors.teal),
+      (const ColoredRun(color: RenderSwatches.teal, children: [code]), RenderSwatches.teal),
       (
-        const ColoredRun(background: Colors.amber, children: [code]),
+        const ColoredRun(background: RenderSwatches.amber, children: [code]),
         theme.colorScheme.onSurfaceVariant,
       ),
     ]) {
@@ -139,7 +141,7 @@ void main() {
       Offset? menuAt;
       late FlattenResult result;
       await tester.pumpWidget(
-        MaterialApp(
+        RenderTestApp(
           home: Center(
             child: AlternateLinkScope(
               onOpen: (_, href) => alternate = href,
@@ -228,7 +230,7 @@ void main() {
 
     testWidgets('link span 走主题主色,无下划线(对齐 legacy 样式)', (tester) async {
       late BuildContext ctx;
-      await tester.pumpWidget(MaterialApp(
+      await tester.pumpWidget(RenderTestApp(
         home: Builder(builder: (c) {
           ctx = c;
           return const SizedBox();
@@ -241,7 +243,7 @@ void main() {
       );
       final linkSpan = result.span.children![0] as TextSpan;
       // legacy: {color: theme.primary, text-decoration: none}
-      expect(linkSpan.style?.color, Theme.of(ctx).colorScheme.primary);
+      expect(linkSpan.style?.color, RenderTheme.of(ctx).colorScheme.primary);
       expect(linkSpan.style?.decoration, null);
       for (final r in result.recognizers) {
         r.dispose();
@@ -350,8 +352,8 @@ void main() {
       (tester) async {
         late BuildContext ctx;
         await tester.pumpWidget(
-          MaterialApp(
-            theme: ThemeData(brightness: Brightness.light),
+          RenderTestApp(
+            theme: RenderThemeData(brightness: Brightness.light),
             home: Builder(
               builder: (c) {
                 ctx = c;
@@ -360,7 +362,7 @@ void main() {
             ),
           ),
         );
-        final scheme = Theme.of(ctx).colorScheme;
+        final scheme = RenderTheme.of(ctx).colorScheme;
         final result = flattener.flatten(
           [const InlineCodeRun('git status')],
           baseStyle,
@@ -389,14 +391,14 @@ void main() {
 
     testWidgets('dark 主题也走派生字色(颜色自动跟随)', (tester) async {
       late BuildContext ctx;
-      await tester.pumpWidget(MaterialApp(
-        theme: ThemeData(brightness: Brightness.dark),
+      await tester.pumpWidget(RenderTestApp(
+        theme: RenderThemeData(brightness: Brightness.dark),
         home: Builder(builder: (c) {
           ctx = c;
           return const SizedBox();
         }),
       ));
-      final scheme = Theme.of(ctx).colorScheme;
+      final scheme = RenderTheme.of(ctx).colorScheme;
       final result = flattener.flatten(
         [const InlineCodeRun('x')],
         baseStyle,
@@ -444,7 +446,7 @@ void main() {
       late BuildContext ctx;
       double? capturedSize;
       EmojiRun? capturedRun;
-      await tester.pumpWidget(MaterialApp(
+      await tester.pumpWidget(RenderTestApp(
         home: Builder(builder: (c) {
           ctx = c;
           return const SizedBox();
@@ -463,14 +465,14 @@ void main() {
       final span = result.span.children![0];
       expect(span, isA<WidgetSpan>());
       // build 一次让 Builder 触发
-      await tester.pumpWidget(MaterialApp(home: Text.rich(result.span)));
+      await tester.pumpWidget(RenderTestApp(home: Text.rich(result.span)));
       expect(capturedSize, 14);
       expect(capturedRun?.name, 'heart');
     });
 
     testWidgets('only-emoji 用 32dp', (tester) async {
       double? capturedSize;
-      await tester.pumpWidget(MaterialApp(
+      await tester.pumpWidget(RenderTestApp(
         home: Text.rich(TextSpan(children: [
           flattener.flatten(
             [const EmojiRun(name: 'tada', url: 'x.png', isOnlyEmoji: true)],
@@ -488,7 +490,7 @@ void main() {
     testWidgets('h2 字号 21 时 emoji size 跟父 baseStyle', (tester) async {
       double? capturedSize;
       const h2Style = TextStyle(fontSize: 21);
-      await tester.pumpWidget(MaterialApp(
+      await tester.pumpWidget(RenderTestApp(
         home: Text.rich(TextSpan(children: [
           flattener.flatten(
             [const EmojiRun(name: 'star', url: 'x.png')],
@@ -522,8 +524,8 @@ void main() {
       String? tappedUser;
       String? tappedHref;
       late FlattenResult result;
-      await tester.pumpWidget(MaterialApp(
-        home: Scaffold(
+      await tester.pumpWidget(RenderTestApp(
+        home: RenderTestPage(
           body: Builder(builder: (c) {
             result = flattener.flatten(
               [const MentionRun(username: 'alice', href: '/u/alice')],
@@ -555,7 +557,7 @@ void main() {
         (tester) async {
       late BuildContext ctx;
       late FlattenResult result;
-      await tester.pumpWidget(MaterialApp(
+      await tester.pumpWidget(RenderTestApp(
         home: Builder(builder: (c) {
           ctx = c;
           result = flattener.flatten(
@@ -566,7 +568,7 @@ void main() {
           return Text.rich(result.span);
         }),
       ));
-      final scheme = Theme.of(ctx).colorScheme;
+      final scheme = RenderTheme.of(ctx).colorScheme;
       final mention = result.span.children![0] as TextSpan;
       final children = mention.children!;
       expect(children, hasLength(3));
@@ -582,7 +584,7 @@ void main() {
       int builderCallCount = 0;
       EmojiRun? receivedEmoji;
       double? receivedSize;
-      await tester.pumpWidget(MaterialApp(
+      await tester.pumpWidget(RenderTestApp(
         home: Builder(builder: (c) {
           return Text.rich(flattener.flatten(
             [

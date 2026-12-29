@@ -3,7 +3,8 @@
 /// 报文经真实 textinput channel 回放(与 engine 编码一致)。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
@@ -13,8 +14,8 @@ import 'package:fluxdo_render/src/editor/widget/editor_caret.dart';
 Future<EditorState> pumpEditor(WidgetTester tester) async {
   final state = EditorState.fromTexts(['hello world foo bar baz']);
   addTearDown(state.dispose);
-  await tester.pumpWidget(MaterialApp(
-    home: Scaffold(body: FluxdoEditor(state: state, autofocus: true)),
+  await tester.pumpWidget(RenderTestApp(
+    home: RenderTestPage(body: FluxdoEditor(state: state, autofocus: true)),
   ));
   await tester.pump();
   // 触摸落光标到行首附近
@@ -65,7 +66,7 @@ void main() {
     await sendFloating(tester, 'start');
     expect(find.byKey(kFloatingCursorGhostKey), findsOneWidget,
         reason: 'Start 出浮动幽灵');
-    final theme = Theme.of(tester.element(find.byType(FluxdoEditor)));
+    final theme = RenderTheme.of(tester.element(find.byType(FluxdoEditor)));
     final caretDim = tester.widget<EditorCaret>(find.byType(EditorCaret));
     expect(caretDim.color, theme.colorScheme.outline,
         reason: '浮动期间实光标灰化残影');
@@ -108,8 +109,8 @@ void main() {
       final state = EditorState.fromTexts(['hello world foo bar baz']);
       addTearDown(state.dispose);
       final pointer = FluxdoEditorVirtualPointer();
-      await tester.pumpWidget(MaterialApp(
-        home: Scaffold(
+      await tester.pumpWidget(RenderTestApp(
+        home: RenderTestPage(
           body: SingleChildScrollView(
             child: Column(
               children: [
@@ -193,8 +194,8 @@ void main() {
     final pointer = FluxdoEditorVirtualPointer();
     final state = EditorState.fromTexts(['hello world']);
     addTearDown(state.dispose);
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(body: FluxdoEditor(state: state, virtualPointer: pointer)),
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(body: FluxdoEditor(state: state, virtualPointer: pointer)),
     ));
     await tester.pump();
     expect(pointer.start(), isTrue);
@@ -239,8 +240,8 @@ void main() {
       TextBlock(id: 'below', content: EditableTextContent(text: 'below image')),
     ]);
     addTearDown(state.dispose);
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(body: Center(child: SizedBox(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(body: Center(child: SizedBox(
         width: 320,
         height: 240,
         child: SingleChildScrollView(
@@ -287,8 +288,8 @@ void main() {
     addTearDown(state.dispose);
     final scroll = ScrollController();
     addTearDown(scroll.dispose);
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: Padding(
           padding: const EdgeInsets.fromLTRB(40, 80, 40, 100),
           child: SingleChildScrollView(
@@ -335,8 +336,8 @@ void main() {
     final state = EditorState.fromTexts(
         ['first line of text here', 'second line target words']);
     addTearDown(state.dispose);
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: FluxdoEditor(
             state: state, autofocus: true, virtualPointer: vp),
       ),
@@ -368,8 +369,8 @@ void main() {
     final vp = FluxdoEditorVirtualPointer();
     final state = EditorState.fromTexts(['hello world foo bar']);
     addTearDown(state.dispose);
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: FluxdoEditor(
             state: state, autofocus: true, virtualPointer: vp),
       ),
@@ -397,8 +398,8 @@ void main() {
     final vp = FluxdoEditorVirtualPointer();
     final state = EditorState.fromTexts(['abc']);
     addTearDown(state.dispose);
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: FluxdoEditor(state: state, virtualPointer: vp),
       ),
     ));
@@ -431,8 +432,8 @@ void main() {
       TextBlock(id: 'below', content: EditableTextContent(text: 'below the grid')),
     ]);
     addTearDown(state.dispose);
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: Center(
           child: SizedBox(
             width: 320,
@@ -496,8 +497,8 @@ void main() {
       TextBlock(id: 'p1', content: EditableTextContent(text: 'after island')),
     ]);
     addTearDown(state.dispose);
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: FluxdoEditor(state: state, virtualPointer: vp),
       ),
     ));
@@ -535,8 +536,8 @@ void main() {
       TextBlock(id: 'p1', content: EditableTextContent(text: 'after island')),
     ]);
     addTearDown(state.dispose);
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: FluxdoEditor(state: state, virtualPointer: vp),
       ),
     ));

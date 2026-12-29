@@ -29,7 +29,7 @@ import 'package:fluxdo_render/src/node/inline_node.dart'
     show EditingDelimiterRun, EmojiRun, HiddenSyntaxRun;
 import 'package:fluxdo_render/src/selection/projection.dart'
     show ProjectionKind;
-import 'package:material_ui/material_ui.dart' show KeyEventResult, TextStyle;
+import 'package:flutter/widgets.dart' show KeyEventResult, TextStyle;
 
 const _kBaseStyle = TextStyle(fontSize: 14, height: 1.5);
 const _kFlattener = InlineFlattener();

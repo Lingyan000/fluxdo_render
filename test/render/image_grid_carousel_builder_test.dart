@@ -2,7 +2,8 @@
 /// 降级单列大图(走 imageContentBuilder)。grid 形态不调 imageGridBuilder。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/node/node.dart';
 import 'package:fluxdo_render/src/render/node_factory.dart';
@@ -27,8 +28,8 @@ void main() {
         return const Text('CUSTOM_CAROUSEL');
       },
     );
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: Builder(
           builder: (ctx) => factory.buildImageGrid(ctx, carouselNode()),
         ),
@@ -49,8 +50,8 @@ void main() {
         return SizedBox(key: ValueKey('img_${image.indexInPost}'));
       },
     );
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: Builder(
           builder: (ctx) => factory.buildImageGrid(ctx, carouselNode()),
         ),
@@ -72,8 +73,8 @@ void main() {
       },
       imageContentBuilder: (ctx, image, total) => const SizedBox(),
     );
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: Builder(
           builder: (ctx) => factory.buildImageGrid(
             ctx,

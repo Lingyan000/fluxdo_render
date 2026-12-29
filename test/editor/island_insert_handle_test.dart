@@ -1,7 +1,8 @@
 /// 岛选中态「加段」把手:首块是岛时移动端的加段途径。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
 import 'package:fluxdo_render/fluxdo_render.dart' show CodeBlockNode;
@@ -16,8 +17,8 @@ void main() {
       ),
     ]);
     addTearDown(state.dispose);
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: Padding(
           padding: const EdgeInsets.all(30),
           child: FluxdoEditor(state: state, autofocus: true),
@@ -57,8 +58,8 @@ void main() {
       ),
     ]);
     addTearDown(state.dispose);
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: Padding(
           padding: const EdgeInsets.all(30),
           child: FluxdoEditor(state: state, autofocus: true),

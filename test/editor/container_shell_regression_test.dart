@@ -5,16 +5,17 @@
 /// 稳定,分组变动时壳不整棵 deactivate。
 library;
 
+import '../render_test_app.dart';
 import 'package:flutter/gestures.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/editor/model/doc_converter.dart';
 import 'package:fluxdo_render/src/editor/model/editor_state.dart';
 import 'package:fluxdo_render/src/editor/widget/fluxdo_editor.dart';
 import 'package:fluxdo_render/src/parser/paragraph_parser.dart';
 
-Widget host(EditorState state) => MaterialApp(
-      home: Scaffold(
+Widget host(EditorState state) => RenderTestApp(
+      home: RenderTestPage(
         body: SingleChildScrollView(child: FluxdoEditor(state: state)),
       ),
     );
@@ -109,7 +110,7 @@ void main() {
         location: tester.getCenter(find.byType(FluxdoEditor)));
     addTearDown(gesture.removePointer);
     await tester.pump();
-    await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    await tester.pumpWidget(const RenderTestApp(home: SizedBox()));
     expect(tester.takeException(), isNull);
     await tester.pump(const Duration(seconds: 1));
   });

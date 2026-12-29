@@ -1,10 +1,13 @@
+import '../render_test_app.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fluxdo_render/src/config/content_controls.dart';
+import 'package:fluxdo_render/src/selection/content_selection_controls.dart';
 import 'package:fluxdo_render/src/selection/material_selection_toolbar.dart';
 import 'package:fluxdo_render/src/selection/selection_data.dart';
 import 'package:fluxdo_render/src/selection/selection_toolbar.dart';
 import 'package:fluxdo_render/src/selection/selection_viewport_insets.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 void main() {
   final more = find.byKey(StandardComponentType.moreButton.key);
@@ -12,7 +15,7 @@ void main() {
   final surface = find.descendant(
     of: find.byType(MaterialSelectionToolbar),
     matching: find.byWidgetPredicate(
-      (w) => w is Material && w.type == MaterialType.card,
+      (w) => w is ContentSurface && w.elevation > 0,
     ),
   );
   final list = find.byType(ListView);
@@ -54,7 +57,7 @@ void main() {
     );
     const body = ValueKey('post');
     await tester.pumpWidget(
-      MaterialApp(
+      RenderTestApp(
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(context).copyWith(
             textScaler: TextScaler.linear(scale),
@@ -69,7 +72,7 @@ void main() {
         ),
         home: SelectionViewportInsetsScope(
           insetsBuilder: () => EdgeInsets.only(bottom: bottomBar),
-          child: Scaffold(
+          child: RenderTestPage(
             body: GestureDetector(
               key: body,
               behavior: HitTestBehavior.opaque,
@@ -217,7 +220,7 @@ void main() {
     expect(expanded.height, 48 * 5.5);
     expect(
       expanded.left,
-      greaterThanOrEqualTo(bounds.right + TextSelectionToolbar.kHandleSize),
+      greaterThanOrEqualTo(bounds.right + contentHandleSize),
     );
     expect(tester.getRect(back).top, closed.top);
     expect(tester.getRect(list).top, closed.bottom);

@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart' show mapEquals;
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
+import 'render_theme.dart';
 
 /// 表格视觉风格。
 enum FluxdoTableStyle {
@@ -21,10 +22,10 @@ enum FluxdoTableWidthMode {
 
 /// 渲染引擎的排版风格：标题字体、引用块外观、表格风格等随宿主主题变化的版式。
 ///
-/// 宿主通过 `ThemeData.extensions` 注入；未注入时取默认值，外观与引入
+/// 宿主通过 `RenderThemeData.extensions` 注入；未注入时取默认值，外观与引入
 /// 本类之前一致。子包只依赖 Flutter，不感知宿主的主题系统。
 @immutable
-class FluxdoRenderStyle extends ThemeExtension<FluxdoRenderStyle> {
+class FluxdoRenderStyle extends RenderStyleExtension<FluxdoRenderStyle> {
   const FluxdoRenderStyle({
     this.fontWeightAxisMap,
     this.headingFontWeightAxisMap,
@@ -116,7 +117,7 @@ class FluxdoRenderStyle extends ThemeExtension<FluxdoRenderStyle> {
   final ScrollPhysics? tableScrollPhysics;
 
   /// [theme] 注入的排版风格，未注入时为 [standard]。
-  static FluxdoRenderStyle of(ThemeData theme) =>
+  static FluxdoRenderStyle of(RenderThemeData theme) =>
       theme.extension<FluxdoRenderStyle>() ?? standard;
 
   /// 给标题样式套上标题字体，独立字族时按 [headingFontWeightAxisMap] 校准。

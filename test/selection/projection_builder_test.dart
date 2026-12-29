@@ -1,4 +1,5 @@
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/flatten/inline_flattener.dart';
@@ -144,8 +145,8 @@ void main() {
               const SizedBox(width: 20, height: 20),
           context: null);
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: Builder(
               builder: (ctx) => Text.rich(result.span, textDirection: TextDirection.ltr),
             ),

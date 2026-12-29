@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
+import 'render_theme.dart';
 
 /// 渲染引擎的圆角形状 token：调用方写设计值，按宿主主题的形状风格换算。
 ///
@@ -8,11 +9,11 @@ import 'package:material_ui/material_ui.dart';
 /// - 胶囊 / 圆形（设计值 ≥ [fullThreshold]）：不缩放，只在设有 [max] 时
 ///   收成上限。
 ///
-/// 宿主通过 `ThemeData.extensions` 注入，并同步 [current] 供拿不到
+/// 宿主通过 `RenderThemeData.extensions` 注入，并同步 [current] 供拿不到
 /// context 的绘制代码使用；未注入时恒等换算，外观与引入本类之前一致。
 /// 子包只依赖 Flutter，不感知宿主的主题系统。
 @immutable
-class FluxdoRenderShapes extends ThemeExtension<FluxdoRenderShapes> {
+class FluxdoRenderShapes extends RenderStyleExtension<FluxdoRenderShapes> {
   const FluxdoRenderShapes({this.scale = 1.0, this.max});
 
   static const FluxdoRenderShapes standard = FluxdoRenderShapes();
@@ -26,7 +27,7 @@ class FluxdoRenderShapes extends ThemeExtension<FluxdoRenderShapes> {
   final double? max;
 
   /// [theme] 注入的形状风格，未注入时为 [standard]。
-  static FluxdoRenderShapes of(ThemeData theme) =>
+  static FluxdoRenderShapes of(RenderThemeData theme) =>
       theme.extension<FluxdoRenderShapes>() ?? standard;
 
   double resolve(double design) {
@@ -67,5 +68,5 @@ class FluxdoRenderShapes extends ThemeExtension<FluxdoRenderShapes> {
 extension FluxdoRenderShapesContext on BuildContext {
   /// 当前主题注入的渲染形状风格。
   FluxdoRenderShapes get renderShapes =>
-      FluxdoRenderShapes.of(Theme.of(this));
+      FluxdoRenderShapes.of(RenderTheme.of(this));
 }

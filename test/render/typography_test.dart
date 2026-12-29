@@ -1,4 +1,5 @@
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
@@ -7,14 +8,12 @@ import 'package:fluxdo_render/src/render/list_item_layout.dart';
 
 Widget _host(
   Widget child, {
-  ThemeData? theme,
+  RenderThemeData? theme,
   double width = 400,
   bool provideScope = true,
-}) => MaterialApp(
+}) => RenderTestApp(
   theme: theme,
-  themeMode: ThemeMode.light,
-  themeAnimationDuration: Duration.zero,
-  home: Scaffold(
+  home: RenderTestPage(
     body: Align(
       alignment: Alignment.topLeft,
       child: SizedBox(
@@ -74,10 +73,10 @@ void main() {
     expect(body.height, 1.8);
     expect(body.letterSpacing, 0.2);
     expect(body.leadingDistribution, TextLeadingDistribution.even);
-    final scheme = ColorScheme.fromSeed(seedColor: Colors.blue);
-    final themed = ThemeData(colorScheme: scheme);
+    final scheme = RenderThemeData.standardColors(primary: RenderSwatches.blue);
+    final themed = RenderThemeData(colorScheme: scheme);
     final defaultBody = spec.resolveThemedBodyStyle(
-      themed,
+      themed.textTheme.bodyMedium,
       baseStyle: themed.textTheme.bodyMedium,
     );
     expect(defaultBody.letterSpacing, 0);
@@ -129,7 +128,7 @@ void main() {
     expect(sameMap, style);
     expect(sameMap.hashCode, style.hashCode);
     FlattenThemeKey key(FluxdoRenderStyle style) =>
-        FlattenThemeKey.fromTheme(ThemeData(extensions: [style]));
+        FlattenThemeKey.fromTheme(RenderThemeData(extensions: [style]));
     expect(key(style), key(sameMap));
     expect(key(style).hashCode, key(sameMap).hashCode);
     expect(
@@ -151,7 +150,7 @@ void main() {
       await tester.pumpWidget(
         _host(
           render,
-          theme: ThemeData(
+          theme: RenderThemeData(
             extensions: [
               FluxdoRenderStyle(fontWeightAxisMap: {400: 330, 600: emphasis}),
             ],
@@ -477,7 +476,7 @@ void main() {
   });
 
   testWidgets('引用和 Callout 首尾无额外块边距，显式次要色与行高传给正文', (tester) async {
-    final scheme = ColorScheme.fromSeed(seedColor: Colors.green);
+    final scheme = RenderThemeData.standardColors(primary: RenderSwatches.green);
     await tester.pumpWidget(
       _host(
         FluxdoRender(
@@ -490,7 +489,7 @@ void main() {
             color: scheme.onSurface,
           ),
         ),
-        theme: ThemeData(colorScheme: scheme),
+        theme: RenderThemeData(colorScheme: scheme),
       ),
     );
     for (final text in ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']) {
@@ -542,7 +541,7 @@ void main() {
   });
 
   testWidgets('列表各层缩进、marker 间距、尺寸、颜色和行高跟随正文', (tester) async {
-    final scheme = ColorScheme.fromSeed(seedColor: Colors.teal);
+    final scheme = RenderThemeData.standardColors(primary: RenderSwatches.teal);
     await tester.pumpWidget(
       _host(
         FluxdoRender(
@@ -552,7 +551,7 @@ void main() {
           typographySpec: FluxdoTypographySpec.expanded,
           baseTextStyle: const TextStyle(fontSize: 20, height: 1.95),
         ),
-        theme: ThemeData(colorScheme: scheme),
+        theme: RenderThemeData(colorScheme: scheme),
       ),
     );
     final spec = FluxdoTypographySpec.expanded;
@@ -589,7 +588,7 @@ void main() {
   testWidgets('行内代码跟随正文或标题字号，链接色与深浅主题高光生效', (tester) async {
     const flattener = InlineFlattener();
     for (final brightness in Brightness.values) {
-      final theme = ThemeData(brightness: brightness);
+      final theme = RenderThemeData(brightness: brightness);
       late BuildContext context;
       await tester.pumpWidget(
         _host(
@@ -619,7 +618,7 @@ void main() {
         final inlineCode = link.children!.single as TextSpan;
         final leaf = inlineCode.children![1] as TextSpan;
         expect(leaf.style!.fontSize, size * 0.88);
-        expect(leaf.style!.color, Theme.of(context).colorScheme.primary);
+        expect(leaf.style!.color, RenderTheme.of(context).colorScheme.primary);
         expect(leaf.recognizer, isNotNull);
         final mark = spans.last as TextSpan;
         expect(mark.style!.color, isNull);
@@ -865,7 +864,7 @@ void main() {
         const FluxdoRender(
           cookedHtml: '<p>Body</p><h1>Head <strong>Strong</strong></h1>',
         ),
-        theme: ThemeData(
+        theme: RenderThemeData(
           extensions: const [
             FluxdoRenderStyle(
               fontWeightAxisMap: bodyMap,
@@ -897,7 +896,7 @@ void main() {
         const FluxdoRender(
           cookedHtml: '<p>Body</p><h1>Static <strong>Bold</strong></h1>',
         ),
-        theme: ThemeData(
+        theme: RenderThemeData(
           extensions: const [
             FluxdoRenderStyle(
               fontWeightAxisMap: bodyMap,

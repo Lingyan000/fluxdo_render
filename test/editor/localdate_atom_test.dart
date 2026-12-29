@@ -1,7 +1,8 @@
 /// M5:local date 行内原子化 —— 不再把含时间 chip 的段落岛化。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/editor/model/doc_converter.dart';
 import 'package:fluxdo_render/src/editor/model/editor_state.dart';
@@ -53,8 +54,8 @@ void main() {
     var n = 0;
     final state = EditorState(blocks: blockNodesToDoc(nodes, () => 'e_${n++}'));
     addTearDown(state.dispose);
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: SingleChildScrollView(child: FluxdoEditor(state: state)),
       ),
     ));

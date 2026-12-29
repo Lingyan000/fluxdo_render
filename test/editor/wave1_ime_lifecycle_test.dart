@@ -1,4 +1,5 @@
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -50,9 +51,9 @@ void main() {
         late StateSetter rebuild;
 
         await tester.pumpWidget(
-          MaterialApp(
-            theme: ThemeData.dark(),
-            home: Scaffold(
+          RenderTestApp(
+            theme: RenderThemeData(brightness: Brightness.dark),
+            home: RenderTestPage(
               body: StatefulBuilder(
                 builder: (context, setState) {
                   rebuild = setState;
@@ -119,8 +120,8 @@ void main() {
       late StateSetter rebuild;
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: StatefulBuilder(
               builder: (context, setState) {
                 rebuild = setState;
@@ -173,8 +174,8 @@ void main() {
       });
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: Column(
               children: [
                 Focus(focusNode: otherFocus, child: const SizedBox(height: 10)),

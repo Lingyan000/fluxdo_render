@@ -1,4 +1,5 @@
-import 'package:material_ui/material_ui.dart';
+import '../config/render_theme.dart';
+import 'package:flutter/widgets.dart';
 
 import '../config/typography_spec.dart';
 
@@ -7,5 +8,5 @@ TextStyle headingStyleFor(
   TextStyle base,
   int level, {
   FluxdoTypographySpec typographySpec = FluxdoTypographySpec.compact,
-  ColorScheme? colorScheme,
+  RenderColorRoles? colorScheme,
 }) => typographySpec.headingStyleFor(base, level, colorScheme: colorScheme);

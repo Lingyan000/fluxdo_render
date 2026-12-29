@@ -1,5 +1,6 @@
+import '../render_test_app.dart';
 import 'package:flutter/gestures.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
@@ -22,8 +23,8 @@ Future<(EditorState, ScrollController)> pumpEditor(WidgetTester tester) async {
   addTearDown(state.dispose);
   addTearDown(scroll.dispose);
   await tester.pumpWidget(
-    MaterialApp(
-      home: Scaffold(
+    RenderTestApp(
+      home: RenderTestPage(
         body: SingleChildScrollView(
           controller: scroll,
           child: FluxdoEditor(

@@ -9,13 +9,14 @@ library;
 
 import 'dart:async' show Completer;
 
+import '../render_test_app.dart';
 import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
 import 'package:fluxdo_render/src/editor/widget/editor_table_grid.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 TableNode _buildTable({
   String id = 'tbl_ux',
@@ -83,8 +84,8 @@ void main() {
       var undoExhaustedCount = 0;
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: EditorTableGrid(
               node: _buildTable(
                 rows: const [
@@ -165,8 +166,8 @@ void main() {
       var undoExhaustedCount = 0;
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: EditorTableGrid(
               node: _buildTable(
                 rows: const [
@@ -248,8 +249,8 @@ void main() {
       late StateSetter hostSetState;
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: StatefulBuilder(
               builder: (context, setState) {
                 hostSetState = setState;
@@ -320,8 +321,8 @@ void main() {
       late StateSetter hostSetState;
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: StatefulBuilder(
               builder: (context, setState) {
                 hostSetState = setState;
@@ -417,8 +418,8 @@ void main() {
       late StateSetter hostSetState;
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: StatefulBuilder(
               builder: (context, setState) {
                 hostSetState = setState;
@@ -485,8 +486,8 @@ void main() {
       late StateSetter hostSetState;
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: StatefulBuilder(
               builder: (context, setState) {
                 hostSetState = setState;
@@ -542,8 +543,8 @@ void main() {
       late StateSetter hostSetState;
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: StatefulBuilder(
               builder: (context, setState) {
                 hostSetState = setState;
@@ -604,8 +605,8 @@ void main() {
       var undoExhaustedCount = 0;
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: EditorPreviewSourceBlock(
               title: '公式',
               language: 'latex',
@@ -637,7 +638,7 @@ void main() {
       await tester.pumpAndSettle();
       final fieldFinder = find.descendant(
         of: find.byKey(kPreviewSourceTextFieldKey),
-        matching: find.byType(TextField),
+        matching: find.byType(ContentField),
       );
       await tester.enterText(fieldFinder, '\$\$\na^2+b^2=c^2\n\$\$');
       await tester.pump();
@@ -647,7 +648,7 @@ void main() {
       expect(find.byKey(kPreviewSourceTextFieldKey), findsOneWidget);
 
       // 3) composing 态与 Ctrl+Shift+Z 保护
-      final ctrl = tester.widget<TextField>(fieldFinder).controller!;
+      final ctrl = tester.widget<ContentField>(fieldFinder).controller!;
       ctrl.value = const TextEditingValue(
         text: '\$\$\nE=mc^2\n\$\$',
         selection: TextSelection.collapsed(offset: 12),
@@ -681,8 +682,8 @@ void main() {
 
       var undoExhaustedCount = 0;
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: EditorPreviewSourceBlock(
               title: '公式',
               language: 'latex',
@@ -733,8 +734,8 @@ void main() {
       });
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SingleChildScrollView(
               child: FluxdoEditor(
                 state: state,
@@ -805,8 +806,8 @@ void main() {
       });
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SingleChildScrollView(
               child: FluxdoEditor(
                 state: state,
@@ -847,7 +848,7 @@ void main() {
       await tester.tap(find.text('graph TD;\n  A-->B;'));
       await tester.pumpAndSettle();
       final langField = find.byWidgetPredicate(
-        (w) => w is TextField && w.controller?.text == 'dart',
+        (w) => w is ContentField && w.controller?.text == 'dart',
       );
       await tester.tap(langField);
       await tester.pump();
@@ -887,12 +888,12 @@ void main() {
       });
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SingleChildScrollView(
               child: Column(
                 children: [
-                  TextField(
+                  ContentField(
                     key: const ValueKey('external-title'),
                     focusNode: externalTitleFocus,
                   ),
@@ -949,7 +950,7 @@ void main() {
       await tester.pumpAndSettle();
       final sourceField = find.descendant(
         of: find.byKey(kPreviewSourceTextFieldKey),
-        matching: find.byType(TextField),
+        matching: find.byType(ContentField),
       );
       await tester.enterText(sourceField, 'a+b=c');
       await tester.pump();
@@ -997,8 +998,8 @@ void main() {
     ) async {
       // 1) 窄屏 320px 渲染 4 列表格（531px > 320px）：右侧渐隐出现，滚至最右端后消失
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SizedBox(
               width: 320,
               child: EditorTableGrid(
@@ -1070,8 +1071,8 @@ void main() {
 
       // 2) 桌面宽屏 800px 渲染 2 列表格（未溢出）：不显示右侧渐隐提示
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SizedBox(
               width: 800,
               child: EditorTableGrid(
@@ -1098,8 +1099,8 @@ void main() {
       tester,
     ) async {
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: Column(
               children: [
                 EditorCodeBlock(
@@ -1137,11 +1138,12 @@ void main() {
       expect(langText.style?.fontSize, 12);
       expect(langText.style?.fontWeight, FontWeight.w600);
 
-      // 2) 双态预览块：「应用」使用主色 FilledButton，源码输入区具 6px 圆角且关闭默认直角填充
-      final applyBtn = tester.widget<FilledButton>(
+      // 2) 双态预览块：「应用」使用主色实心按钮，源码输入区具 6px 圆角且关闭默认直角填充
+      final applyBtn = tester.widget<ContentButton>(
         find.byKey(kPreviewSourceApplyButtonKey),
       );
-      expect(applyBtn, isA<FilledButton>());
+      expect(applyBtn.filled, isTrue);
+      expect(applyBtn.backgroundColor, RenderTheme.of(tester.element(find.byWidget(applyBtn))).colorScheme.primary);
 
       final inputSurface = tester.widget<DecoratedBox>(
         find.byKey(const ValueKey('preview-source-input-surface')),
@@ -1154,13 +1156,14 @@ void main() {
         const BorderRadius.all(Radius.circular(6)),
       );
 
-      final sourceTf = tester.widget<TextField>(
+      final sourceTf = tester.widget<ContentField>(
         find.descendant(
           of: find.byKey(kPreviewSourceTextFieldKey),
-          matching: find.byType(TextField),
+          matching: find.byType(ContentField),
         ),
       );
-      expect(sourceTf.decoration?.filled, isFalse);
+      expect(sourceTf.shape, isNull);
+      expect(find.descendant(of: find.byWidget(sourceTf), matching: find.byType(ColoredBox)), findsNothing);
 
       // 「当前预览（应用后更新）」字号 11、alpha ~0.85
       final previewHint = tester.widget<Text>(find.text('当前预览（应用后更新）'));
@@ -1183,8 +1186,8 @@ void main() {
     ) async {
       // 测试环境默认 mouseIsConnected == false（无外接鼠标/键盘直进桌面表格场景）
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SizedBox(
               width: 600,
               child: EditorTableGrid(
@@ -1223,8 +1226,8 @@ void main() {
 
       // 当宿主显式传入移动端 structureControlsBuilder 且无鼠标时，才隐藏内部把手交由外部控制条接管
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SizedBox(
               width: 390,
               child: EditorTableGrid(

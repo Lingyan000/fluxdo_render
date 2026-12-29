@@ -1,6 +1,7 @@
+import '../render_test_app.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 void main() {
   testWidgets('标识只出现于对应的块，折叠与展开保持同一个标识', (tester) async {
@@ -12,8 +13,8 @@ void main() {
 <aside class="quote"><blockquote data-ai-generated="true">$badge<p>quoted</p></blockquote></aside>
 <details class="ai-quote"><summary><span>Summary</span><span class="ai-details-label">AI</span></summary><p>hidden</p></details>
 ''');
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(body: SingleChildScrollView(child: Builder(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(body: SingleChildScrollView(child: Builder(
         builder: (context) => Column(children: [
           for (final node in nodes) NodeFactory().build(context, node),
         ]),

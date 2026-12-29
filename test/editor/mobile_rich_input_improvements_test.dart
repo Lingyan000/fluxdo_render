@@ -1,10 +1,13 @@
+import '../render_test_app.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
 import 'package:fluxdo_render/fluxdo_render.dart' show HorizontalRuleNode;
 import 'package:fluxdo_render/semantic_editor.dart';
+import 'package:fluxdo_render/src/config/render_theme.dart';
 import 'package:fluxdo_render/src/editor/semantic_editor/token_parser.dart';
 import 'package:fluxdo_render/src/editor/semantic_editor/token_serializer.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 void main() {
   group('软换行与块级命令协同', () {
@@ -318,9 +321,9 @@ void main() {
     addTearDown(suppress.dispose);
 
     await tester.pumpWidget(
-      MaterialApp(
-        theme: ThemeData(platform: TargetPlatform.android),
-        home: Scaffold(
+      RenderTestApp(
+        theme: RenderThemeData(platform: TargetPlatform.android),
+        home: RenderTestPage(
           body: ValueListenableBuilder<bool>(
             valueListenable: suppress,
             builder: (_, value, _) => FluxdoEditor(

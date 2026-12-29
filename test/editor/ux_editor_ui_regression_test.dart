@@ -3,6 +3,7 @@ library;
 
 import 'dart:async' show Completer;
 
+import '../render_test_app.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
@@ -12,7 +13,7 @@ import 'package:fluxdo_render/src/editor/widget/editable_paragraph.dart';
 import 'package:fluxdo_render/src/editor/widget/editor_container_shell.dart';
 import 'package:fluxdo_render/src/render/list_item_layout.dart'
     show HtmlListItem, ListMarkerDot;
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 const TextStyle _kStyle = TextStyle(fontSize: 14, height: 1.5);
 
@@ -21,12 +22,12 @@ Widget _wrap(
   EdgeInsets padding = const EdgeInsets.all(24),
   double width = 420,
   double height = 500,
-  ThemeData? theme,
+  RenderThemeData? theme,
   ScrollController? scrollController,
 }) {
-  return MaterialApp(
-    theme: theme ?? ThemeData.light(useMaterial3: true),
-    home: Scaffold(
+  return RenderTestApp(
+    theme: theme ?? RenderThemeData(),
+    home: RenderTestPage(
       body: SizedBox(
         width: width,
         height: height,
@@ -780,7 +781,7 @@ void main() {
       tester,
     ) async {
       const customTeal = Color(0xFF12AB89);
-      final theme = ThemeData.dark(useMaterial3: true).copyWith(
+      final theme = RenderThemeData(brightness: Brightness.dark).copyWith(
         extensions: const [
           FluxdoRenderPalette(teal: customTeal),
           FluxdoRenderShapes(),
@@ -788,9 +789,9 @@ void main() {
       );
 
       await tester.pumpWidget(
-        MaterialApp(
+        RenderTestApp(
           theme: theme,
-          home: Scaffold(
+          home: RenderTestPage(
             body: ListView(
               children: const [
                 EditorContainerShell(
@@ -938,7 +939,7 @@ void main() {
       tester,
     ) async {
       final focus = FocusNode(debugLabel: 'img-border-trailing-hint');
-      final darkTheme = ThemeData.dark(useMaterial3: true);
+      final darkTheme = RenderThemeData(brightness: Brightness.dark);
       final state = EditorState(
         blocks: [
           TextBlock(

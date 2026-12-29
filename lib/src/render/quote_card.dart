@@ -1,4 +1,6 @@
-import 'package:material_ui/material_ui.dart';
+import '../config/render_theme.dart';
+import '../config/content_controls.dart';
+import 'package:flutter/widgets.dart';
 
 import '../config/render_shapes.dart';
 import '../config/render_style.dart';
@@ -51,7 +53,7 @@ class RenderQuoteCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final scheme = theme.colorScheme;
     final style = FluxdoRenderStyle.of(theme);
     final textDirection = Directionality.of(context);
@@ -217,8 +219,8 @@ class RenderQuoteCard extends StatelessWidget {
 
   Widget _buildPostHeader({
     required BuildContext context,
-    required ThemeData theme,
-    required ColorScheme scheme,
+    required RenderThemeData theme,
+    required RenderColorRoles scheme,
     required bool hasAvatar,
     required String author,
     required Widget? category,
@@ -287,7 +289,7 @@ class RenderQuoteCard extends StatelessWidget {
 
   Widget _buildTopicHeader({
     required BuildContext context,
-    required ColorScheme scheme,
+    required RenderColorRoles scheme,
     required bool hasAvatar,
     required String author,
     required Widget? category,
@@ -363,7 +365,7 @@ class _FloorBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final scheme = theme.colorScheme;
     final interactive = onTap != null;
     final fg = interactive
@@ -438,13 +440,13 @@ class _QuoteLink extends StatelessWidget {
     final result = Semantics(
       link: true,
       label: label,
-      child: InkWell(
+      child: ContentAction(
         onTap: onTap,
         borderRadius: borderRadius ?? context.renderShapes.borderRadius(4),
         child: inner,
       ),
     );
-    return label == null ? result : Tooltip(message: label!, child: result);
+    return label == null ? result : ContentTooltip(message: label!, child: result);
   }
 }
 

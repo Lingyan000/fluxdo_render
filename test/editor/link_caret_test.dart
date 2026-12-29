@@ -1,11 +1,13 @@
 /// onLinkCaret:collapsed 光标进出链接的上抛(工具条锚定数据)。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
 import 'package:fluxdo_render/fluxdo_render.dart' show LinkRun, TextRun;
+import 'package:fluxdo_render/src/config/content_controls.dart';
 
 void main() {
   late List<LinkCaretInfo?> events;
@@ -23,8 +25,8 @@ void main() {
       ),
     ]);
     addTearDown(state.dispose);
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: FluxdoEditor(
           state: state,
           autofocus: true,
@@ -52,10 +54,10 @@ void main() {
         content: EditableTextContent.fromInlines([atom]))]);
       addTearDown(state.dispose);
       LinkCaretInfo? info;
-      await tester.pumpWidget(MaterialApp(home: Scaffold(body: Column(children: [
+      await tester.pumpWidget(RenderTestApp(home: RenderTestPage(body: Column(children: [
         Expanded(child: FluxdoEditor(state: state, autofocus: true,
           onLinkCaret: (value) => info = value)),
-        TextButton(onPressed: () {
+        ContentButton(onPressed: () {
           final selected = info!;
           state.editLinkAtomAt(selected.blockId, selected.start,
             text: '新文字', href: 'https://x.test/new');

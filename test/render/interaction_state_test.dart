@@ -1,6 +1,7 @@
+import '../render_test_app.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 void main() {
   late RenderInteractionState document;
@@ -11,8 +12,8 @@ void main() {
     int chunk = 0,
     bool screenshot = false,
     RenderInteractionState? state,
-  }) => MaterialApp(
-    home: Scaffold(
+  }) => RenderTestApp(
+    home: RenderTestPage(
       body: MediaQuery(
         data: const MediaQueryData(
           size: Size(800, 600),
@@ -89,8 +90,8 @@ void main() {
     expect(find.text('内层'), findsOneWidget);
 
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: RenderInteractionScope(
             state: document,
             child: const FluxdoRender(
@@ -115,14 +116,14 @@ void main() {
     await tester.pumpWidget(render(html));
     double height() => tester.getSize(find.byType(FluxdoRender)).height;
     final closed = height();
-    await tester.tap(find.byIcon(Icons.expand_more_rounded));
+    await tester.tap(find.byIcon(const IconData(0xf720, fontFamily: 'MaterialIcons')));
     await tester.pumpAndSettle();
     final opened = height();
     expect(opened, greaterThan(closed));
     await tester.pumpWidget(const SizedBox());
     await tester.pumpWidget(render(html));
     expect(height(), opened);
-    await tester.tap(find.byIcon(Icons.expand_more_rounded));
+    await tester.tap(find.byIcon(const IconData(0xf720, fontFamily: 'MaterialIcons')));
     await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox());
     await tester.pumpWidget(render(html));

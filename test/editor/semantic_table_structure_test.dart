@@ -1,4 +1,5 @@
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/node/node.dart';
 import 'package:fluxdo_render/src/editor/model/editor_block.dart';
@@ -64,8 +65,8 @@ void main() {
     final s = SemanticEditorSession(source);
     addTearDown(s.dispose);
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: ListenableBuilder(
             listenable: s.editor,
             builder: (context, _) {

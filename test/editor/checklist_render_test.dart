@@ -1,3 +1,4 @@
+import '../render_test_app.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/rendering.dart' show RendererBinding;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
@@ -8,7 +9,7 @@ import 'package:fluxdo_render/semantic_editor.dart';
 import 'package:fluxdo_render/src/editor/input/input_rules.dart';
 import 'package:fluxdo_render/src/render/list_item_layout.dart';
 import 'package:fluxdo_render/src/selection/projection_builder.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 const _open = '<span class="chcklst-box fa fa-square-o"></span>';
 const _done = '<span class="chcklst-box checked fa fa-square-check-o"></span>';
@@ -63,8 +64,8 @@ void main() {
 
   testWidgets('正文和预览按任务状态显示，首项复选框取代圆点，普通项和有序序号保留', (tester) async {
     await tester.pumpWidget(
-      const MaterialApp(
-        home: Scaffold(
+      const RenderTestApp(
+        home: RenderTestPage(
           body: FluxdoRender(
             cookedHtml:
                 '<ul><li>$_open 甲</li><li><p>$_done 乙</p></li>'
@@ -77,10 +78,10 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(
-      find.byIcon(Icons.check_box_outline_blank_rounded),
+      find.byIcon(const IconData(0xf632, fontFamily: 'MaterialIcons')),
       findsNWidgets(2),
     );
-    expect(find.byIcon(Icons.check_box_rounded), findsNWidgets(2));
+    expect(find.byIcon(const IconData(0xf633, fontFamily: 'MaterialIcons')), findsNWidgets(2));
     expect(find.byType(ListMarkerDot), findsOneWidget);
     expect(find.text('1.'), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -93,8 +94,8 @@ void main() {
     addTearDown(session.dispose);
     final editor = session.editor;
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: SingleChildScrollView(child: FluxdoEditor(state: editor)),
         ),
       ),
@@ -106,7 +107,7 @@ void main() {
     );
     editor.toggleChecklist();
     await tester.pump();
-    final open = find.byIcon(Icons.check_box_outline_blank_rounded);
+    final open = find.byIcon(const IconData(0xf632, fontFamily: 'MaterialIcons'));
     expect(open, findsOneWidget);
     expect(editor.selection!.extent.offset, 2);
     editor.insertText('甲');
@@ -123,8 +124,8 @@ void main() {
     final session = _session();
     addTearDown(session.dispose);
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: SingleChildScrollView(
             child: FluxdoEditor(state: session.editor),
           ),
@@ -142,8 +143,8 @@ void main() {
       );
     }
 
-    final open = find.byIcon(Icons.check_box_outline_blank_rounded);
-    final checked = find.byIcon(Icons.check_box_rounded);
+    final open = find.byIcon(const IconData(0xf632, fontFamily: 'MaterialIcons'));
+    final checked = find.byIcon(const IconData(0xf633, fontFamily: 'MaterialIcons'));
     await hover(tester.getCenter(open), SystemMouseCursors.click);
     await hover(
       tester.getRect(open).centerRight + const Offset(12, 0),
@@ -158,8 +159,8 @@ void main() {
     addTearDown(session.dispose);
     final editor = session.editor;
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: SingleChildScrollView(
             child: FluxdoEditor(state: editor, autofocus: true),
           ),
@@ -176,7 +177,7 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
     await tester.pump();
     expect(find.byType(ListMarkerDot), findsOneWidget);
-    expect(find.byIcon(Icons.check_box_rounded), findsNWidgets(2));
+    expect(find.byIcon(const IconData(0xf633, fontFamily: 'MaterialIcons')), findsNWidgets(2));
     await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
     await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
@@ -184,7 +185,7 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
     await tester.pump();
     expect(find.byType(ListMarkerDot), findsNothing);
-    expect(find.byIcon(Icons.check_box_rounded), findsNothing);
+    expect(find.byIcon(const IconData(0xf633, fontFamily: 'MaterialIcons')), findsNothing);
     expect(const SemanticDocumentCodec().serialize(session.tree), isEmpty);
     expect(tester.takeException(), isNull);
   });
@@ -632,15 +633,15 @@ void main() {
       final editor = session.editor..mode = mode;
       String export() => const SemanticDocumentCodec().serialize(session.tree);
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SingleChildScrollView(child: FluxdoEditor(state: editor)),
           ),
         ),
       );
       await tester.pump();
-      final open = find.byIcon(Icons.check_box_outline_blank_rounded);
-      final done = find.byIcon(Icons.check_box_rounded);
+      final open = find.byIcon(const IconData(0xf632, fontFamily: 'MaterialIcons'));
+      final done = find.byIcon(const IconData(0xf633, fontFamily: 'MaterialIcons'));
       expect(open, findsOneWidget);
       expect(done, findsNWidgets(2));
       expect(find.byType(ListMarkerDot), findsNothing);

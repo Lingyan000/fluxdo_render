@@ -1,6 +1,7 @@
+import '../render_test_app.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 import '../test_text_finders.dart';
 
@@ -10,8 +11,8 @@ void main() {
     final category = '很长的分类名称' * 4;
     final urls = <String>[];
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: Align(
             alignment: Alignment.topLeft,
             child: MediaQuery(
@@ -80,8 +81,8 @@ void main() {
     final author = '很长的显示名' * 6;
     final urls = <String>[];
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: Align(
             alignment: Alignment.topLeft,
             child: MediaQuery(
@@ -108,7 +109,7 @@ void main() {
     );
     expect(tester.takeException(), isNull);
     expect(findRenderedText('在另一个话题中'), findsNothing);
-    expect(find.byType(Divider), findsNothing);
+    expect(find.byWidgetPredicate((w) => w is SizedBox && w.height == 1 && w.child is ColoredBox), findsNothing);
     final floor = find.text('#2');
     final centerY = tester.getCenter(floor).dy;
     expect(tester.getCenter(find.text(author)).dy, closeTo(centerY, 2));
@@ -116,7 +117,7 @@ void main() {
       tester.getCenter(find.byKey(const ValueKey('avatar'))).dy,
       closeTo(centerY, 2),
     );
-    final floorInk = find.ancestor(of: floor, matching: find.byType(InkWell));
+    final floorInk = find.ancestor(of: floor, matching: find.byType(ContentAction));
     final target = tester.getRect(floorInk);
     expect(target.height, lessThan(40));
     expect(
@@ -131,8 +132,8 @@ void main() {
     final urls = <String>[];
     var jumps = 0;
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: FluxdoRender(
             cookedHtml:
                 '<aside class="quote" data-post="12"><blockquote>'

@@ -551,9 +551,9 @@ extension _FluxdoEditorOverlays on _FluxdoEditorState {
           _controller.registry,
         ).endpointAnchors(docSel);
         if (anchors != null) {
-          final controls = Theme.of(context).platform == TargetPlatform.iOS
-              ? cupertinoTextSelectionControls
-              : materialTextSelectionControls;
+          final controls = RenderTheme.of(context).platform == TargetPlatform.iOS
+              ? inlineSelectionControls
+              : contentSelectionControls;
           for (final (type, anchorGlobal, lineHeight) in [
             (
               TextSelectionHandleType.left,
@@ -594,7 +594,7 @@ extension _FluxdoEditorOverlays on _FluxdoEditorState {
       if (caretLocal != null && rootBox is RenderBox && rootBox.attached) {
         final caretGlobal =
             rootBox.localToGlobal(caretLocal.topLeft) & caretLocal.size;
-        final controls = materialTextSelectionControls;
+        final controls = contentSelectionControls;
         const type = TextSelectionHandleType.collapsed;
         final lineHeight = caretGlobal.height;
         final handleAnchor = controls.getHandleAnchor(type, lineHeight);
@@ -854,10 +854,10 @@ extension _FluxdoEditorOverlays on _FluxdoEditorState {
               width: 2.5,
               height: _caretLineHeight,
               decoration: ShapeDecoration(
-                color: Theme.of(ctx).colorScheme.primary,
+                color: RenderTheme.of(ctx).colorScheme.primary,
                 shadows: const [
                   BoxShadow(
-                    color: Colors.black26,
+                    color: RenderSwatches.black26,
                     blurRadius: 3,
                     offset: Offset(0, 1),
                   ),

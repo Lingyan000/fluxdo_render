@@ -5,7 +5,8 @@
 
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../config/render_theme.dart';
+import 'package:flutter/widgets.dart';
 
 import '../flatten/flatten_cache.dart';
 import '../flatten/inline_flattener.dart';
@@ -92,7 +93,7 @@ class _InlineSpanTextState extends State<InlineSpanText> {
   List<InlineNode> _effectiveInlines = const [];
   int _trailingBreaks = 0;
   TextStyle? _keyBaseStyle;
-  ThemeData? _keyThemeRaw;
+  RenderThemeData? _keyThemeRaw;
   FlattenThemeKey? _keyTheme;
   InlineFlattener? _keyFlattener;
   int _keyTotalImages = -1;
@@ -147,7 +148,7 @@ class _InlineSpanTextState extends State<InlineSpanText> {
     _result = null;
   }
 
-  bool _cacheValid(ThemeData theme) {
+  bool _cacheValid(RenderThemeData theme) {
     if (_result == null ||
         !identical(_keyInlines, widget.inlines) ||
         _keyBaseStyle != widget.baseStyle ||
@@ -168,7 +169,7 @@ class _InlineSpanTextState extends State<InlineSpanText> {
   Widget build(BuildContext context) {
     // 无条件读 Theme:注册依赖,主题切换时本 widget 被标脏 → key 变 →
     // 换缓存条目(flatten 同步读色共 3 处:link/inline-code/mention)。
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     if (!_cacheValid(theme)) {
       _releaseResult();
       if (!identical(_keyInlines, widget.inlines)) {

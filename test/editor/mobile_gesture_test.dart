@@ -4,12 +4,14 @@ library;
 
 import 'dart:ui' show GestureSettings;
 
+import '../render_test_app.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind, kLongPressTimeout;
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
+import 'package:fluxdo_render/src/editor/widget/editor_context_bar.dart';
 
 import '../test_text_finders.dart';
 
@@ -24,8 +26,8 @@ Future<(ScrollController, EditorState)> pumpMobile(
   addTearDown(state.dispose);
   final scroll = ScrollController();
   addTearDown(scroll.dispose);
-  await tester.pumpWidget(MaterialApp(
-    home: Scaffold(
+  await tester.pumpWidget(RenderTestApp(
+    home: RenderTestPage(
       body: SingleChildScrollView(
         controller: scroll,
         padding: const EdgeInsets.all(12),
@@ -95,7 +97,7 @@ void main() {
     expect(word.contains(' '), isFalse, reason: '单词粒度: "$word"');
 
     // 动作条出现(系统 AdaptiveTextSelectionToolbar)
-    expect(find.byType(TextSelectionToolbarTextButton), findsWidgets);
+    expect(find.descendant(of: find.byType(EditorSelectionToolbar), matching: find.byType(ContentAction)), findsWidgets);
 
     // 点别处(第二段,远离动作条浮层)落光标 → 触摸选区 UI 收
     final para2 = tester.getRect(find.textContaining('second').first);
@@ -202,7 +204,7 @@ void main() {
     await tester.pump(); // _afterFrame → 动作条
 
     expect(state.selection!.isCollapsed, isTrue, reason: '空白落光标无选区');
-    expect(find.byType(TextSelectionToolbarTextButton), findsWidgets,
+    expect(find.descendant(of: find.byType(EditorSelectionToolbar), matching: find.byType(ContentAction)), findsWidgets,
         reason: 'collapsed 也出动作条(粘贴入口)');
   });
 
@@ -214,7 +216,7 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(state.selection!.isCollapsed, isTrue);
-    expect(find.byType(TextSelectionToolbarTextButton), findsNothing,
+    expect(find.descendant(of: find.byType(EditorSelectionToolbar), matching: find.byType(ContentAction)), findsNothing,
         reason: '普通点击不弹粘贴条');
   });
 

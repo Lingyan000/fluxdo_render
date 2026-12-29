@@ -2,6 +2,7 @@
 /// 主动落盘/语言选项保留/快捷键/窄屏顶栏防溢出）。
 library;
 
+import '../render_test_app.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -12,7 +13,7 @@ import 'package:fluxdo_render/src/editor/model/island_inline_serializer.dart';
 import 'package:fluxdo_render/src/editor/semantic_editor/semantic_editor.dart';
 import 'package:fluxdo_render/src/editor/widget/editor_pending_edit_target.dart';
 import 'package:fluxdo_render/src/editor/widget/editor_table_grid.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 SemanticNode _sectionedTableDoc() => SemanticNode(
   'doc',
@@ -371,8 +372,8 @@ void main() {
       EditorTableContext? currentCtx;
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: ListenableBuilder(
               listenable: session.editor,
               builder: (context, _) {
@@ -453,8 +454,8 @@ void main() {
       addTearDown(session2.dispose);
       EditorTableContext? ctx2;
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: ListenableBuilder(
               listenable: session2.editor,
               builder: (context, _) {
@@ -503,8 +504,8 @@ void main() {
       EditorTableContext? currentCtx;
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: ListenableBuilder(
               listenable: session.editor,
               builder: (context, _) {
@@ -599,8 +600,8 @@ void main() {
       addTearDown(tableNotifier.dispose);
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: ValueListenableBuilder<TableNode>(
               valueListenable: tableNotifier,
               builder: (context, node, _) => EditorTableGrid(
@@ -638,7 +639,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('下方插入行'), findsOneWidget);
 
-      await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+      await tester.pumpWidget(const RenderTestApp(home: RenderTestPage()));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
     });
@@ -654,8 +655,8 @@ void main() {
       );
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: StatefulBuilder(
               builder: (context, setState) => EditorTableGrid(
                 node: current,
@@ -689,8 +690,8 @@ void main() {
       var nodeChangeCount = 0;
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: StatefulBuilder(
               builder: (context, setState) => EditorTableGrid(
                 node: current,
@@ -748,8 +749,8 @@ void main() {
         var exitedCount = 0;
 
         await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
+          RenderTestApp(
+            home: RenderTestPage(
               body: StatefulBuilder(
                 builder: (context, setState) => EditorTableGrid(
                   node: current,
@@ -894,8 +895,8 @@ void main() {
       final committed = <String>[];
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: EditorTableGrid(
               key: gridKey,
               node: _simpleTableNode(),
@@ -928,7 +929,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(EditableText), '不应在dispose提交');
       final countBeforeDispose = committed.length;
-      await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+      await tester.pumpWidget(const RenderTestApp(home: RenderTestPage()));
       await tester.pumpAndSettle();
       expect(committed.length, countBeforeDispose);
       expect(tester.takeException(), isNull);
@@ -939,8 +940,8 @@ void main() {
       bool? disposeCommitResult;
       final lockedCommits = <String>[];
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: _DeactivateCommitHost(
               onDeactivate: () =>
                   disposeCommitResult = lockedTarget?.commitPendingInlineEdit(),
@@ -958,7 +959,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(EditableText), '卸载前同步落盘');
 
-      await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+      await tester.pumpWidget(const RenderTestApp(home: RenderTestPage()));
       await tester.pumpAndSettle();
       expect(disposeCommitResult, isTrue);
       expect(lockedCommits.single, contains('卸载前同步落盘'));
@@ -977,8 +978,8 @@ void main() {
       final commits = <(String, String?)>[];
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: EditorCodeBlock(
               key: codeKey,
               node: const CodeBlockNode(
@@ -1000,7 +1001,7 @@ void main() {
       expect(target.isEditingPendingInline, isTrue);
 
       final codeField = find.byWidgetPredicate(
-        (w) => w is TextField && w.controller?.text == 'print(1)',
+        (w) => w is ContentField && w.controller?.text == 'print(1)',
       );
       await tester.enterText(codeField, 'print(2)');
 
@@ -1013,7 +1014,7 @@ void main() {
       await tester.tap(find.text('print(1)'));
       await tester.pumpAndSettle();
       await tester.enterText(codeField, 'discard_on_dispose');
-      await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+      await tester.pumpWidget(const RenderTestApp(home: RenderTestPage()));
       await tester.pumpAndSettle();
       expect(commits.length, 1);
       expect(tester.takeException(), isNull);
@@ -1024,8 +1025,8 @@ void main() {
       final lockedCommits = <(String, String?)>[];
       bool? lockedRes;
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: _DeactivateCommitHost(
               onDeactivate: () =>
                   lockedRes = lockedTarget?.commitPendingInlineEdit(),
@@ -1047,11 +1048,11 @@ void main() {
       await tester.tap(find.text('old()'));
       await tester.pumpAndSettle();
       final lockedField = find.byWidgetPredicate(
-        (w) => w is TextField && w.controller?.text == 'old()',
+        (w) => w is ContentField && w.controller?.text == 'old()',
       );
       await tester.enterText(lockedField, 'flushed_on_host_dispose()');
 
-      await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+      await tester.pumpWidget(const RenderTestApp(home: RenderTestPage()));
       await tester.pumpAndSettle();
       expect(lockedRes, isTrue);
       expect(lockedCommits.single, ('flushed_on_host_dispose()', 'dart'));
@@ -1074,8 +1075,8 @@ void main() {
       final actions = FluxdoEditorContentActions();
       bool? e2eCommitRes;
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: _DeactivateCommitHost(
               onDeactivate: () =>
                   e2eCommitRes = actions.commitPendingInlineEdits(),
@@ -1096,12 +1097,12 @@ void main() {
       await tester.tap(find.text('before()'));
       await tester.pumpAndSettle();
       final e2eField = find.byWidgetPredicate(
-        (w) => w is TextField && w.controller?.text == 'before()',
+        (w) => w is ContentField && w.controller?.text == 'before()',
       );
       await tester.enterText(e2eField, 'after()');
       expect(actions.hasActivePendingInlineEdit, isTrue);
 
-      await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+      await tester.pumpWidget(const RenderTestApp(home: RenderTestPage()));
       await tester.pumpAndSettle();
       expect(e2eCommitRes, isTrue);
       expect(
@@ -1123,8 +1124,8 @@ void main() {
       final commits = <(String, String?)>[];
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: Column(
               children: [
                 const Text('外部区域'),
@@ -1144,7 +1145,7 @@ void main() {
       await tester.tap(find.text('v2'));
       await tester.pumpAndSettle();
       final codeField = find.byWidgetPredicate(
-        (w) => w is TextField && w.controller?.text == 'v2',
+        (w) => w is ContentField && w.controller?.text == 'v2',
       );
       await tester.enterText(codeField, '脏草稿');
 
@@ -1156,7 +1157,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.byType(TextField), findsNothing);
+      expect(find.byType(ContentField), findsNothing);
       expect(find.text('v1'), findsOneWidget);
       expect(find.text('PYTHON'), findsOneWidget);
 
@@ -1181,8 +1182,8 @@ void main() {
       addTearDown(nodeNotifier.dispose);
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: Column(
               children: [
                 const Text('外部'),
@@ -1210,7 +1211,7 @@ void main() {
       await tester.tap(find.text('x = 1'));
       await tester.pumpAndSettle();
       final langField = find.byWidgetPredicate(
-        (w) => w is TextField && w.controller?.text == 'dart',
+        (w) => w is ContentField && w.controller?.text == 'dart',
       );
       expect(langField, findsOneWidget);
 
@@ -1224,7 +1225,7 @@ void main() {
       await tester.tap(find.text('x = 1'));
       await tester.pumpAndSettle();
       final langField2 = find.byWidgetPredicate(
-        (w) => w is TextField && w.controller?.text == 'python',
+        (w) => w is ContentField && w.controller?.text == 'python',
       );
       await tester.enterText(langField2, '');
       await tester.testTextInput.receiveAction(TextInputAction.done);
@@ -1241,7 +1242,7 @@ void main() {
       await tester.tap(find.text('x = 1'));
       await tester.pumpAndSettle();
       final langField3 = find.byWidgetPredicate(
-        (w) => w is TextField && w.controller?.text == 'dart',
+        (w) => w is ContentField && w.controller?.text == 'dart',
       );
       await tester.enterText(langField3, '');
       await tester.testTextInput.receiveAction(TextInputAction.done);
@@ -1308,8 +1309,8 @@ void main() {
       final commits = <(String, String?)>[];
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: Focus(
               onKeyEvent: (node, event) {
                 if (event is KeyDownEvent &&
@@ -1336,23 +1337,23 @@ void main() {
       await tester.tap(find.text('line1\nline2'));
       await tester.pumpAndSettle();
       final langFieldFinder = find.byWidgetPredicate(
-        (w) => w is TextField && w.controller?.text == 'dart',
+        (w) => w is ContentField && w.controller?.text == 'dart',
       );
       await tester.tap(langFieldFinder);
       await tester.pump();
       await tester.enterText(langFieldFinder, 'rust');
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
-      expect(find.byType(TextField), findsNothing);
+      expect(find.byType(ContentField), findsNothing);
       expect(outerEscCount, 0, reason: 'Esc 必须被代码块吞掉不冒泡到外层');
       expect(commits, isEmpty);
 
       // 2) 进入编辑态测试单光标 Tab、多行选区 Tab 与 Shift+Tab
       await tester.tap(find.text('line1\nline2'));
       await tester.pumpAndSettle();
-      final codeField = tester.widget<TextField>(
+      final codeField = tester.widget<ContentField>(
         find.byWidgetPredicate(
-          (w) => w is TextField && w.controller?.text == 'line1\nline2',
+          (w) => w is ContentField && w.controller?.text == 'line1\nline2',
         ),
       );
       final ctrl = codeField.controller!;
@@ -1401,7 +1402,7 @@ void main() {
 
       expect(commits.single, ('  line1\nline2', 'dart'));
       expect(exitedCount, 1);
-      expect(find.byType(TextField), findsNothing);
+      expect(find.byType(ContentField), findsNothing);
     });
 
     testWidgets('P2-08: 窄屏 + AI 徽章 + 菜单编辑态 0 溢出；仅桌面宽屏显示 Esc 提示', (
@@ -1414,8 +1415,8 @@ void main() {
 
       Future<void> pumpWithWidth(double width) async {
         await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
+          RenderTestApp(
+            home: RenderTestPage(
               body: Center(
                 child: SizedBox(
                   width: width,

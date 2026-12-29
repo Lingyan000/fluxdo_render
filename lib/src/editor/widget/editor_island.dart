@@ -17,7 +17,9 @@
 /// EditorImageGrid(经 [contentOverride] 注入),此处不再有 grid 专属逻辑。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../../config/render_theme.dart';
+import '../../config/content_controls.dart';
+import 'package:flutter/widgets.dart';
 
 import '../../node/node.dart';
 import '../../render/node_factory.dart';
@@ -128,7 +130,7 @@ class _EditorIslandState extends State<EditorIsland> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final scheme = RenderTheme.of(context).colorScheme;
 
     Widget content =
         widget.contentOverride ??
@@ -154,7 +156,7 @@ class _EditorIslandState extends State<EditorIsland> {
           content,
           Text(
             '当前区域大小 = 0',
-            style: Theme.of(
+            style: RenderTheme.of(
               context,
             ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
           ),
@@ -171,8 +173,8 @@ class _EditorIslandState extends State<EditorIsland> {
     content = DecoratedBox(
       decoration: ShapeDecoration(color: widget.selected
             ? scheme.primary.withValues(alpha: 0.08)
-            : Colors.transparent,shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(6), side: BorderSide(
-          color: widget.selected ? scheme.primary : Colors.transparent,
+            : RenderSwatches.transparent,shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(6), side: BorderSide(
+          color: widget.selected ? scheme.primary : RenderSwatches.transparent,
           width: 2,
         ),),),
       child: Padding(padding: const EdgeInsets.all(2), child: content),
@@ -258,11 +260,11 @@ class EditorImageScaleBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final scheme = RenderTheme.of(context).colorScheme;
     return DecoratedBox(
       decoration: ShapeDecoration(color: scheme.surfaceContainerLow,shadows: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.10),
+            color: RenderSwatches.black.withValues(alpha: 0.10),
             blurRadius: 8,
             offset: const Offset(0, 2),
           ),
@@ -294,17 +296,17 @@ class _ScalePill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final scheme = RenderTheme.of(context).colorScheme;
     // Listener 原始指针事件,不进手势竞技场:源码预览的图片外层可能有
     // 查看器 tap 手势,原始 down 即触发零等待。InkWell 仅留视觉水波。
     return Listener(
       onPointerDown: onTap == null ? null : (_) => onTap!(),
-      child: InkWell(
+      child: ContentAction(
         onTap: onTap == null ? null : () {},
-        customBorder: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(6)),
+        shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(6)),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-          decoration: ShapeDecoration(color: active ? scheme.primary : Colors.transparent,shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(6), ),),
+          decoration: ShapeDecoration(color: active ? scheme.primary : RenderSwatches.transparent,shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(6), ),),
           child: Text(
             label,
             style: TextStyle(
@@ -328,7 +330,7 @@ class _InsertParagraphHandle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final scheme = RenderTheme.of(context).colorScheme;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
@@ -340,7 +342,7 @@ class _InsertParagraphHandle extends StatelessWidget {
           alignment: Alignment.center,
           decoration: ShapeDecoration(color: scheme.primary,shadows: const [
               BoxShadow(
-                color: Colors.black26,
+                color: RenderSwatches.black26,
                 blurRadius: 4,
                 offset: Offset(0, 1),
               ),

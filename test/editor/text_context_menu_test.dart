@@ -1,8 +1,9 @@
+import '../render_test_app.dart';
 import 'package:flutter/gestures.dart'
     show PointerDeviceKind, kSecondaryMouseButton;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 import '../test_text_finders.dart';
 
@@ -16,8 +17,8 @@ void main() {
     final positions = <Offset>[];
     final objects = <EditorObjectTarget>[];
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: SingleChildScrollView(
             child: FluxdoEditor(
               state: state,

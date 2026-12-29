@@ -1,4 +1,5 @@
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
@@ -99,8 +100,8 @@ Future<_Platform> _mount(
 ) async {
   addTearDown(session.dispose);
   await tester.pumpWidget(
-    MaterialApp(
-      home: Scaffold(
+    RenderTestApp(
+      home: RenderTestPage(
         body: SingleChildScrollView(
           padding: const EdgeInsets.all(16),
           child: FluxdoEditor(state: session.editor, autofocus: true),

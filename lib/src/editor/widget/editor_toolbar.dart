@@ -6,7 +6,9 @@
 /// 光标就没了 —— M1 踩过的坑)。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../../config/render_theme.dart';
+import '../../config/content_controls.dart';
+import 'package:flutter/widgets.dart';
 
 import '../../config/render_icons.dart';
 import '../model/editable_text_content.dart';
@@ -178,26 +180,19 @@ class _MarkButtonState extends State<_MarkButton> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final scheme = RenderTheme.of(context).colorScheme;
     final child = widget.icon != null
         ? RenderIcon(widget.icon!, size: 18, plain: true)
         : Text(widget.label!,
             style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600));
-    return Tooltip(
+    return ContentTooltip(
       message: widget.tooltip,
-      child: IconButton(
+      child: ContentButton(
         focusNode: _focus,
         onPressed: widget.onPressed,
         icon: child,
         isSelected: widget.active,
-        style: IconButton.styleFrom(
-          minimumSize: const Size(34, 34),
-          padding: EdgeInsets.zero,
-          backgroundColor:
-              widget.active ? scheme.primaryContainer : null,
-          foregroundColor:
-              widget.active ? scheme.onPrimaryContainer : scheme.onSurface,
-        ),
+        minimumSize: const Size(34, 34), padding: EdgeInsets.zero, backgroundColor: widget.active ? scheme.primaryContainer : null, foregroundColor: widget.active ? scheme.onPrimaryContainer : scheme.onSurface,
       ),
     );
   }

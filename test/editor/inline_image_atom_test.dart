@@ -2,7 +2,8 @@
 /// 写回、投影宽 1(图后打字光标坐标正确)、行高不被 strut 压制。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
@@ -136,8 +137,8 @@ void main() {
       ),
     ]);
     addTearDown(s.dispose);
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: SingleChildScrollView(
           child: FluxdoEditor(
             state: s,

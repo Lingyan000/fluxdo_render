@@ -1,11 +1,12 @@
 import 'dart:math' as math;
 import 'dart:ui' show GestureSettings;
 
+import '../render_test_app.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
 import 'package:fluxdo_render/src/editor/widget/editor_context_bar.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 /// 模拟项目页面级 `DirectionalHorizontalDragGestureRecognizer`（20dp 水平门槛 +
 /// 2.5 倍方向比，纵向先过设备 touchSlop 退出竞争），供子模块独立回归测试。
@@ -114,8 +115,8 @@ void main() {
         var outerDx = 0.0;
 
         await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
+          RenderTestApp(
+            home: RenderTestPage(
               body: Builder(
                 builder: (ctx) => RawGestureDetector(
                   behavior: HitTestBehavior.translucent,
@@ -256,8 +257,8 @@ void main() {
         });
 
         await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
+          RenderTestApp(
+            home: RenderTestPage(
               body: Padding(
                 padding: const EdgeInsets.all(24),
                 child: FluxdoEditor(state: state, focusNode: focus),
@@ -277,7 +278,7 @@ void main() {
         expect(focus.hasPrimaryFocus, isTrue);
         expect(state.selection!.isCollapsed, isTrue);
         expect(state.selection!.extent.offset, 5);
-        expect(find.byType(AdaptiveTextSelectionToolbar), findsNothing);
+        expect(find.byType(EditorSelectionToolbar), findsNothing);
 
         // 等待超过双击窗口，再次点击同一单词内（仍会吸附到 offset=5）→ 唤出折叠动作条
         await tester.pump(const Duration(milliseconds: 500));
@@ -288,7 +289,7 @@ void main() {
         await tester.pump();
         await tester.pump();
 
-        expect(find.byType(AdaptiveTextSelectionToolbar), findsOneWidget);
+        expect(find.byType(EditorSelectionToolbar), findsOneWidget);
 
         // 再次点击同位置 → 切回隐藏
         await tester.pump(const Duration(milliseconds: 500));
@@ -299,7 +300,7 @@ void main() {
         await tester.pump();
         await tester.pump();
 
-        expect(find.byType(AdaptiveTextSelectionToolbar), findsNothing);
+        expect(find.byType(EditorSelectionToolbar), findsNothing);
       },
     );
   });
@@ -327,8 +328,8 @@ void main() {
         });
 
         await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
+          RenderTestApp(
+            home: RenderTestPage(
               resizeToAvoidBottomInset: false,
               body: SingleChildScrollView(
                 controller: scroll,
@@ -468,8 +469,8 @@ void main() {
         });
 
         await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
+          RenderTestApp(
+            home: RenderTestPage(
               resizeToAvoidBottomInset: false,
               body: SingleChildScrollView(
                 controller: scroll,
@@ -492,7 +493,7 @@ void main() {
         await tester.pump();
         await tester.pump();
 
-        final barFinder = find.byType(AdaptiveTextSelectionToolbar);
+        final barFinder = find.byType(EditorSelectionToolbar);
         expect(barFinder, findsOneWidget);
         final firstElement = tester.element(barFinder);
 
@@ -536,8 +537,8 @@ void main() {
 
         late BuildContext capturedCtx;
         await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
+          RenderTestApp(
+            home: RenderTestPage(
               body: Builder(
                 builder: (ctx) {
                   capturedCtx = ctx;
@@ -564,15 +565,15 @@ void main() {
         );
         await tester.pump();
 
-        final toolbar = tester.widget<AdaptiveTextSelectionToolbar>(
-          find.byType(AdaptiveTextSelectionToolbar),
+        final toolbar = tester.widget<EditorSelectionToolbar>(
+          find.byType(EditorSelectionToolbar),
         );
         // safeBottom = 800 - max(300, 34) = 500; maxAnchorY = 500 - 44 = 456
         // 若按旧代码双重扣减会变成 800 - 300 - 34 - 44 = 422
         expect(toolbar.anchors.primaryAnchor.dy, closeTo(456.0, 0.5));
 
         final elBefore = tester.element(
-          find.byType(AdaptiveTextSelectionToolbar),
+          find.byType(EditorSelectionToolbar),
         );
         bar.show(
           selectionBounds: const Rect.fromLTWH(120, 200, 80, 20),
@@ -586,7 +587,7 @@ void main() {
         await tester.pump();
         expect(
           identical(
-            tester.element(find.byType(AdaptiveTextSelectionToolbar)),
+            tester.element(find.byType(EditorSelectionToolbar)),
             elBefore,
           ),
           isTrue,
@@ -595,7 +596,7 @@ void main() {
         bar.hide();
         await tester.pump();
         expect(bar.isShowing, isFalse);
-        expect(find.byType(AdaptiveTextSelectionToolbar), findsNothing);
+        expect(find.byType(EditorSelectionToolbar), findsNothing);
       },
     );
   });

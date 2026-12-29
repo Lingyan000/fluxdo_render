@@ -6,6 +6,7 @@
 /// - WP4：行内代码边界 2px 内/外侧双态光标偏置。
 library;
 
+import '../render_test_app.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -15,7 +16,7 @@ import 'package:fluxdo_render/fluxdo_render.dart';
 import 'package:fluxdo_render/src/editor/widget/editable_paragraph.dart';
 import 'package:fluxdo_render/src/editor/widget/editor_caret.dart';
 import 'package:fluxdo_render/src/editor/widget/editor_table_grid.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 TableNode _tableNode({
   List<List<String>> rows = const [
@@ -79,8 +80,8 @@ void main() {
       });
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SingleChildScrollView(
               child: FluxdoEditor(
                 state: state,
@@ -101,9 +102,9 @@ void main() {
       // 1) 点代码块进编辑态，在首行按 ↑ → 退出到上方既有段落末尾并聚焦主编辑器
       await tester.tap(find.text('line1\nline2'));
       await tester.pumpAndSettle();
-      final codeField = tester.widget<TextField>(
+      final codeField = tester.widget<ContentField>(
         find.byWidgetPredicate(
-          (w) => w is TextField && w.controller?.text == 'line1\nline2',
+          (w) => w is ContentField && w.controller?.text == 'line1\nline2',
         ),
       );
       codeField.controller!.selection = const TextSelection.collapsed(
@@ -112,7 +113,7 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
       await tester.pumpAndSettle();
 
-      expect(find.byType(TextField), findsNothing);
+      expect(find.byType(ContentField), findsNothing);
       expect(focus.hasPrimaryFocus, isTrue);
       expect(
         state.selection,
@@ -125,18 +126,18 @@ void main() {
       await tester.tap(find.text('line1\nline2'));
       await tester.pumpAndSettle();
       final codeField2Finder = find.byWidgetPredicate(
-        (w) => w is TextField && w.controller?.text == 'line1\nline2',
+        (w) => w is ContentField && w.controller?.text == 'line1\nline2',
       );
       await tester.enterText(codeField2Finder, 'line1\nline2_mod');
       final codeField2Updated = find.byWidgetPredicate(
-        (w) => w is TextField && w.controller?.text == 'line1\nline2_mod',
+        (w) => w is ContentField && w.controller?.text == 'line1\nline2_mod',
       );
-      final ctrl2 = tester.widget<TextField>(codeField2Updated).controller!;
+      final ctrl2 = tester.widget<ContentField>(codeField2Updated).controller!;
       ctrl2.selection = TextSelection.collapsed(offset: ctrl2.text.length);
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await tester.pumpAndSettle();
 
-      expect(find.byType(TextField), findsNothing);
+      expect(find.byType(ContentField), findsNothing);
       expect(focus.hasPrimaryFocus, isTrue);
       expect(
         ((state.blocks[1] as IslandBlock).node as CodeBlockNode).code,
@@ -159,7 +160,7 @@ void main() {
       await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
       await tester.pumpAndSettle();
 
-      expect(find.byType(TextField), findsNothing);
+      expect(find.byType(ContentField), findsNothing);
       expect(focus.hasPrimaryFocus, isTrue);
       expect(state.blocks.length, 3);
       expect(
@@ -184,8 +185,8 @@ void main() {
       });
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SingleChildScrollView(
               child: FluxdoEditor(
                 state: state,
@@ -207,15 +208,15 @@ void main() {
       await tester.pumpAndSettle();
 
       final codeFinder = find.byWidgetPredicate(
-        (w) => w is TextField && w.controller?.text == 'print(1)',
+        (w) => w is ContentField && w.controller?.text == 'print(1)',
       );
-      final ctrl = tester.widget<TextField>(codeFinder).controller!;
+      final ctrl = tester.widget<ContentField>(codeFinder).controller!;
 
       // 普通非空行末尾按第 1 次 Enter 不应提前退出
       ctrl.selection = TextSelection.collapsed(offset: ctrl.text.length);
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pump();
-      expect(find.byType(TextField), findsNWidgets(2), reason: '首次回车留在代码框内');
+      expect(find.byType(ContentField), findsNWidgets(2), reason: '首次回车留在代码框内');
 
       // 模拟末尾连续空行（双回车/多空行），光标在文末再按 Enter 应裁尾空行并退出
       ctrl.value = const TextEditingValue(
@@ -225,7 +226,7 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
 
-      expect(find.byType(TextField), findsNothing);
+      expect(find.byType(ContentField), findsNothing);
       expect(focus.hasPrimaryFocus, isTrue);
       expect(
         ((state.blocks[0] as IslandBlock).node as CodeBlockNode).code,
@@ -248,8 +249,8 @@ void main() {
       // 1) 组件级验证：聚焦上报非空 Rect，失焦/退出上报 null
       final reported = <Rect?>[];
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: Column(
               children: [
                 const Text('外部区域'),
@@ -308,7 +309,7 @@ void main() {
       var viewInsetsBottom = 0.0;
       late StateSetter setHostState;
       await tester.pumpWidget(
-        MaterialApp(
+        RenderTestApp(
           home: StatefulBuilder(
             builder: (context, setState) {
               setHostState = setState;
@@ -317,7 +318,7 @@ void main() {
                 data: mq.copyWith(
                   viewInsets: EdgeInsets.only(bottom: viewInsetsBottom),
                 ),
-                child: Scaffold(
+                child: RenderTestPage(
                   resizeToAvoidBottomInset: false,
                   body: SizedBox(
                     height: 500,
@@ -370,8 +371,8 @@ void main() {
       });
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SingleChildScrollView(
               child: FluxdoEditor(
                 state: state,
@@ -445,8 +446,8 @@ void main() {
       var exitUp = 0;
       var exitDown = 0;
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: EditorTableGrid(
               node: _tableNode(
                 rows: const [
@@ -555,8 +556,8 @@ void main() {
       });
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SingleChildScrollView(
               child: FluxdoEditor(state: state, focusNode: focus),
             ),
@@ -691,8 +692,8 @@ void main() {
       });
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: FluxdoEditor(state: state, focusNode: focus),
           ),
         ),
@@ -870,8 +871,8 @@ void main() {
       });
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: FluxdoEditor(state: state, focusNode: focus),
           ),
         ),
@@ -990,8 +991,8 @@ void main() {
       });
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SizedBox(
               height: 300,
               child: SingleChildScrollView(
@@ -1059,8 +1060,8 @@ void main() {
       });
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: FluxdoEditor(state: state, focusNode: focus),
           ),
         ),

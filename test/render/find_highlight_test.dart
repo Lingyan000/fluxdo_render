@@ -1,8 +1,9 @@
+import '../render_test_app.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
 import 'package:fluxdo_render/src/render/find_highlight.dart';
 import 'package:fluxdo_render/src/selection/projection.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 void main() {
   RenderTextProjection projection(List<(ProjectionKind, String, int)> parts) {
@@ -59,11 +60,11 @@ void main() {
 
   Future<void> pump(WidgetTester tester, List<String> terms) =>
       tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: FluxdoFindHighlight(
               terms: terms,
-              color: Colors.amber,
+              color: RenderSwatches.amber,
               child: const FluxdoRender(
                 cookedHtml: '<p>一直用 Fedora</p><p>别的段落</p>',
               ),

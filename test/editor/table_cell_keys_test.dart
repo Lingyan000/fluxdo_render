@@ -2,8 +2,9 @@
 /// 不能被编辑器 Focus.onKeyEvent 拦走(症状:只能覆盖不能删改)。
 library;
 
+import '../render_test_app.dart';
 import 'package:flutter/gestures.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/editor/model/doc_converter.dart';
@@ -19,7 +20,7 @@ void main() {
     final state = EditorState(blocks: blocks);
     addTearDown(state.dispose);
     String? submitted;
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SingleChildScrollView(
+    await tester.pumpWidget(RenderTestApp(home: RenderTestPage(body: SingleChildScrollView(
       child: FluxdoEditor(state: state, onTableEdited: (_, md) => submitted = md),
     ))));
     await tester.tap(find.text('A'));
@@ -49,7 +50,7 @@ void main() {
       () => 'e_${n++}'));
     addTearDown(state.dispose);
     state.requestIslandEdit(state.blocks[1].id);
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SingleChildScrollView(
+    await tester.pumpWidget(RenderTestApp(home: RenderTestPage(body: SingleChildScrollView(
       child: FluxdoEditor(state: state, onTableEdited: (_, _) {}),
     ))));
     await tester.pump();
@@ -70,8 +71,8 @@ void main() {
             () => 'e_${n++}'));
     addTearDown(state.dispose);
     String? edited;
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: SingleChildScrollView(
           child: FluxdoEditor(
             state: state,
@@ -126,8 +127,8 @@ void main() {
                 '<div class="md-table"><table><tbody><tr><td>A</td></tr></tbody></table></div>'),
             () => 'e_${n++}'));
     addTearDown(state.dispose);
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: SingleChildScrollView(
           child: FluxdoEditor(state: state, onTableEdited: (i, m) {}),
         ),
@@ -162,8 +163,8 @@ void main() {
                 '<div class="md-table"><table><tbody><tr><td>CELL</td></tr></tbody></table></div>'),
             () => 'e_${n++}'));
     addTearDown(state.dispose);
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: SingleChildScrollView(
           child: FluxdoEditor(state: state, onTableEdited: (i, m) {}),
         ),
@@ -206,8 +207,8 @@ void main() {
                 '<div class="md-table"><table><tbody><tr><td>T</td></tr></tbody></table></div>'),
             () => 'e_${n++}'));
     addTearDown(state.dispose);
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: SingleChildScrollView(
           child: FluxdoEditor(state: state, onTableEdited: (i, m) {}),
         ),
@@ -222,7 +223,7 @@ void main() {
     await tester.pump();
     await gesture.moveTo(tester.getCenter(find.text('T')));
     await tester.pump();
-    final handle = find.byIcon(Icons.drag_indicator);
+    final handle = find.byIcon(const IconData(0xe207, fontFamily: 'MaterialIcons'));
     expect(handle, findsOneWidget, reason: 'hover 应显选择柄');
 
     // 点柄整选
@@ -251,8 +252,8 @@ void main() {
                 '<div class="md-table"><table><tbody><tr><td>A</td><td>B</td></tr></tbody></table></div>'),
             () => 'e_${n++}'));
     addTearDown(state.dispose);
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: SingleChildScrollView(
           child: FluxdoEditor(
             state: state,
@@ -305,8 +306,8 @@ void main() {
     expect(state.hasPendingIslandEdit, isTrue);
 
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: SingleChildScrollView(
             child: FluxdoEditor(
               state: state,
@@ -367,8 +368,8 @@ void main() {
     state.requestIslandEdit(codeId);
 
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: SingleChildScrollView(
             child: FluxdoEditor(
               state: state,

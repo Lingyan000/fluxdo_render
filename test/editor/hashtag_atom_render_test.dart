@@ -2,7 +2,8 @@
 /// 整个编辑区糊成一块底色(真机症状:选了个标签,正文变成一大块灰)。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
 import 'package:fluxdo_render/src/editor/widget/editable_paragraph.dart';
@@ -23,8 +24,8 @@ void main() {
     final state = EditorState(blocks: [TextBlock(id: 'e_0', content: content)]);
     addTearDown(state.dispose);
 
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: SizedBox(
           width: 600,
           child: FluxdoEditor(

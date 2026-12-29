@@ -6,7 +6,8 @@
 /// InheritedElement dependents 清理时序炸 '_dependents.isEmpty'(红屏)。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/editor/model/doc_converter.dart';
 import 'package:fluxdo_render/src/editor/model/editor_state.dart';
@@ -28,8 +29,8 @@ void main() {
         '<hr>'
         '<p>尾</p>');
     addTearDown(state.dispose);
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: SingleChildScrollView(child: FluxdoEditor(state: state)),
       ),
     ));
@@ -58,8 +59,8 @@ void main() {
   testWidgets('壳消失后其余块 Element 复用', (tester) async {
     final state = fromHtml('<blockquote><p>引</p></blockquote><hr><p>尾</p>');
     addTearDown(state.dispose);
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: SingleChildScrollView(child: FluxdoEditor(state: state)),
       ),
     ));

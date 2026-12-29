@@ -11,7 +11,10 @@ library;
 
 export 'src/chunk/html_chunk.dart';
 export 'src/chunk/html_chunker.dart';
+export 'src/config/content_controls.dart'
+    show ContentHost, ContentControl, ContentTooltip, ContentAction, ContentButton, ContentProgress, ContentChoice, ContentField, EditorMenu, EditorMenuItem, EditorPrompt;
 export 'src/config/render_config.dart';
+export 'src/config/render_theme.dart';
 export 'src/config/render_icons.dart'
     show FluxdoRenderGlyph, FluxdoRenderIconBuilder, FluxdoRenderIcons;
 export 'src/config/render_palette.dart';
@@ -69,6 +72,7 @@ export 'src/selection/block_text_geometry.dart' show BlockTextGeometry;
 export 'src/selection/selection_coordinator.dart' show SelectionCoordinator;
 export 'src/selection/selection_data.dart';
 export 'src/selection/selection_scope.dart' show SelectionScope;
+export 'src/selection/selection_toolbar.dart' show ContentSelectionPresentation;
 export 'src/selection/selection_viewport_insets.dart'
     show SelectionViewportInsetsScope;
 export 'src/widget/fluxdo_render.dart';

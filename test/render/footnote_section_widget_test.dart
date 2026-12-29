@@ -1,13 +1,15 @@
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fluxdo_render/src/config/content_controls.dart';
 import 'package:fluxdo_render/src/node/node.dart';
 import 'package:fluxdo_render/src/render/node_factory.dart';
 import 'package:fluxdo_render/src/widget/fluxdo_render.dart';
 
 import '../test_text_finders.dart';
 
-Widget _wrap(Widget child) => MaterialApp(
-  home: Scaffold(body: SingleChildScrollView(child: child)),
+Widget _wrap(Widget child) => RenderTestApp(
+  home: RenderTestPage(body: SingleChildScrollView(child: child)),
 );
 
 void main() {
@@ -133,6 +135,6 @@ void main() {
     );
     expect(findRenderedText('1.'), findsNothing);
     // 无文本、无分隔线内容
-    expect(find.byType(InkWell), findsNothing);
+    expect(find.byType(ContentAction), findsNothing);
   });
 }

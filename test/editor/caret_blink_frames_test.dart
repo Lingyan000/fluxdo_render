@@ -1,4 +1,5 @@
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/editor/widget/editor_caret.dart';
 import 'package:fluxdo_render/src/render/frame_aligned_wakeup.dart';
@@ -36,7 +37,7 @@ void main() {
       var frameTime = Duration.zero;
       tester.binding.addPersistentFrameCallback((ts) => frameTime = ts);
       await tester.pumpWidget(
-        const MaterialApp(
+        const RenderTestApp(
           home: Stack(
             children: [
               EditorCaret(

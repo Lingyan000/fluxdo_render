@@ -3,7 +3,7 @@
 /// kTextPlain 纯文本路径,内容不丢。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
@@ -27,8 +27,8 @@ Future<EditorState> pumpEditor(
 
   final state = EditorState.fromTexts(['start']);
   addTearDown(state.dispose);
-  await tester.pumpWidget(MaterialApp(
-    home: Scaffold(
+  await tester.pumpWidget(RenderTestApp(
+    home: RenderTestPage(
       body: FluxdoEditor(
         state: state,
         autofocus: true,

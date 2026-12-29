@@ -2,7 +2,8 @@
 /// 中/尾片无标题、连续装饰(左条+主色背景每片都画),仅尾片有下圆角。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/node/node.dart';
 import 'package:fluxdo_render/src/render/node_factory.dart';
@@ -16,8 +17,8 @@ void main() {
     String? title,
   }) async {
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: Builder(
             builder: (ctx) => NodeFactory().buildCallout(
               ctx,

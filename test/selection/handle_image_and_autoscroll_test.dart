@@ -9,6 +9,7 @@ library;
 
 import 'dart:ui' show GestureSettings;
 
+import '../render_test_app.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -17,7 +18,7 @@ import 'package:fluxdo_render/src/selection/hit_tester.dart';
 import 'package:fluxdo_render/src/selection/selection_geometry.dart';
 import 'package:fluxdo_render/src/selection/selection_range.dart';
 import 'package:fluxdo_render/src/selection/selection_registry.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 import '../test_text_finders.dart';
 
@@ -67,8 +68,8 @@ void main() {
       addTearDown(tester.view.resetGestureSettings);
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SingleChildScrollView(
               padding: const EdgeInsets.all(16),
               child: FluxdoRender(
@@ -80,7 +81,7 @@ void main() {
                 imageContentBuilder: (_, _, _) => const SizedBox(
                   width: 358,
                   height: 360,
-                  child: ColoredBox(color: Colors.grey),
+                  child: ColoredBox(color: RenderSwatches.grey),
                 ),
                 onQuoteRequest: (_) {},
               ),
@@ -188,8 +189,8 @@ void main() {
       );
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SingleChildScrollView(
               padding: const EdgeInsets.all(16),
               child: FluxdoRender(
@@ -215,12 +216,12 @@ void main() {
                 imageContentBuilder: (_, _, _) => const SizedBox(
                   width: 300,
                   height: 220,
-                  child: ColoredBox(color: Colors.grey),
+                  child: ColoredBox(color: RenderSwatches.grey),
                 ),
                 imageGridBuilder: (_, _) => const SizedBox(
                   width: 358,
                   height: 200,
-                  child: ColoredBox(color: Colors.blueGrey),
+                  child: ColoredBox(color: RenderSwatches.blueGrey),
                 ),
                 onQuoteRequest: (_) {},
               ),
@@ -332,9 +333,9 @@ void main() {
       ).join();
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            appBar: AppBar(title: const Text('Topic')),
+        RenderTestApp(
+          home: RenderTestPage(
+            appBar: SizedBox(height: 56, child: const Text('Topic')),
             body: Stack(
               children: [
                 SelectionViewportInsetsScope(
@@ -480,8 +481,8 @@ void main() {
       const scopeId = 'long-post-handle-autoscroll-keepalive';
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: ListView.builder(
               controller: scroll,
               scrollCacheExtent: const ScrollCacheExtent.pixels(150),
@@ -603,9 +604,9 @@ void main() {
       ).join();
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            appBar: AppBar(title: const Text('Topic')),
+        RenderTestApp(
+          home: RenderTestPage(
+            appBar: SizedBox(height: 56, child: const Text('Topic')),
             body: Stack(
               children: [
                 SelectionViewportInsetsScope(
@@ -790,8 +791,8 @@ void main() {
       const chunkCount = 6;
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: ListView.builder(
               controller: scroll,
               scrollCacheExtent: const ScrollCacheExtent.pixels(150),

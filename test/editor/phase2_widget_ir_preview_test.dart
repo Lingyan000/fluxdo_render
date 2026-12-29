@@ -3,7 +3,7 @@ library;
 
 import 'dart:async' show Completer;
 
-import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoTextMagnifier;
+import '../render_test_app.dart';
 import 'package:flutter/gestures.dart'
     show PointerDeviceKind, kLongPressTimeout;
 import 'package:flutter/rendering.dart' show RenderParagraph;
@@ -12,10 +12,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
 import 'package:fluxdo_render/src/editor/widget/editable_paragraph.dart';
-import 'package:fluxdo_render/src/editor/widget/editor_container_shell.dart';
 import 'package:fluxdo_render/src/render/list_item_layout.dart'
     show ListMarkerDot;
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
+import 'package:fluxdo_render/src/selection/selection_magnifier.dart';
 
 const TextStyle _kTestStyle = TextStyle(fontSize: 14, height: 1.5);
 
@@ -24,8 +24,8 @@ Widget _wrapEditor(
   EdgeInsets padding = const EdgeInsets.all(24),
   ScrollController? scrollController,
 }) {
-  return MaterialApp(
-    home: Scaffold(
+  return RenderTestApp(
+    home: RenderTestPage(
       body: SingleChildScrollView(
         controller: scrollController,
         padding: padding,
@@ -302,7 +302,7 @@ void main() {
       expect(olMarker, findsOneWidget);
       final olText = tester.widget<Text>(olMarker);
       expect(olText.data, '1.');
-      final scheme = Theme.of(tester.element(olMarker)).colorScheme;
+      final scheme = RenderTheme.of(tester.element(olMarker)).colorScheme;
       expect(olText.style?.color, scheme.outline);
       expect(tester.getTopLeft(olRich.first).dx, olBaseDx);
     });
@@ -1019,7 +1019,7 @@ void main() {
         );
         final initialOffset = state.selection!.extent.offset;
         expect(
-          find.byType(CupertinoTextMagnifier),
+          find.byType(InlineMagnifier),
           findsOneWidget,
           reason: 'iOS 长按开始必须立刻弹出放大镜，不等待拖动',
         );
@@ -1029,13 +1029,13 @@ void main() {
         await tester.pump(const Duration(milliseconds: 32));
         expect(state.selection!.isCollapsed, isTrue);
         expect(state.selection!.extent.offset, greaterThan(initialOffset));
-        expect(find.byType(CupertinoTextMagnifier), findsOneWidget);
+        expect(find.byType(InlineMagnifier), findsOneWidget);
 
         // 松手：放大镜隐藏
         await gesture.up();
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 200));
-        expect(find.byType(CupertinoTextMagnifier), findsNothing);
+        expect(find.byType(InlineMagnifier), findsNothing);
       },
     );
 
@@ -1300,7 +1300,7 @@ void main() {
       await tester.enterText(
         find.descendant(
           of: find.byKey(kPreviewSourceTextFieldKey),
-          matching: find.byType(TextField),
+          matching: find.byType(ContentField),
         ),
         '\$\$\na^2 + b^2 = c^2\n\$\$',
       );
@@ -1329,10 +1329,10 @@ void main() {
       await tester.pump();
       expect(find.byKey(kPreviewSourceTextFieldKey), findsOneWidget);
 
-      final tf = tester.widget<TextField>(
+      final tf = tester.widget<ContentField>(
         find.descendant(
           of: find.byKey(kPreviewSourceTextFieldKey),
-          matching: find.byType(TextField),
+          matching: find.byType(ContentField),
         ),
       );
       tf.controller!.selection = const TextSelection.collapsed(offset: 0);
@@ -1361,10 +1361,10 @@ void main() {
       await tester.tap(find.byKey(kPreviewSourceEditButtonKey));
       await tester.pump();
       await tester.pump();
-      final tf2 = tester.widget<TextField>(
+      final tf2 = tester.widget<ContentField>(
         find.descendant(
           of: find.byKey(kPreviewSourceTextFieldKey),
-          matching: find.byType(TextField),
+          matching: find.byType(ContentField),
         ),
       );
       tf2.controller!.selection = const TextSelection.collapsed(offset: 0);
@@ -1376,10 +1376,10 @@ void main() {
       await tester.tap(find.byKey(kPreviewSourceEditButtonKey));
       await tester.pump();
       await tester.pump();
-      final tf3 = tester.widget<TextField>(
+      final tf3 = tester.widget<ContentField>(
         find.descendant(
           of: find.byKey(kPreviewSourceTextFieldKey),
-          matching: find.byType(TextField),
+          matching: find.byType(ContentField),
         ),
       );
       tf3.controller!.selection = TextSelection.collapsed(
@@ -1426,7 +1426,7 @@ void main() {
       await tester.enterText(
         find.descendant(
           of: find.byKey(kPreviewSourceTextFieldKey),
-          matching: find.byType(TextField),
+          matching: find.byType(ContentField),
         ),
         '<div>draft</div>',
       );
@@ -1438,10 +1438,10 @@ void main() {
       await tester.pump();
       expect(committed, ['<div>draft</div>']);
       expect(find.byKey(kPreviewSourceTextFieldKey), findsOneWidget);
-      final tf = tester.widget<TextField>(
+      final tf = tester.widget<ContentField>(
         find.descendant(
           of: find.byKey(kPreviewSourceTextFieldKey),
-          matching: find.byType(TextField),
+          matching: find.byType(ContentField),
         ),
       );
       expect(tf.controller!.text, '<div>draft</div>');
@@ -1534,7 +1534,7 @@ void main() {
         await tester.enterText(
           find.descendant(
             of: find.byKey(kPreviewSourceTextFieldKey),
-            matching: find.byType(TextField),
+            matching: find.byType(ContentField),
           ),
           '\$\$\nx+2\n\$\$',
         );
@@ -1642,7 +1642,7 @@ void main() {
         await tester.enterText(
           find.descendant(
             of: find.byKey(kPreviewSourceTextFieldKey),
-            matching: find.byType(TextField),
+            matching: find.byType(ContentField),
           ),
           '\$\$\nx+99\n\$\$',
         );
@@ -1707,7 +1707,7 @@ void main() {
       await tester.enterText(
         find.descendant(
           of: find.byKey(kPreviewSourceTextFieldKey),
-          matching: find.byType(TextField),
+          matching: find.byType(ContentField),
         ),
         'b',
       );

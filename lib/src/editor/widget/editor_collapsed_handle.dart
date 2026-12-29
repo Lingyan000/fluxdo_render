@@ -13,7 +13,9 @@
 /// 只会留一块 44px 隐形命中区,挡住光标附近的 tap。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../../config/render_theme.dart';
+import '../../selection/content_selection_controls.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
 
 /// 测试定位用(widget test 无法 find 系统私有的 handle painter)。
@@ -47,7 +49,7 @@ class CollapsedHandleController {
 
   /// 平台是否存在 collapsed 手柄形态(iOS 系统无:绘制即空盒)。
   static bool platformHasHandle(BuildContext context) =>
-      Theme.of(context).platform != TargetPlatform.iOS;
+      RenderTheme.of(context).platform != TargetPlatform.iOS;
 
   OverlayEntry? _entry;
   Rect _caretGlobal = Rect.zero;
@@ -99,7 +101,7 @@ class CollapsedHandleController {
   Widget _build(BuildContext ctx) {
     if (_entry == null || !context.mounted) return const SizedBox.shrink();
     // iOS 已在创建前由 platformHasHandle 挡掉;这里恒为 material 水滴。
-    final controls = materialTextSelectionControls;
+    final controls = contentSelectionControls;
     const type = TextSelectionHandleType.collapsed;
     final lineHeight = _caretGlobal.height;
     final handleAnchor = controls.getHandleAnchor(type, lineHeight);

@@ -1,11 +1,12 @@
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/node/node.dart';
 import 'package:fluxdo_render/src/render/node_factory.dart';
 
 void main() {
   Future<void> pump(WidgetTester tester, Widget child) =>
-      tester.pumpWidget(MaterialApp(home: Scaffold(body: child)));
+      tester.pumpWidget(RenderTestApp(home: RenderTestPage(body: child)));
 
   testWidgets('无 svgBuilder → fallback 占位框(不崩,不引 jovial_svg)',
       (tester) async {

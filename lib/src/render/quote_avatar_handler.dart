@@ -21,7 +21,8 @@
 
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../config/render_theme.dart';
+import 'package:flutter/widgets.dart';
 
 typedef QuoteAvatarBuilder = Widget Function(
   BuildContext context,
@@ -37,7 +38,7 @@ Widget defaultQuoteAvatarBuilder(
   String? avatarUrl,
   double size,
 ) {
-  final scheme = Theme.of(context).colorScheme;
+  final scheme = RenderTheme.of(context).colorScheme;
   // 取 username 首字母大写,空时显示 ?
   final initial = username.isEmpty
       ? '?'

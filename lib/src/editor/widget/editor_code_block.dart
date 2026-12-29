@@ -18,6 +18,8 @@ library;
 
 import 'dart:math' as math;
 
+import '../../config/render_theme.dart';
+import '../../config/content_controls.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/rendering.dart' show RenderEditable, RendererBinding;
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
@@ -28,7 +30,7 @@ import 'package:flutter/services.dart'
         KeyDownEvent,
         KeyRepeatEvent,
         LogicalKeyboardKey;
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 import '../../config/render_icons.dart';
 import '../../config/render_shapes.dart';
@@ -345,8 +347,8 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
       _scheduleEditingRectReport();
       return;
     }
-    // 帧后再判一次:两个框之间 tab 切换时会有一帧双 false
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    // 等焦点树完成本轮派发再判断。两个框之间切换不提交，也不依赖下一帧动画。
+    Future.microtask(() {
       if (!mounted || _deactivated || !_editing) return;
       if (_codeFocus.hasFocus || _langFocus.hasFocus) {
         _scheduleEditingRectReport();
@@ -664,7 +666,7 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final scheme = theme.colorScheme;
     final codeStyle = TextStyle(
       fontFamily: 'monospace',
@@ -702,7 +704,7 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
               if (isEditableLang) ...[
                 SizedBox(
                   width: langFieldWidth,
-                  child: TextField(
+                  child: ContentField(
                     key: _langFieldKey,
                     controller: _langController,
                     focusNode: _langFocus,
@@ -715,22 +717,7 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
                       letterSpacing: 0.4,
                       color: scheme.onSurface.withValues(alpha: 0.85),
                     ),
-                    decoration: InputDecoration(
-                      isDense: true,
-                      hintText: '语言(如 dart)',
-                      hintStyle: TextStyle(
-                        fontSize: 11,
-                        color: scheme.onSurfaceVariant.withValues(alpha: 0.55),
-                      ),
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 4,
-                      ),
-                      border: OutlineInputBorder(
-                        borderRadius: context.renderShapes.borderRadius(4),
-                        borderSide: BorderSide(color: scheme.outlineVariant),
-                      ),
-                    ),
+                    hintText: '语言(如 dart)', hintStyle: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant.withValues(alpha: 0.55)), contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4), shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(4), side: BorderSide(color: scheme.outlineVariant)),
                     onSubmitted: (_) {
                       final hostFocus =
                           _findHostEditorFocusNode(_langFocus) ??
@@ -811,9 +798,8 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
               ],
               if (widget.onContextMenu != null) ...[
                 const SizedBox(width: 2),
-                IconButton(
+                ContentButton(
                   tooltip: '代码块操作',
-                  visualDensity: VisualDensity.compact,
                   constraints: const BoxConstraints.tightFor(
                     width: 34,
                     height: 30,
@@ -845,7 +831,7 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
           skipTraversal: true,
           canRequestFocus: false,
           onKeyEvent: _handleCodeKeyEvent,
-          child: TextField(
+          child: ContentField(
             key: _codeFieldKey,
             controller: _codeController,
             focusNode: _codeFocus,
@@ -853,17 +839,6 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
             maxLines: null,
             minLines: 3,
             // 主题的 enabledBorder / focusedBorder 优先于 border，需逐个清掉并关闭默认填充色
-            decoration: const InputDecoration(
-              filled: false,
-              isDense: true,
-              isCollapsed: true,
-              border: InputBorder.none,
-              enabledBorder: InputBorder.none,
-              focusedBorder: InputBorder.none,
-              errorBorder: InputBorder.none,
-              focusedErrorBorder: InputBorder.none,
-              disabledBorder: InputBorder.none,
-            ),
           ),
         ),
       );
@@ -877,7 +852,7 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
           Text(widget.node.code, style: codeStyle);
       // 展示态限高 + 双向滚动交给内容自身(与阅读端一致的简化版:编辑
       // 场景代码通常不长,超长走编辑态滚动)。
-      bodyContent = InkWell(
+      bodyContent = ContentAction(
         onTap: _startEdit,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxHeight: 400),
@@ -952,13 +927,12 @@ class _EditorCodeBlockState extends State<EditorCodeBlock>
             Positioned(
               left: -2,
               top: -6,
-              child: Material(
-                type: MaterialType.transparency,
-                child: Tooltip(
+              child: ContentSurface(
+                child: ContentTooltip(
                   message: '选中代码块(选中后退格删除)',
-                  child: InkWell(
+                  child: ContentAction(
                     onTap: widget.onSelectRequest,
-                    customBorder: RoundedSuperellipseBorder(
+                    shape: RoundedSuperellipseBorder(
                       borderRadius: context.renderShapes.borderRadius(4),
                     ),
                     child: Container(

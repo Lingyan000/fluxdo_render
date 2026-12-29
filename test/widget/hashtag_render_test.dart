@@ -1,7 +1,8 @@
 /// 阅读端 hashtag 药丸的整链路回归(cooked → 解析 → flatten → 渲染)。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
 
@@ -12,8 +13,8 @@ const _cooked =
 
 void main() {
   testWidgets('选区开启时也不会把整段涂成一大块', (tester) async {
-    await tester.pumpWidget(const MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(const RenderTestApp(
+      home: RenderTestPage(
         body: SizedBox(
           width: 600,
           height: 400,
@@ -24,7 +25,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(tester.takeException(), isNull);
-    expect(find.byIcon(Icons.folder_outlined), findsOneWidget);
+    expect(find.byIcon(const IconData(0xf091, fontFamily: 'MaterialIcons')), findsOneWidget);
     expect(find.text('开发调优'), findsOneWidget);
     final pill = find.byType(Container).evaluate().isEmpty
         ? null
@@ -45,8 +46,8 @@ void main() {
       taps.add((href, ref, label));
       return true;
     };
-    await tester.pumpWidget(const MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(const RenderTestApp(
+      home: RenderTestPage(
         body: FluxdoRender(
           cookedHtml: '<p><a class="hashtag-cooked" href="$href" '
               'data-type="tag" data-ref="$ref"><span>#C#</span></a></p>',
@@ -54,7 +55,7 @@ void main() {
       ),
     ));
 
-    expect(find.byIcon(Icons.sell_outlined), findsOneWidget);
+    expect(find.byIcon(const IconData(0xf353, fontFamily: 'MaterialIcons')), findsOneWidget);
     await tester.tap(find.text('C#'));
     expect(taps, [(href, ref, 'C#')]);
   });
@@ -67,8 +68,8 @@ void main() {
         '<a class="hashtag-cooked" href="/tag/42-tag" '
         'data-ref="开源推广::tag"><span>#开源推广</span></a></p>';
     final opened = <String>[];
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: FluxdoRender(
           cookedHtml: cooked,
           baseTextStyle: const TextStyle(fontSize: 16, height: 1.5),
@@ -118,8 +119,8 @@ void main() {
     }) async {
       tester.platformDispatcher.textScaleFactorTestValue = textScale;
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: Align(
               alignment: Alignment.topLeft,
               child: SizedBox(

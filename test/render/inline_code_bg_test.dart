@@ -3,7 +3,8 @@
 /// - 代码**块** `<pre><code>`(整块自带背景)不挂该 painter(避免双重背景)。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/render/inline_code_painter.dart';
 import 'package:fluxdo_render/src/widget/fluxdo_render.dart';
@@ -16,8 +17,8 @@ void main() {
   testWidgets('行内 <code> 段落挂 InlineCodeBackgroundPainter(圆角灰底)',
       (tester) async {
     await tester.pumpWidget(
-      const MaterialApp(
-        home: Scaffold(
+      const RenderTestApp(
+        home: RenderTestPage(
           body: FluxdoRender(
             cookedHtml: '<p>前 <code>inline code</code> 后</p>',
           ),
@@ -32,8 +33,8 @@ void main() {
   testWidgets('代码块 <pre><code> 不挂行内代码背景 painter(整块自带背景)',
       (tester) async {
     await tester.pumpWidget(
-      const MaterialApp(
-        home: Scaffold(
+      const RenderTestApp(
+        home: RenderTestPage(
           body: FluxdoRender(
             cookedHtml:
                 '<pre><code class="lang-dart">void main() {}</code></pre>',

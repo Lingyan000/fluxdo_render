@@ -22,7 +22,8 @@
 
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../config/render_theme.dart';
+import 'package:flutter/widgets.dart';
 
 import '../node/inline_node.dart';
 import '../config/render_shapes.dart';
@@ -53,7 +54,7 @@ Widget defaultEmojiImageBuilder(
 ) {
   Widget placeholder() {
     final text = emoji.name.isEmpty ? ':?:' : ':${emoji.name}:';
-    final scheme = Theme.of(context).colorScheme;
+    final scheme = RenderTheme.of(context).colorScheme;
     // Chip 总高 ≈ size(1em),跟周围文字垂直占位一致 ——
     // 字号 size*0.7 + 上下 padding 各 (size*0.15) = size
     final innerFontSize = size * 0.7;

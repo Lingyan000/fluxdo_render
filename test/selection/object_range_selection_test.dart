@@ -1,7 +1,7 @@
-import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoTextMagnifier;
+import '../render_test_app.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
@@ -11,6 +11,7 @@ import 'package:fluxdo_render/src/selection/selection_geometry.dart';
 import 'package:fluxdo_render/src/selection/selection_exporter.dart';
 import 'package:fluxdo_render/src/selection/selection_gesture_layer.dart';
 import 'package:fluxdo_render/src/selection/selection_highlight_painter.dart';
+import 'package:fluxdo_render/src/selection/selection_magnifier.dart';
 import 'package:fluxdo_render/src/selection/selection_range.dart';
 import 'package:fluxdo_render/src/selection/selection_registry.dart';
 
@@ -56,19 +57,19 @@ const objects = <BlockNode>[
 NodeFactory factory(List<BlockNode> nodes) => NodeFactory(
   docOrders: assignDocumentOrder(nodes),
   codeBlockBuilder: (_, node) => node.language == "mermaid"
-      ? const SizedBox(height: 140, child: ColoredBox(color: Colors.grey))
+      ? const SizedBox(height: 140, child: ColoredBox(color: RenderSwatches.grey))
       : null,
   imageContentBuilder: (_, _, _) => const SizedBox(
     width: 100,
     height: 160,
-    child: ColoredBox(color: Colors.grey),
+    child: ColoredBox(color: RenderSwatches.grey),
   ),
   imageGridBuilder: (_, _) =>
-      const SizedBox(height: 160, child: ColoredBox(color: Colors.grey)),
+      const SizedBox(height: 160, child: ColoredBox(color: RenderSwatches.grey)),
   videoBuilder: (_, _) =>
-      const SizedBox(height: 120, child: ColoredBox(color: Colors.grey)),
+      const SizedBox(height: 120, child: ColoredBox(color: RenderSwatches.grey)),
   audioBuilder: (_, _) =>
-      const SizedBox(height: 64, child: ColoredBox(color: Colors.grey)),
+      const SizedBox(height: 64, child: ColoredBox(color: RenderSwatches.grey)),
 );
 
 Future<SelectionController> mount(
@@ -85,8 +86,8 @@ Future<SelectionController> mount(
   ];
   final f = factory(nodes);
   await tester.pumpWidget(
-    MaterialApp(
-      home: Scaffold(
+    RenderTestApp(
+      home: RenderTestPage(
         body: Align(
           alignment: Alignment.topLeft,
           child: SizedBox(
@@ -169,11 +170,11 @@ void main() {
           if (platform == TargetPlatform.iOS && editing) {
             // WP2-2C：iOS 编辑态无论此前是否聚焦，长按直接落精确折叠光标并弹出放大镜。
             expect(state!.selection?.isCollapsed, isTrue);
-            expect(find.byType(CupertinoTextMagnifier), findsOneWidget);
+            expect(find.byType(InlineMagnifier), findsOneWidget);
             await touch.up();
             await tester.pump();
             await tester.pump(const Duration(milliseconds: 200));
-            expect(find.byType(CupertinoTextMagnifier), findsNothing);
+            expect(find.byType(InlineMagnifier), findsNothing);
 
             // 继续通过双击按住拖选验证「拖入对象块，再拖出」的跨块对象选区不变量。
             final startPt = textPoint(c, 0, 7);
@@ -368,8 +369,8 @@ void main() {
         final c = SelectionController(SelectionRegistry());
         addTearDown(c.dispose);
         await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
+          RenderTestApp(
+            home: RenderTestPage(
               body: SelectionScope(
                 controller: c,
                 child: SizedBox(
@@ -444,13 +445,13 @@ void main() {
         child: const SizedBox(
           width: 100,
           height: 120,
-          child: ColoredBox(color: Colors.grey),
+          child: ColoredBox(color: RenderSwatches.grey),
         ),
       ),
     );
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: SelectionScope(
             controller: c,
             child: Builder(

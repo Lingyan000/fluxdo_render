@@ -1,4 +1,5 @@
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/node/inline_node.dart';
 import 'package:fluxdo_render/src/render/inline_span_text.dart';
@@ -9,8 +10,8 @@ import '../test_text_finders.dart';
 
 void main() {
   Widget wrap(SelectionController controller, List<Widget> children) {
-    return MaterialApp(
-      home: Scaffold(
+    return RenderTestApp(
+      home: RenderTestPage(
         body: SelectionScope(
           controller: controller,
           child: Column(
@@ -71,8 +72,8 @@ void main() {
   testWidgets('handle.projection 反映段落内容', (tester) async {
     final controller = SelectionController(SelectionRegistry());
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: SelectionScope(
             controller: controller,
             child: InlineSpanText(
@@ -104,8 +105,8 @@ void main() {
 
   testWidgets('无 SelectionScope 时不崩(退化不可选)', (tester) async {
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(body: para('无选区上下文')),
+      RenderTestApp(
+        home: RenderTestPage(body: para('无选区上下文')),
       ),
     );
     await tester.pumpAndSettle();

@@ -6,7 +6,8 @@
 /// padding。这条 test 直接断言 bullet 顶部 Y ≈ 首块文字顶部 Y(防回归)。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/node/node.dart';
 import 'package:fluxdo_render/src/render/node_factory.dart';
@@ -16,8 +17,8 @@ import '../test_text_finders.dart';
 void main() {
   testWidgets('块级 li:bullet 与首块(h4)文字顶部对齐', (tester) async {
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: Builder(
             builder: (ctx) => NodeFactory().buildList(
               ctx,

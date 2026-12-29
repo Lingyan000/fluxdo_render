@@ -1,18 +1,19 @@
-import 'package:cupertino_ui/cupertino_ui.dart' as cu;
+import '../render_test_app.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fluxdo_render/src/selection/cupertino_selection_toolbar.dart';
 import 'package:fluxdo_render/src/selection/selection_data.dart';
 import 'package:fluxdo_render/src/selection/selection_toolbar.dart';
 import 'package:fluxdo_render/src/selection/selection_viewport_insets.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 void main() {
   final ios = TargetPlatformVariant.only(TargetPlatform.iOS);
-  final menu = find.byType(cu.CupertinoTextSelectionToolbar);
+  final menu = find.byType(CupertinoSelectionToolbar);
   final buttons = find.byWidgetPredicate(
-    (w) => w is cu.CupertinoTextSelectionToolbarButton && w.buttonItem != null,
+    (w) => w is SelectionPageAction && w.buttonItem != null,
   );
   final arrows = find.byWidgetPredicate(
-    (w) => w is cu.CupertinoTextSelectionToolbarButton && w.buttonItem == null,
+    (w) => w is SelectionPageAction && w.buttonItem == null,
   );
 
   SelectionData at(Rect rect, {String text = '正文'}) =>
@@ -29,7 +30,7 @@ void main() {
     tester.view.physicalSize = const Size(320, 620);
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
-      MaterialApp(
+      RenderTestApp(
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(context).copyWith(
             padding: const EdgeInsets.only(top: 44, left: 16),
@@ -40,12 +41,12 @@ void main() {
         ),
         home: SelectionViewportInsetsScope(
           insetsBuilder: () => EdgeInsets.only(bottom: bottomBar),
-          child: const Scaffold(body: SizedBox.expand()),
+          child: const RenderTestPage(body: SizedBox.expand()),
         ),
       ),
     );
     final toolbar = SelectionToolbar(
-      context: tester.element(find.byType(Scaffold)),
+      context: tester.element(find.byType(RenderTestPage)),
       fromTouch: true,
       onQuote: onQuote,
       onCopyQuote: (_) {},
@@ -72,7 +73,7 @@ void main() {
     toolbar.reposition(at(rect), yCompensation: 3);
     await tester.pumpAndSettle();
     expect(find.text('Copy'), findsNothing);
-    final page = tester.widget<cu.CupertinoTextSelectionToolbarButton>(
+    final page = tester.widget<SelectionPageAction>(
       buttons.first,
     );
     // 越过顶部安全区的临界点后，箭头翻到另一侧，菜单仍在同一页。

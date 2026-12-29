@@ -4,7 +4,8 @@
 /// 断言 positionAt 在图片各处都能命中(不返回 null),且能拖到 B。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/node/inline_node.dart';
 import 'package:fluxdo_render/src/render/inline_span_text.dart';
@@ -17,8 +18,8 @@ void main() {
     final c = SelectionController(SelectionRegistry());
 
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: Align(
             alignment: Alignment.topLeft,
             child: SizedBox(

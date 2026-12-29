@@ -1,12 +1,14 @@
-import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoTextMagnifier;
+import '../render_test_app.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
+import 'package:fluxdo_render/src/config/content_controls.dart';
 import 'package:fluxdo_render/src/editor/widget/editable_paragraph.dart';
+import 'package:fluxdo_render/src/selection/selection_magnifier.dart';
 
 const paragraphs = ['alpha beta gamma', 'second delta epsilon', 'tail'];
 const style = TextStyle(fontSize: 14, height: 1.5);
@@ -93,8 +95,8 @@ Future<Harness> mount(
   final state = initialState ?? EditorState.fromTexts(texts);
   final controller = TextEditingController(text: texts.join('\n'));
   await tester.pumpWidget(
-    MaterialApp(
-      home: Scaffold(
+    RenderTestApp(
+      home: RenderTestPage(
         body: Align(
           alignment: Alignment.topLeft,
           child: Padding(
@@ -103,14 +105,10 @@ Future<Harness> mount(
               width: 300,
               child: SingleChildScrollView(
                 child: native
-                    ? TextField(
+                    ? ContentField(
                         controller: controller,
                         maxLines: null,
                         style: style,
-                        decoration: const InputDecoration(
-                          border: InputBorder.none,
-                          contentPadding: EdgeInsets.zero,
-                        ),
                       )
                     : FluxdoEditor(state: state, baseTextStyle: style),
               ),
@@ -441,16 +439,16 @@ void main() {
               final start = (h.selection.baseOffset, h.selection.extentOffset);
               expect(start.$1, start.$2, reason: 'iOS 未聚焦长按落折叠光标');
               expect(start.$1, inInclusiveRange(6, 8));
-              expect(find.byType(CupertinoTextMagnifier), findsOneWidget);
+              expect(find.byType(InlineMagnifier), findsOneWidget);
               await g.moveTo(h.point(1, 10));
               await tester.pump(const Duration(milliseconds: 30));
               final moved = (h.selection.baseOffset, h.selection.extentOffset);
               expect(moved.$1, moved.$2, reason: 'iOS 长按拖动保持折叠光标跟随');
               expect(moved.$1, greaterThan(start.$1));
-              expect(find.byType(CupertinoTextMagnifier), findsOneWidget);
+              expect(find.byType(InlineMagnifier), findsOneWidget);
               await g.up();
               await tester.pumpAndSettle();
-              expect(find.byType(CupertinoTextMagnifier), findsNothing);
+              expect(find.byType(InlineMagnifier), findsNothing);
               await h.close();
               continue;
             }

@@ -1,13 +1,14 @@
 /// Phase 3：长文视口级惰性虚拟化（WP3-3）与孤岛撤销贯通（WP3-2）回归测试。
 library;
 
+import '../render_test_app.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
 import 'package:fluxdo_render/src/editor/widget/editable_paragraph.dart';
 import 'package:fluxdo_render/src/editor/widget/editor_viewport_lazy_item.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 TableNode _buildTableNode({
   required List<List<String>> rows,
@@ -122,8 +123,8 @@ void main() {
       addTearDown(state.dispose);
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: CustomScrollView(
               slivers: [
                 SliverToBoxAdapter(child: FluxdoEditor(state: state)),
@@ -161,8 +162,8 @@ void main() {
       addTearDown(state.dispose);
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: CustomScrollView(
               slivers: [
                 SliverToBoxAdapter(child: FluxdoEditor(state: state)),
@@ -189,8 +190,8 @@ void main() {
       addTearDown(state.dispose);
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: CustomScrollView(
               slivers: [
                 SliverToBoxAdapter(child: FluxdoEditor(state: state)),
@@ -221,8 +222,8 @@ void main() {
       addTearDown(scrollController.dispose);
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: CustomScrollView(
               controller: scrollController,
               slivers: [
@@ -324,8 +325,8 @@ void main() {
       final actions = FluxdoEditorContentActions();
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: CustomScrollView(
               slivers: [
                 SliverToBoxAdapter(
@@ -397,8 +398,8 @@ void main() {
       Rect? latestCaretRect;
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: CustomScrollView(
               controller: scrollController,
               slivers: [
@@ -479,8 +480,8 @@ void main() {
       addTearDown(scrollController.dispose);
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: CustomScrollView(
               controller: scrollController,
               slivers: [
@@ -500,7 +501,7 @@ void main() {
       // 点击代码块进入编辑态。
       await tester.tap(find.text('final active = true;'));
       await tester.pumpAndSettle();
-      expect(find.byType(TextField), findsNWidgets(2));
+      expect(find.byType(ContentField), findsNWidgets(2));
 
       // 向下滚动远超 600px 缓冲区，处于编辑态的代码块仍须保持挂载不丢焦点与输入。
       scrollController.jumpTo(2600);
@@ -508,7 +509,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(EditorCodeBlock), findsOneWidget);
-      expect(find.byType(TextField), findsNWidgets(2));
+      expect(find.byType(ContentField), findsNWidgets(2));
       expect(
         find.byKey(const ValueKey('lazy_placeholder_blk_pin_code')),
         findsNothing,
@@ -526,8 +527,8 @@ void main() {
       final scrollController = ScrollController();
       addTearDown(scrollController.dispose);
 
-      Widget buildHost({required bool showEditor}) => MaterialApp(
-        home: Scaffold(
+      Widget buildHost({required bool showEditor}) => RenderTestApp(
+        home: RenderTestPage(
           body: CustomScrollView(
             controller: scrollController,
             slivers: [
@@ -583,8 +584,8 @@ void main() {
       addTearDown(focusNode.dispose);
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SingleChildScrollView(
               child: FluxdoEditor(
                 state: state,
@@ -622,14 +623,14 @@ void main() {
       // 点击代码块进入原位编辑态，主编辑器失去 primary focus。
       await tester.tap(find.text('print(1);'));
       await tester.pumpAndSettle();
-      expect(find.byType(TextField), findsNWidgets(2));
+      expect(find.byType(ContentField), findsNWidgets(2));
       expect(focusNode.hasPrimaryFocus, isFalse);
 
       // 本轮无修改直接按 Ctrl+Z：退出代码块、恢复主焦点并撤销主编辑器上一步。
       await _sendPrimaryZ(tester);
       await tester.pumpAndSettle();
 
-      expect(find.byType(TextField), findsNothing);
+      expect(find.byType(ContentField), findsNothing);
       expect(focusNode.hasPrimaryFocus, isTrue);
       expect((state.blocks.first as TextBlock).content.text, '初始正文');
     });
@@ -660,8 +661,8 @@ void main() {
       addTearDown(focusNode.dispose);
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SingleChildScrollView(
               child: FluxdoEditor(
                 state: state,

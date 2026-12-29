@@ -1051,7 +1051,7 @@ extension _FluxdoEditorNavigation on _FluxdoEditorState {
     final kind = block?.kind ?? TextBlockKind.paragraph;
     final level = block?.headingLevel ?? 1;
     final headingTheme = kind == TextBlockKind.heading
-        ? FluxdoRenderStyle.of(Theme.of(context))
+        ? FluxdoRenderStyle.of(RenderTheme.of(context))
         : null;
     final key = (base, kind, level, _typographySpec, headingTheme);
     if (_caretHeightKey == key) return;

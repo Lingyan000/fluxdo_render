@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../render_test_app.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -7,7 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
 import 'package:fluxdo_render/src/editor/widget/editor_pending_edit_target.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 /// 记录流经 TextInput 通道的文本同步调用，区分主编辑器（带 pad 空格前缀）与子 TextField。
 class _TextInputSpy {
@@ -92,11 +93,11 @@ void main() {
       });
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: Column(
               children: [
-                TextField(focusNode: childFocus, controller: childController),
+                ContentField(focusNode: childFocus, controller: childController),
                 Expanded(
                   child: FluxdoEditor(state: state, focusNode: editorFocus),
                 ),
@@ -161,8 +162,8 @@ void main() {
       });
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: FluxdoEditor(
               state: state,
               focusNode: editorFocus,
@@ -236,11 +237,11 @@ void main() {
       });
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: Column(
               children: [
-                TextField(focusNode: childFocus, controller: childController),
+                ContentField(focusNode: childFocus, controller: childController),
                 Expanded(
                   child: FluxdoEditor(
                     state: state,
@@ -294,11 +295,11 @@ void main() {
       });
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: Column(
               children: [
-                TextField(focusNode: childFocus, controller: childController),
+                ContentField(focusNode: childFocus, controller: childController),
                 Expanded(
                   child: FluxdoEditor(
                     state: state,
@@ -364,8 +365,8 @@ void main() {
       });
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: Column(
               children: [
                 Focus(focusNode: otherFocus, child: const SizedBox(height: 20)),
@@ -409,8 +410,8 @@ void main() {
       addTearDown(state.dispose);
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: FluxdoEditor(state: state, contentActions: actions),
           ),
         ),
@@ -451,8 +452,8 @@ void main() {
       });
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: FluxdoEditor(
               state: state,
               focusNode: focus,
@@ -538,8 +539,8 @@ void main() {
       late StateSetter rebuild;
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: StatefulBuilder(
               builder: (context, setState) {
                 rebuild = setState;

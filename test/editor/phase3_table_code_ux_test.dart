@@ -5,6 +5,7 @@
 /// 4. `EditorTableGrid` 与 `EditorCodeBlock` 内部撤销耗尽贯通 `onUndoExhausted`。
 library;
 
+import '../render_test_app.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,7 +16,7 @@ import 'package:fluxdo_render/src/editor/semantic_editor/semantic_editor.dart';
 import 'package:fluxdo_render/src/editor/widget/editor_code_block.dart';
 import 'package:fluxdo_render/src/editor/widget/editor_table_grid.dart';
 import 'package:fluxdo_render/src/editor/widget/editor_table_paste.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 TableNode _buildTableNode({
   bool hasHeader = true,
@@ -242,8 +243,8 @@ void main() {
       var nodeChangeCalls = 0;
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SingleChildScrollView(
               child: StatefulBuilder(
                 builder: (context, setState) => EditorTableGrid(
@@ -336,8 +337,8 @@ void main() {
       var nodeChangeCalls = 0;
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: StatefulBuilder(
               builder: (context, setState) => EditorTableGrid(
                 node: node,
@@ -403,8 +404,8 @@ void main() {
         ],
       );
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: StatefulBuilder(
               builder: (context, setState) => EditorTableGrid(
                 node: node,
@@ -477,8 +478,8 @@ void main() {
       addTearDown(session.dispose);
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: ListenableBuilder(
               listenable: session.editor,
               builder: (context, _) {
@@ -559,8 +560,8 @@ void main() {
       );
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: EditorTableGrid(
               node: node,
               onChanged: committed.add,
@@ -629,8 +630,8 @@ void main() {
 
       final committed = <String>[];
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: EditorTableGrid(
               node: _buildTableNode(
                 rows: const [
@@ -670,8 +671,8 @@ void main() {
       var undoExhaustedCount = 0;
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: EditorTableGrid(
               node: _buildTableNode(
                 rows: const [
@@ -742,8 +743,8 @@ void main() {
       var undoExhaustedCount = 0;
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: EditorCodeBlock(
               node: const CodeBlockNode(
                 id: 'code_p3',
@@ -761,36 +762,36 @@ void main() {
       // 1) 带非 ai fence options 进入编辑态无修改按 Ctrl+Z：应识别为未修改并立即贯通主撤销
       await tester.tap(find.text('print(1);'));
       await tester.pumpAndSettle();
-      expect(find.byType(TextField), findsNWidgets(2));
+      expect(find.byType(ContentField), findsNWidgets(2));
 
       await _sendPrimaryCombo(tester, LogicalKeyboardKey.keyZ);
       await tester.pumpAndSettle();
       expect(undoExhaustedCount, 1);
       expect(committed, isEmpty);
-      expect(find.byType(TextField), findsNothing);
+      expect(find.byType(ContentField), findsNothing);
 
       // 2) 修改代码正文后按 Ctrl+Z：不触发 onUndoExhausted，保留在编辑态
       await tester.tap(find.text('print(1);'));
       await tester.pumpAndSettle();
       final codeField = find.byWidgetPredicate(
-        (w) => w is TextField && w.controller?.text == 'print(1);',
+        (w) => w is ContentField && w.controller?.text == 'print(1);',
       );
       await tester.enterText(codeField, 'print(2);');
       await tester.pump();
       await _sendPrimaryCombo(tester, LogicalKeyboardKey.keyZ);
       await tester.pump();
       expect(undoExhaustedCount, 1);
-      expect(find.byType(TextField), findsNWidgets(2));
+      expect(find.byType(ContentField), findsNWidgets(2));
 
       // 将代码恢复为初始值，仅修改语言输入框：仍视为有未撤修改，不误触发
-      final codeCtrl = tester.widget<TextField>(
+      final codeCtrl = tester.widget<ContentField>(
         find.byWidgetPredicate(
-          (w) => w is TextField && w.maxLines == null,
+          (w) => w is ContentField && w.maxLines == null,
         ),
       ).controller!;
       codeCtrl.text = 'print(1);';
       final langField = find.byWidgetPredicate(
-        (w) => w is TextField && w.controller?.text == 'dart',
+        (w) => w is ContentField && w.controller?.text == 'dart',
       );
       await tester.tap(langField);
       await tester.pump();
@@ -801,9 +802,9 @@ void main() {
       expect(undoExhaustedCount, 1);
 
       // 将语言也恢复为初始值，且测试 composing 保护与 Shift+Ctrl+Z 保护
-      final langCtrl = tester.widget<TextField>(
+      final langCtrl = tester.widget<ContentField>(
         find.byWidgetPredicate(
-          (w) => w is TextField && w.maxLines != null,
+          (w) => w is ContentField && w.maxLines != null,
         ),
       ).controller!;
       langCtrl.value = const TextEditingValue(
@@ -828,7 +829,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(undoExhaustedCount, 2);
       expect(committed, isEmpty);
-      expect(find.byType(TextField), findsNothing);
+      expect(find.byType(ContentField), findsNothing);
     });
 
     testWidgets('macOS Cmd+Z 在代码块与表格中同样触发 onUndoExhausted', (tester) async {
@@ -838,8 +839,8 @@ void main() {
       var codeExhausted = 0;
       var tableExhausted = 0;
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: Column(
               children: [
                 EditorCodeBlock(

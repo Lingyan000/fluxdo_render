@@ -6,7 +6,8 @@ library;
 
 import 'dart:io';
 
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/node/node.dart';
 import 'package:fluxdo_render/src/parser/paragraph_parser.dart';
@@ -15,8 +16,8 @@ import 'package:fluxdo_render/src/render/node_factory.dart';
 void main() {
   Future<void> pump(WidgetTester tester, ListNode node) async {
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: Builder(builder: (ctx) => NodeFactory().buildList(ctx, node)),
         ),
       ),
@@ -123,8 +124,8 @@ void main() {
     final html = _readFixture('list/block_li_nested_ol_start.html');
     final nodes = ParagraphParser().parse(html);
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: Builder(
             builder: (ctx) {
               final f = NodeFactory();

@@ -1,8 +1,11 @@
 import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
+import '../config/render_theme.dart';
+import '../config/content_controls.dart';
+import 'content_selection_controls.dart';
 import 'package:flutter/foundation.dart' show listEquals;
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 import '../config/render_shapes.dart';
 
@@ -79,7 +82,7 @@ class MaterialSelectionToolbarState extends State<MaterialSelectionToolbar>
   Widget build(BuildContext context) {
     final viewport = (Offset.zero & widget.viewportSize).deflate(8);
     if (viewport.isEmpty) return const SizedBox.shrink();
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final colors = theme.colorScheme;
     final style = theme.textTheme.bodyMedium!.copyWith(
       color: colors.onSurface,
@@ -91,10 +94,10 @@ class MaterialSelectionToolbarState extends State<MaterialSelectionToolbar>
     final reduceMotion = _reduceMotion;
     final labels = [
       for (final item in widget.items)
-        AdaptiveTextSelectionToolbar.getButtonLabel(context, item),
+        selectionLabel(context, item),
     ];
     // reposition 会重新创建带最新选区回调的 items，只有文字或排版变化才需要量字。
-    final target = widget.fromTouch ? kMinInteractiveDimension : _mouseTarget;
+    final target = widget.fromTouch ? contentTouchTarget : _mouseTarget;
     if (_metrics?.maxWidth != viewport.width ||
         _metrics?.target != target ||
         !listEquals(_metrics?.labels, labels)) {
@@ -119,7 +122,7 @@ class MaterialSelectionToolbarState extends State<MaterialSelectionToolbar>
       final padding = inList ? _listPadding : _buttonPadding;
       return Semantics(
         button: true,
-        child: InkWell(
+        child: ContentAction(
           onTap: widget.items[i].onPressed,
           hoverColor: theme.hoverColor,
           child: Padding(
@@ -181,8 +184,7 @@ class MaterialSelectionToolbarState extends State<MaterialSelectionToolbar>
               ),
             ),
           ),
-          child: Material(
-            type: MaterialType.card,
+          child: ContentSurface(
             color: colors.surfaceContainerHigh,
             elevation: 3,
             shape: RoundedSuperellipseBorder(
@@ -207,9 +209,9 @@ class MaterialSelectionToolbarState extends State<MaterialSelectionToolbar>
     required IndexedWidgetBuilder listItem,
     required bool rtl,
   }) {
-    final colors = Theme.of(context).colorScheme;
-    final localizations = MaterialLocalizations.of(context);
-    final divider = Divider.createBorderSide(context);
+    final colors = RenderTheme.of(context).colorScheme;
+    final host = ContentHost.maybeOf(context);
+    final divider = BorderSide(color: colors.outlineVariant);
     // 列表维持展开后的尺寸，动画只裁切外壳，避免每帧改变滚动范围和文字布局。
     final list = DecoratedBox(
       position: DecorationPosition.foreground,
@@ -290,13 +292,13 @@ class MaterialSelectionToolbarState extends State<MaterialSelectionToolbar>
                 bottom: up ? 0 : null,
                 width: button,
                 height: row,
-                child: IconButton(
+                child: ContentButton(
                   key: open
                       ? StandardComponentType.backButton.key
                       : StandardComponentType.moreButton.key,
                   tooltip: open
-                      ? localizations.backButtonTooltip
-                      : localizations.moreButtonTooltip,
+                      ? host?.backLabel ?? 'Back'
+                      : host?.moreLabel ?? 'More',
                   onPressed: _toggle,
                   icon: CustomPaint(
                     size: const Size.square(24),
@@ -383,7 +385,7 @@ class _MenuMetrics {
     final left = (selection.center.dx - width / 2)
         .clamp(viewport.left, math.max(viewport.left, viewport.right - width))
         .toDouble();
-    final handle = fromTouch ? TextSelectionToolbar.kHandleSize : 0.0;
+    final handle = fromTouch ? contentHandleSize : 0.0;
     final aboveBottom = selection.top - 8;
     final belowTop = selection.bottom + math.max(8.0, handle + 4);
     final aboveRoom = aboveBottom - viewport.top;

@@ -15,9 +15,10 @@ library;
 import 'dart:math' as math;
 import 'dart:ui' as ui show BoxHeightStyle, LineMetrics;
 
+import '../../config/render_theme.dart';
 import 'package:flutter/foundation.dart'
     show kDebugMode, listEquals, visibleForTesting;
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/rendering.dart';
 
 import '../../flatten/inline_flattener.dart';
@@ -156,7 +157,7 @@ class _EditableParagraphState extends State<EditableParagraph> {
       // 子包默认 builder 对相对 URL(编辑已有帖的 :name: cook 形态)
       // 加载失败 → 满屏 :face_savoring_food: 占位胶囊。
       emojiImageBuilder: widget.emojiImageBuilder,
-      typographyTheme: Theme.of(context),
+      typographyTheme: RenderTheme.of(context),
     );
     if (sw != null && sw.elapsedMilliseconds > 4) {
       debugPrint('[EditorPerf] flatten ${sw.elapsedMilliseconds}ms '
@@ -173,7 +174,7 @@ class _EditableParagraphState extends State<EditableParagraph> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     final scheme = theme.colorScheme;
     final nextStyle = _effectiveStyle;
     final key = FlattenThemeKey.fromTheme(theme);
@@ -349,7 +350,7 @@ class _EditableParagraphState extends State<EditableParagraph> {
   /// 块有效字体样式(heading 缩放/加粗;FluxdoEditor 的 caret 行高与此
   /// 同源 —— 见其 _ensureCaretLineHeight 的 per-kind 缓存)。
   TextStyle get _effectiveStyle {
-    final theme = Theme.of(context);
+    final theme = RenderTheme.of(context);
     return widget.block.isHeading
         ? FluxdoRenderStyle.of(theme).applyHeading(
             headingStyleFor(
@@ -417,14 +418,14 @@ class _EditableParagraphState extends State<EditableParagraph> {
           paragraphGetter: _findParagraph,
           projectionGetter: () => _result?.projection,
           composing: widget.composing,
-          color: style.color ?? Theme.of(context).colorScheme.onSurface,
+          color: style.color ?? RenderTheme.of(context).colorScheme.onSurface,
         ),
         child: text,
       );
     }
 
     if (widget.selectedImageOffset != null) {
-      final scheme = Theme.of(context).colorScheme;
+      final scheme = RenderTheme.of(context).colorScheme;
       text = CustomPaint(
         foregroundPainter: _ImageAtomSelectionPainter(
           paragraphGetter: _findParagraph,
@@ -454,7 +455,7 @@ class _EditableParagraphState extends State<EditableParagraph> {
             ),
     ];
     if (spoilerSpans.isNotEmpty) {
-      final scheme = Theme.of(context).colorScheme;
+      final scheme = RenderTheme.of(context).colorScheme;
       text = CustomPaint(
         painter: _SpoilerDecorPainter(
           paragraphGetter: _findParagraph,
@@ -479,7 +480,7 @@ class _EditableParagraphState extends State<EditableParagraph> {
           TextRange(start: m.start, end: m.end),
     ];
     if (hiddenSizeSpans.isNotEmpty) {
-      final scheme = Theme.of(context).colorScheme;
+      final scheme = RenderTheme.of(context).colorScheme;
       text = CustomPaint(
         painter: _SpoilerDecorPainter(
           paragraphGetter: _findParagraph,
@@ -524,7 +525,7 @@ class _EditableParagraphState extends State<EditableParagraph> {
     // hardEdge 裁掉(症状:圆点消失)。阅读端 buildList 每层都有
     // padding-left,同理。
     if (block.isListItem) {
-      final scheme = Theme.of(context).colorScheme;
+      final scheme = RenderTheme.of(context).colorScheme;
       final irActiveList = widget.syntaxHighlight && widget.irActiveBlock;
       final markerColor = irActiveList
           ? scheme.outline
@@ -588,7 +589,7 @@ class _EditableParagraphState extends State<EditableParagraph> {
           widget.irActiveBlock &&
           widget.showIrHeadingPrefix) {
         _scheduleMeasureHeadingLeftInset();
-        final scheme = Theme.of(context).colorScheme;
+        final scheme = RenderTheme.of(context).colorScheme;
         final dir = Directionality.of(context);
         final prefixText = '#' * block.headingLevel;
         final prefixFontSize = math.min(12.0, (style.fontSize ?? em) * 0.65);

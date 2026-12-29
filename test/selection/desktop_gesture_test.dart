@@ -1,5 +1,6 @@
+import '../render_test_app.dart';
 import 'package:flutter/gestures.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/node/inline_node.dart';
 import 'package:fluxdo_render/src/render/inline_span_text.dart';
@@ -14,8 +15,8 @@ import '../test_text_finders.dart';
 
 void main() {
   Widget host(SelectionController c, List<InlineNode> inlines) {
-    return MaterialApp(
-      home: Scaffold(
+    return RenderTestApp(
+      home: RenderTestPage(
         body: SelectionScope(
           controller: c,
           child: SelectionGestureLayer(
@@ -46,8 +47,8 @@ void main() {
     final c = SelectionController(SelectionRegistry());
     SelectionData? result;
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: SelectionScope(
             controller: c,
             child: SelectionGestureLayer(
@@ -89,8 +90,8 @@ void main() {
     var menus = 0;
     var selections = 0;
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: GestureDetector(
             onSecondaryTapUp: (_) => menus++,
             child: SelectionScope(

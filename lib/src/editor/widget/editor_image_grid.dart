@@ -3,9 +3,11 @@
 library;
 
 import 'dart:math' as math;
+import '../../config/render_theme.dart';
+import '../../config/content_controls.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/gestures.dart' show kPrimaryMouseButton;
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 import '../../node/node.dart';
 import '../../render/image_handler.dart';
@@ -141,7 +143,7 @@ class EditorImageGridState extends State<EditorImageGrid> {
       widget.onMoveImageOut != null ||
       widget.onRemoveImage != null;
 
-  bool get _desktop => switch (Theme.of(context).platform) {
+  bool get _desktop => switch (RenderTheme.of(context).platform) {
     TargetPlatform.macOS ||
     TargetPlatform.windows ||
     TargetPlatform.linux => true,
@@ -195,7 +197,7 @@ class EditorImageGridState extends State<EditorImageGrid> {
     if (!_hasImageActions) return;
     final overlay =
         Navigator.of(context).overlay!.context.findRenderObject() as RenderBox;
-    final action = await showMenu<String>(
+    final action = await showEditorMenu(
       context: context,
       position: RelativeRect.fromRect(
         Rect.fromPoints(
@@ -206,25 +208,25 @@ class EditorImageGridState extends State<EditorImageGrid> {
       ),
       items: [
         if (widget.onImageOpen != null)
-          const PopupMenuItem(value: 'view', child: Text('查看图片')),
+          const EditorMenuItem(value: 'view', child: Text('查看图片')),
         if (widget.onReorder != null) ...[
-          PopupMenuItem(
+          EditorMenuItem(
             value: 'previous',
             enabled: index > 0,
             child: const Text('前移一张'),
           ),
-          PopupMenuItem(
+          EditorMenuItem(
             value: 'next',
             enabled: index < widget.node.images.length - 1,
             child: const Text('后移一张'),
           ),
         ],
         if (widget.onAltChanged != null)
-          const PopupMenuItem(value: 'alt', child: Text('替代文本')),
+          const EditorMenuItem(value: 'alt', child: Text('替代文本')),
         if (widget.onMoveImageOut != null)
-          const PopupMenuItem(value: 'out', child: Text('移出网格')),
+          const EditorMenuItem(value: 'out', child: Text('移出网格')),
         if (widget.onRemoveImage != null)
-          const PopupMenuItem(value: 'delete', child: Text('删除图片')),
+          const EditorMenuItem(value: 'delete', child: Text('删除图片')),
       ],
     );
     if (!mounted || index >= widget.node.images.length) return;
@@ -242,21 +244,21 @@ class EditorImageGridState extends State<EditorImageGrid> {
         widget.onRemoveImage?.call(index);
       case 'alt':
         var text = widget.node.images[index].alt;
-        final value = await showDialog<String>(
+        final value = await showEditorPrompt(
           context: context,
-          builder: (context) => AlertDialog(
+          builder: (context) => EditorPrompt(
             title: const Text('替代文本'),
-            content: TextFormField(
+            content: ContentField(
               initialValue: text,
               autofocus: true,
               onChanged: (value) => text = value,
             ),
             actions: [
-              TextButton(
+              ContentButton(
                 onPressed: () => Navigator.pop(context),
                 child: const Text('取消'),
               ),
-              TextButton(
+              ContentButton(
                 onPressed: () => Navigator.pop(context, text),
                 child: const Text('保存'),
               ),
@@ -271,8 +273,8 @@ class EditorImageGridState extends State<EditorImageGrid> {
 
   Widget _surface(Widget child) =>
       widget.controlSurfaceBuilder?.call(context, child) ??
-      Material(
-        color: Theme.of(context).colorScheme.surfaceContainerHigh,
+      ContentSurface(
+        color: RenderTheme.of(context).colorScheme.surfaceContainerHigh,
         shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(8)),
         child: child,
       );
@@ -335,7 +337,7 @@ class EditorImageGridState extends State<EditorImageGrid> {
         _dragging == null &&
         (_hovered == index || selected) &&
         ModalRoute.of(context)?.isCurrent != false;
-    final scheme = Theme.of(context).colorScheme;
+    final scheme = RenderTheme.of(context).colorScheme;
     final buttonSize = _desktop ? 32.0 : 48.0;
     Widget photo() => ClipRSuperellipse(
       borderRadius: context.renderShapes.borderRadius(8),
@@ -360,15 +362,10 @@ class EditorImageGridState extends State<EditorImageGrid> {
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                IconButton(
+                ContentButton(
                   key: ValueKey('grid-image-view-${widget.islandId}-$index'),
                   tooltip: '查看图片',
-                  style: IconButton.styleFrom(
-                    minimumSize: Size.square(buttonSize),
-                    maximumSize: Size.square(buttonSize),
-                    padding: const EdgeInsets.all(6),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
+                  minimumSize: Size.square(buttonSize), maximumSize: Size.square(buttonSize), padding: const EdgeInsets.all(6),
                   onPressed: widget.onImageOpen == null
                       ? null
                       : () {
@@ -380,15 +377,10 @@ class EditorImageGridState extends State<EditorImageGrid> {
                   icon: const RenderIcon(FluxdoRenderGlyph.expand, size: 18),
                 ),
                 Builder(
-                  builder: (buttonContext) => IconButton(
+                  builder: (buttonContext) => ContentButton(
                     key: ValueKey('grid-image-more-${widget.islandId}-$index'),
                     tooltip: '图片操作',
-                    style: IconButton.styleFrom(
-                      minimumSize: Size.square(buttonSize),
-                      maximumSize: Size.square(buttonSize),
-                      padding: const EdgeInsets.all(6),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
+                    minimumSize: Size.square(buttonSize), maximumSize: Size.square(buttonSize), padding: const EdgeInsets.all(6),
                     onPressed: () {
                       final box = buttonContext.findRenderObject() as RenderBox;
                       _menu(index, box.localToGlobal(Offset.zero) & box.size);
@@ -429,7 +421,7 @@ class EditorImageGridState extends State<EditorImageGrid> {
               bottom: 6,
               child: IgnorePointer(
                 child: DecoratedBox(
-                  decoration: ShapeDecoration(color: Colors.black.withValues(alpha: .5),shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(5), ),),
+                  decoration: ShapeDecoration(color: RenderSwatches.black.withValues(alpha: .5),shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(5), ),),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 6,
@@ -437,7 +429,7 @@ class EditorImageGridState extends State<EditorImageGrid> {
                     ),
                     child: Text(
                       '${index + 1}',
-                      style: const TextStyle(fontSize: 11, color: Colors.white),
+                      style: const TextStyle(fontSize: 11, color: RenderSwatches.white),
                     ),
                   ),
                 ),
@@ -473,8 +465,8 @@ class EditorImageGridState extends State<EditorImageGrid> {
         // Keep the pointer and drop edge unobscured, including on touch screens.
         return Transform.translate(
           offset: data.anchor + Offset(dx, dy),
-          child: Material(
-            color: Colors.transparent,
+          child: ContentSurface(
+            color: RenderSwatches.transparent,
             elevation: 8,
             shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(8)),
             clipBehavior: Clip.antiAlias,
@@ -592,7 +584,7 @@ class EditorImageGridState extends State<EditorImageGrid> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final scheme = RenderTheme.of(context).colorScheme;
     final images = widget.node.images;
     if (images.isEmpty) return const SizedBox.shrink();
     final carousel = widget.node.mode == ImageGridMode.carousel;
@@ -618,30 +610,30 @@ class EditorImageGridState extends State<EditorImageGrid> {
             final icon = widget.addingImages
                 ? const SizedBox.square(
                     dimension: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
+                    child: ContentProgress(strokeWidth: 2),
                   )
                 : const RenderIcon(FluxdoRenderGlyph.addPhoto, size: 18);
             if (available < 300 ||
                 MediaQuery.textScalerOf(context).scale(14) > 18) {
-              return IconButton(
+              return ContentButton(
                 key: ValueKey('grid-add-${widget.islandId}'),
                 tooltip: widget.addingImages ? '正在添加' : '添加图片',
                 onPressed: widget.addingImages ? null : widget.onAddImages,
                 icon: icon,
               );
             }
-            return TextButton.icon(
+            return ContentButton(
               key: ValueKey('grid-add-${widget.islandId}'),
               onPressed: widget.addingImages ? null : widget.onAddImages,
               icon: icon,
-              label: Text(widget.addingImages ? '正在添加' : '添加图片'),
+              child: Text(widget.addingImages ? '正在添加' : '添加图片'),
             );
           }
 
           final modeControl = widget.onModeChange == null
               ? Text(
                   carousel ? '轮播' : '网格',
-                  style: Theme.of(context).textTheme.labelLarge,
+                  style: RenderTheme.of(context).textTheme.labelLarge,
                 )
               : _ModeSegment(
                   mode: widget.node.mode,
@@ -649,13 +641,13 @@ class EditorImageGridState extends State<EditorImageGrid> {
                 );
           final count = Text(
             '${images.length} 张',
-            style: Theme.of(
+            style: RenderTheme.of(
               context,
             ).textTheme.labelMedium?.copyWith(color: scheme.onSurfaceVariant),
           );
           final more = widget.onSelectGrid == null
               ? const SizedBox.shrink()
-              : IconButton(
+              : ContentButton(
                   tooltip: '图片组操作',
                   onPressed: widget.onSelectGrid,
                   icon: const RenderIcon(FluxdoRenderGlyph.moreHoriz, size: 20),
@@ -692,15 +684,11 @@ class EditorImageGridState extends State<EditorImageGrid> {
             if (widget.onAddImages != null)
               SizedBox.square(
                 dimension: tileSize,
-                child: OutlinedButton(
+                child: ContentButton(
+                  outlined: true,
                   key: ValueKey('grid-add-tile-${widget.islandId}'),
                   onPressed: widget.addingImages ? null : widget.onAddImages,
-                  style: OutlinedButton.styleFrom(
-                    shape: RoundedSuperellipseBorder(
-                      borderRadius: context.renderShapes.borderRadius(8),
-                    ),
-                    side: BorderSide(color: scheme.outlineVariant),
-                  ),
+                  shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(8)), side: BorderSide(color: scheme.outlineVariant),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -726,7 +714,7 @@ class EditorImageGridState extends State<EditorImageGrid> {
                   // Mode changes must not reparent keyed image subtrees while
                   // this LayoutBuilder is laying out. Tooltips may have active
                   // overlay children outside this subtree at that moment.
-                  Scrollbar(
+                  RawScrollbar(
                     controller: _carouselScroll,
                     thumbVisibility: carousel && _desktop,
                     child: SingleChildScrollView(
@@ -762,17 +750,17 @@ class EditorImageGridState extends State<EditorImageGrid> {
                       Expanded(
                         child: Text(
                           _desktop ? '拖动图片排序 · 悬停显示操作' : '点选图片操作 · 长按拖动排序',
-                          style: Theme.of(context).textTheme.labelSmall
+                          style: RenderTheme.of(context).textTheme.labelSmall
                               ?.copyWith(color: scheme.onSurfaceVariant),
                         ),
                       ),
                       if (carousel) ...[
-                        IconButton(
+                        ContentButton(
                           tooltip: '向前浏览',
                           onPressed: () => _scrollCarousel(-tileSize - 8),
                           icon: const RenderIcon(FluxdoRenderGlyph.chevronLeft),
                         ),
-                        IconButton(
+                        ContentButton(
                           tooltip: '向后浏览',
                           onPressed: () => _scrollCarousel(tileSize + 8),
                           icon: const RenderIcon(
@@ -782,7 +770,7 @@ class EditorImageGridState extends State<EditorImageGrid> {
                       ],
                       if (widget.showSelectionControls &&
                           widget.onRemoveGrid != null)
-                        TextButton(
+                        ContentButton(
                           onPressed: widget.onRemoveGrid,
                           child: const Text('移除网格'),
                         ),
@@ -826,25 +814,15 @@ class _ModeSegment extends StatelessWidget {
   final ImageGridMode mode;
   final ValueChanged<ImageGridMode> onChange;
   @override
-  Widget build(BuildContext context) => SegmentedButton<ImageGridMode>(
-    segments: const [
-      ButtonSegment(
-        value: ImageGridMode.grid,
-        icon: RenderIcon(FluxdoRenderGlyph.grid, size: 16),
-        label: Text('网格'),
-      ),
-      ButtonSegment(
-        value: ImageGridMode.carousel,
-        icon: RenderIcon(FluxdoRenderGlyph.carousel, size: 16),
-        label: Text('轮播'),
-      ),
+  Widget build(BuildContext context) => ContentChoice(
+    selected: mode.index,
+    items: [
+      for (final item in ImageGridMode.values)
+        switch (item) {
+          ImageGridMode.grid => const (icon: RenderIcon(FluxdoRenderGlyph.grid, size: 16), label: '网格'),
+          ImageGridMode.carousel => const (icon: RenderIcon(FluxdoRenderGlyph.carousel, size: 16), label: '轮播'),
+        },
     ],
-    selected: {mode},
-    showSelectedIcon: false,
-    style: SegmentedButton.styleFrom(
-      visualDensity: VisualDensity.compact,
-      minimumSize: const Size(0, 40),
-    ),
-    onSelectionChanged: (value) => onChange(value.single),
+    onChanged: (index) => onChange(ImageGridMode.values[index]),
   );
 }

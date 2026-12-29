@@ -16,6 +16,9 @@ library;
 import 'dart:async' show unawaited;
 import 'dart:math' as math;
 
+import '../../config/render_theme.dart';
+import '../../selection/content_selection_controls.dart';
+import '../../config/content_controls.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/rendering.dart' show RendererBinding;
@@ -24,11 +27,12 @@ import 'package:flutter/services.dart'
     show
         Clipboard,
         ClipboardData,
+        TextInputAction,
         HardwareKeyboard,
         KeyDownEvent,
         KeyRepeatEvent,
         LogicalKeyboardKey;
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 import '../../config/render_icons.dart';
 import '../../config/render_shapes.dart';
@@ -2151,8 +2155,8 @@ class _EditorTableGridState extends State<EditorTableGrid>
       Rect.fromLTWH(localPos.dx, localPos.dy, 1, 1),
       Offset.zero & overlayBox.size,
     );
-    final scheme = Theme.of(context).colorScheme;
-    return showMenu<String>(
+    final scheme = RenderTheme.of(context).colorScheme;
+    return showEditorMenu(
       context: context,
       position: position,
       // 编辑器浮层统一规格:圆角 12 + 细边框 + 浮层底(composer 的
@@ -2165,9 +2169,9 @@ class _EditorTableGridState extends State<EditorTableGrid>
       items: [
         for (final entry in items)
           if (entry == null)
-            const PopupMenuDivider(height: 8)
+            const EditorMenuItem.divider(height: 8)
           else
-            PopupMenuItem<String>(
+            EditorMenuItem(
               value: entry.$3,
               height: 38,
               child: Row(
@@ -2207,8 +2211,8 @@ class _EditorTableGridState extends State<EditorTableGrid>
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final textStyle = Theme.of(context).textTheme.bodyMedium;
+    final scheme = RenderTheme.of(context).colorScheme;
+    final textStyle = RenderTheme.of(context).textTheme.bodyMedium;
     final borderColor = scheme.outlineVariant.withValues(alpha: 0.6);
     // cells 区总宽(固定 cell 宽 + 列分隔线),外框覆盖层同宽
     final tableWidth = _cols * _kCellWidth + (_cols - 1);
@@ -2449,15 +2453,14 @@ class _EditorTableGridState extends State<EditorTableGrid>
                       padding: EdgeInsets.only(left: _handleInset, bottom: 4),
                       child: Align(
                         alignment: Alignment.centerLeft,
-                        child: Material(
-                          type: MaterialType.transparency,
-                          child: InkWell(
+                        child: ContentSurface(
+                          child: ContentAction(
                             key: const ValueKey('table-actions-capsule'),
                             onTap: () {
                               widget.onSelectRequest?.call();
                               widget.onContextMenu!();
                             },
-                            customBorder: RoundedSuperellipseBorder(
+                            shape: RoundedSuperellipseBorder(
                               borderRadius: context.renderShapes.borderRadius(
                                 6,
                               ),
@@ -2521,13 +2524,12 @@ class _EditorTableGridState extends State<EditorTableGrid>
                   Positioned(
                     left: -2,
                     top: -6,
-                    child: Material(
-                      type: MaterialType.transparency,
-                      child: Tooltip(
+                    child: ContentSurface(
+                      child: ContentTooltip(
                         message: '选中表格(选中后退格删除)',
-                        child: InkWell(
+                        child: ContentAction(
                           onTap: widget.onSelectRequest,
-                          customBorder: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(4)),
+                          shape: RoundedSuperellipseBorder(borderRadius: context.renderShapes.borderRadius(4)),
                           child: Container(
                             padding: const EdgeInsets.all(3),
                             decoration: ShapeDecoration(color: widget.selected
@@ -2554,7 +2556,7 @@ class _EditorTableGridState extends State<EditorTableGrid>
     );
   }
 
-  Widget _buildAddColumnGhost(int count, ColorScheme scheme) {
+  Widget _buildAddColumnGhost(int count, RenderColorRoles scheme) {
     return IgnorePointer(
       key: const ValueKey('table-ghost-col-slot'),
       child: Container(
@@ -2593,7 +2595,7 @@ class _EditorTableGridState extends State<EditorTableGrid>
     );
   }
 
-  Widget _buildAddRowGhost(int count, double tableWidth, ColorScheme scheme) {
+  Widget _buildAddRowGhost(int count, double tableWidth, RenderColorRoles scheme) {
     final rowHeight = math.max(24.0, _dragResizeStep);
     return IgnorePointer(
       child: Container(
@@ -2654,7 +2656,7 @@ class _EditorTableGridState extends State<EditorTableGrid>
 
   Widget _buildRow(
     int r,
-    ColorScheme scheme,
+    RenderColorRoles scheme,
     TextStyle? textStyle,
     Color borderColor,
   ) {
@@ -2721,7 +2723,7 @@ class _EditorTableGridState extends State<EditorTableGrid>
                                           ? r == _highlightCell!.$1
                                           : c == _highlightCell!.$2)
                                   ? scheme.primary.withValues(alpha: .16)
-                                  : Colors.transparent,
+                                  : RenderSwatches.transparent,
                               child: _buildCell(
                                 r,
                                 c,
@@ -2785,7 +2787,7 @@ class _EditorTableGridState extends State<EditorTableGrid>
     int c,
     bool isHeader,
     TextStyle? textStyle,
-    ColorScheme scheme,
+    RenderColorRoles scheme,
   ) {
     final style = (textStyle ?? const TextStyle()).copyWith(
       fontSize: 13,
@@ -2854,7 +2856,7 @@ class _EditorTableGridState extends State<EditorTableGrid>
                     ? _alignments[c] ?? TextAlign.start
                     : TextAlign.start,
                 mouseCursor: SystemMouseCursors.text,
-                selectionControls: materialTextSelectionControls,
+                selectionControls: contentSelectionControls,
                 keyboardType: TextInputType.text,
                 textInputAction: TextInputAction.done,
                 onSubmitted: (_) {
@@ -2872,7 +2874,7 @@ class _EditorTableGridState extends State<EditorTableGrid>
     final text = _cells[r][c];
     return MouseRegion(
       onEnter: (_) => setState(() => _hoverCol = c),
-      child: InkWell(
+      child: ContentAction(
         onTap: () => _startEdit(r, c),
         hoverColor: scheme.primary.withValues(alpha: 0.05),
         child: Container(
@@ -2913,7 +2915,7 @@ class _ColHandle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final scheme = RenderTheme.of(context).colorScheme;
     return MouseRegion(
       onEnter: (_) => onHover(true),
       cursor: SystemMouseCursors.click,
@@ -2961,7 +2963,7 @@ class _RowHandle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final scheme = RenderTheme.of(context).colorScheme;
     return MouseRegion(
       onEnter: (_) => onHover(true),
       cursor: SystemMouseCursors.click,
@@ -3039,7 +3041,7 @@ class _EdgeAddBarState extends State<_EdgeAddBar> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final scheme = RenderTheme.of(context).colorScheme;
     final horizontal = widget.axis == Axis.horizontal;
     final showBadge = widget.dragging && widget.dragDelta != 0;
     final removing = widget.dragDelta < 0;
@@ -3122,7 +3124,7 @@ class _EdgeAddBarState extends State<_EdgeAddBar> {
                 ? SystemMouseCursors.resizeRow
                 : SystemMouseCursors.resizeColumn)
           : SystemMouseCursors.click,
-      child: Tooltip(
+      child: ContentTooltip(
         message: widget.tooltip,
         waitDuration: const Duration(milliseconds: 600),
         child: Listener(

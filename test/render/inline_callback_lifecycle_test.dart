@@ -1,7 +1,8 @@
+import '../render_test_app.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
 import 'package:fluxdo_render/src/render/cached_paragraph_text.dart';
 import 'package:fluxdo_render/src/selection/block_text_geometry.dart';
@@ -50,8 +51,8 @@ Offset _textPoint(WidgetTester tester, String text, {int index = 0}) {
 }
 
 Widget _host(List<BlockNode> nodes, List<String> calls, String owner) =>
-    MaterialApp(
-      home: Scaffold(
+    RenderTestApp(
+      home: RenderTestPage(
         body: Padding(
           padding: const EdgeInsets.all(40),
           child: FluxdoRender(
@@ -64,7 +65,7 @@ Widget _host(List<BlockNode> nodes, List<String> calls, String owner) =>
                 calls.add('$owner:footnote:$id'),
             mentionTapHandler: (_, username, href) =>
                 calls.add('$owner:mention:$username'),
-            localDateBuilder: (_, node) => TextButton(
+            localDateBuilder: (_, node) => ContentButton(
               key: ValueKey('$owner:date'),
               onPressed: () => calls.add('$owner:date'),
               child: const Text('本地时区时间'),
@@ -122,7 +123,7 @@ Future<void> _verify(
       await tester.tapAt(_textPoint(tester, 'link'));
       expect(calls, ['new:link:/target']);
     case '附件图标':
-      await tester.tap(find.byIcon(Icons.save_alt));
+      await tester.tap(find.byIcon(const IconData(0xe551, fontFamily: 'MaterialIcons')));
       expect(calls, ['new:download:file.zip']);
     case '附件文字':
       await tester.tapAt(_textPoint(tester, 'file.zip'));
@@ -223,8 +224,8 @@ void main() {
     );
     final misses = ParagraphLayoutCache.misses;
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(body: Row(children: [pane('left'), pane('right')])),
+      RenderTestApp(
+        home: RenderTestPage(body: Row(children: [pane('left'), pane('right')])),
       ),
     );
     expect(ParagraphLayoutCache.misses, misses + 1, reason: '两个区域只排版一次');
@@ -257,8 +258,8 @@ void main() {
     final nodes = ParagraphParser().parse(_examples['链接']!);
     final calls = <String>[];
     void handler(BuildContext context, String href) => calls.add(href);
-    Widget host() => MaterialApp(
-      home: Scaffold(
+    Widget host() => RenderTestApp(
+      home: RenderTestPage(
         body: FluxdoRender(
           cookedHtml: '',
           parsedNodes: nodes,
@@ -309,8 +310,8 @@ void main() {
   testWidgets('附件下载回调移除后立即降级到当前链接回调', (tester) async {
     final nodes = ParagraphParser().parse(_examples['附件文字']!);
     final calls = <String>[];
-    Widget host(bool download) => MaterialApp(
-      home: Scaffold(
+    Widget host(bool download) => RenderTestApp(
+      home: RenderTestPage(
         body: FluxdoRender(
           cookedHtml: '',
           parsedNodes: nodes,
@@ -326,7 +327,7 @@ void main() {
     final misses = ParagraphLayoutCache.misses;
     await tester.pumpWidget(host(false));
     await tester.tapAt(_textPoint(tester, 'file.zip'));
-    await tester.tap(find.byIcon(Icons.save_alt));
+    await tester.tap(find.byIcon(const IconData(0xe551, fontFamily: 'MaterialIcons')));
     expect(calls, ['download', 'link', 'link']);
     expect(ParagraphLayoutCache.misses, misses);
   });
@@ -343,8 +344,8 @@ void main() {
         linkHandler: (_, href) => calls.add(owner),
       ),
     );
-    Widget host(bool left) => MaterialApp(
-      home: Scaffold(
+    Widget host(bool left) => RenderTestApp(
+      home: RenderTestPage(
         body: Row(children: [if (left) pane('left'), pane('right')]),
       ),
     );

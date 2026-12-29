@@ -5,7 +5,8 @@
 /// 把末尾 `\n` 丢掉导致 renderOffset 落到别处的那类问题。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
 import 'package:fluxdo_render/fluxdo_render.dart' show ImageRun;
@@ -18,8 +19,8 @@ void main() {
     ]);
     state.enterInsertsSoftBreak = true;
     addTearDown(state.dispose);
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: SizedBox(
           width: 400,
           height: 300,
@@ -85,8 +86,8 @@ void main() {
     ]);
     state.enterInsertsSoftBreak = true;
     addTearDown(state.dispose);
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
+    await tester.pumpWidget(RenderTestApp(
+      home: RenderTestPage(
         body: SizedBox(
           width: 400,
           height: 600,

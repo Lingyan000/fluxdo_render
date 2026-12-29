@@ -8,8 +8,9 @@
 /// 共存)。
 library;
 
+import '../render_test_app.dart';
 import 'package:flutter/gestures.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
 
@@ -18,8 +19,8 @@ Future<void> _pumpHarness(
   List<ThreeFingerGesture> got,
 ) async {
   await tester.pumpWidget(
-    MaterialApp(
-      home: Scaffold(
+    RenderTestApp(
+      home: RenderTestPage(
         body: RawGestureDetector(
           behavior: HitTestBehavior.opaque,
           gestures: {
@@ -92,8 +93,8 @@ void main() {
     final scroll = ScrollController();
     final got = <ThreeFingerGesture>[];
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: ListView(
             controller: scroll,
             children: [

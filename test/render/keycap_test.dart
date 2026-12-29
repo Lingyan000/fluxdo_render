@@ -1,8 +1,9 @@
+import '../render_test_app.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/editor.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
 import 'package:fluxdo_render/src/render/inline_code_painter.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 void main() {
   const style = TextStyle(fontSize: 16, height: 1.6);
@@ -73,14 +74,14 @@ void main() {
 
   testWidgets('纯按键段落有背景，窄屏中文键名整体换行，链接可点击', (tester) async {
     String? tapped;
-    final theme = ThemeData(
+    final theme = RenderThemeData(
       brightness: Brightness.dark,
       extensions: const [FluxdoRenderShapes(scale: 0.5)],
     );
     await tester.pumpWidget(
-      MaterialApp(
+      RenderTestApp(
         theme: theme,
-        home: Scaffold(
+        home: RenderTestPage(
           body: SizedBox(
             width: 90,
             child: FluxdoRender(
@@ -128,8 +129,8 @@ void main() {
   ]) {
     testWidgets('$name只在整个键的首尾画侧边框', (tester) async {
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: SizedBox(
               width: 124,
               child: FluxdoRender(

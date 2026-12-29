@@ -4,9 +4,10 @@
 /// SelectionContentLayer 的 Focus 拿到焦点),再发键盘事件验证选区按预期变化。
 library;
 
+import '../render_test_app.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/node/inline_node.dart';
@@ -21,8 +22,8 @@ import 'package:fluxdo_render/src/widget/selection_content_layer.dart';
 Future<SelectionController> _pumpAndSelect(WidgetTester tester) async {
   final c = SelectionController(SelectionRegistry());
   await tester.pumpWidget(
-    MaterialApp(
-      home: Scaffold(
+    RenderTestApp(
+      home: RenderTestPage(
         body: SelectionScope(
           controller: c,
           child: SelectionContentLayer(

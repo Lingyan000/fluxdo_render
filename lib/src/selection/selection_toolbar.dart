@@ -3,14 +3,61 @@
 library;
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 
+import '../config/render_theme.dart';
+import 'content_selection_controls.dart';
 import 'cupertino_selection_toolbar.dart';
 import 'material_selection_toolbar.dart';
 import 'selection_data.dart';
+import 'selection_magnifier.dart';
 import 'selection_process_text.dart';
 import 'selection_viewport_insets.dart';
+
+/// 在普通文本与长帖之间共享选区的显示部分，调用方继续持有手势和文本。
+abstract final class ContentSelectionPresentation {
+  static TextSelectionControls handlesFor(TargetPlatform platform) =>
+      contentHandlesFor(platform);
+
+  static TextMagnifierConfiguration get magnifierConfiguration =>
+      SelectionMagnifier.defaultConfiguration;
+
+  /// 在宿主提供的可见区域内显示。按钮由调用方生成，保留系统顺序和回调。
+  static Widget touchToolbar(
+    BuildContext context,
+    Rect selection,
+    Size viewport,
+    List<ContextMenuButtonItem> items,
+  ) => _toolbar(
+    platform: RenderTheme.of(context).platform,
+    selection: selection,
+    viewport: viewport,
+    items: items,
+    fromTouch: true,
+  );
+
+  static Widget _toolbar({
+    required TargetPlatform platform,
+    required Rect selection,
+    required Size viewport,
+    required List<ContextMenuButtonItem> items,
+    required bool fromTouch,
+    GlobalKey<MaterialSelectionToolbarState>? materialKey,
+  }) => platform == TargetPlatform.iOS
+      ? CupertinoSelectionToolbar(
+          selection: selection,
+          viewportSize: viewport,
+          items: items,
+        )
+      : MaterialSelectionToolbar(
+          key: materialKey,
+          selection: selection,
+          viewportSize: viewport,
+          items: items,
+          fromTouch: fromTouch,
+        );
+}
 
 class SelectionToolbar {
   SelectionToolbar({
@@ -149,19 +196,14 @@ class SelectionToolbar {
 
     final items = _buttonItems(data);
     final selection = selRect.shift(-viewport.topLeft);
-    final toolbar = defaultTargetPlatform == TargetPlatform.iOS
-        ? CupertinoSelectionToolbar(
-            selection: selection,
-            viewportSize: viewport.size,
-            items: items,
-          )
-        : MaterialSelectionToolbar(
-            key: _materialKey,
-            selection: selection,
-            viewportSize: viewport.size,
-            items: items,
-            fromTouch: fromTouch,
-          );
+    final toolbar = ContentSelectionPresentation._toolbar(
+      platform: defaultTargetPlatform,
+      selection: selection,
+      viewport: viewport.size,
+      items: items,
+      fromTouch: fromTouch,
+      materialKey: _materialKey,
+    );
 
     // 选区暂时滚出视口时停止显示和命中，保留翻页、滚动位置及入场动画状态。
     return Positioned.fromRect(

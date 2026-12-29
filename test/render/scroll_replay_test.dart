@@ -1,8 +1,9 @@
+import '../render_test_app.dart';
 import 'package:fluxdo_render/src/selection/selection_exporter.dart';
 import 'package:fluxdo_render/src/selection/selection_geometry.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 class _Page {
   final scroll = ScrollController();
@@ -16,8 +17,8 @@ class _Page {
     ),
   );
 
-  Widget build({double width = 400}) => MaterialApp(
-    home: Scaffold(
+  Widget build({double width = 400}) => RenderTestApp(
+    home: RenderTestPage(
       body: SizedBox(
         width: width,
         height: 480,
@@ -98,9 +99,9 @@ void main() {
     final child = page.build();
     Widget host(Color color) =>
         TableBackgroundScope(table: slice, color: color, child: child);
-    await page.start(tester, host: host(ThemeData().scaffoldBackgroundColor));
+    await page.start(tester, host: host(RenderThemeData().colorScheme.surface));
     expect(page.replaying, isNotEmpty);
-    await tester.pumpWidget(host(Colors.transparent));
+    await tester.pumpWidget(host(RenderSwatches.transparent));
     expect(page.replaying, isEmpty);
     await tester.pumpAndSettle();
   }, semanticsEnabled: false);

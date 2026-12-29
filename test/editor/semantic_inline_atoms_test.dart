@@ -1,8 +1,11 @@
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/rendering.dart';
 import 'package:fluxdo_render/fluxdo_render.dart' show NodeFactory;
 import 'package:fluxdo_render/editor.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fluxdo_render/src/config/content_controls.dart';
+import 'package:fluxdo_render/src/config/render_theme.dart';
 import 'package:fluxdo_render/src/editor/semantic_editor/semantic_editor.dart';
 import 'package:fluxdo_render/src/node/node.dart';
 
@@ -323,8 +326,8 @@ void main() {
     ImageAtomSelection? selected;
     const imageKey = ValueKey('语义图片');
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: Column(
             children: [
               Expanded(
@@ -336,13 +339,13 @@ void main() {
                       key: imageKey,
                       width: image.width,
                       height: image.height,
-                      child: const ColoredBox(color: Colors.blue),
+                      child: const ColoredBox(color: RenderSwatches.blue),
                     ),
                   ),
                   onImageAtomSelectionChanged: (value) => selected = value,
                 ),
               ),
-              TextButton(
+              ContentButton(
                 onPressed: () {
                   final target = selected!;
                   session.editor.replaceAtomAt(
@@ -359,7 +362,7 @@ void main() {
                 },
                 child: const Text('缩放图片'),
               ),
-              TextButton(
+              ContentButton(
                 onPressed: session.editor.undo,
                 child: const Text('撤销'),
               ),
@@ -424,8 +427,8 @@ void main() {
       addTearDown(session.dispose);
       LinkCaretInfo? selected;
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        RenderTestApp(
+          home: RenderTestPage(
             body: Column(
               children: [
                 Expanded(
@@ -435,7 +438,7 @@ void main() {
                     onLinkCaret: (value) => selected = value,
                   ),
                 ),
-                TextButton(
+                ContentButton(
                   onPressed: () {
                     final target = selected!;
                     session.editor.editLinkAtomAt(
@@ -447,7 +450,7 @@ void main() {
                   },
                   child: const Text('编辑链接'),
                 ),
-                TextButton(
+                ContentButton(
                   onPressed: session.editor.undo,
                   child: const Text('撤销'),
                 ),

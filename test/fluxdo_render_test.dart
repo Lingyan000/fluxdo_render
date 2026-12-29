@@ -1,14 +1,15 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/fluxdo_render.dart';
+import 'render_test_app.dart';
 
 import 'test_text_finders.dart';
 
 void main() {
   Future<void> pump(WidgetTester tester, String html) async {
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: FluxdoRender(cookedHtml: html),
         ),
       ),
@@ -50,8 +51,8 @@ void main() {
 
     testWidgets('传 parsedNodes 时复用已解析节点', (tester) async {
       await tester.pumpWidget(
-        const MaterialApp(
-          home: Scaffold(
+        const RenderTestApp(
+          home: RenderTestPage(
             body: FluxdoRender(
               cookedHtml: '<p>ignored</p>',
               parsedNodes: [

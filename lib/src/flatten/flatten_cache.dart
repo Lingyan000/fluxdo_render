@@ -29,8 +29,9 @@ library;
 
 import 'dart:collection';
 
+import '../config/render_theme.dart';
 import 'package:flutter/foundation.dart' show mapEquals;
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 import '../config/render_style.dart';
 import '../node/inline_node.dart';
@@ -64,7 +65,7 @@ class FlattenCache {
   static FlattenResult acquire({
     required List<InlineNode> inlines,
     required TextStyle baseStyle,
-    required ThemeData theme,
+    required RenderThemeData theme,
     required int totalImagesInPost,
     required InlineFlattener flattener,
     required FlattenResult Function() create,
@@ -159,10 +160,7 @@ class _FlattenEntry {
 
 /// flatten 期间同步读取的主题色摘要(值语义)。
 ///
-/// 不能用 `identical(oldTheme, theme)` 做缓存 key:`Theme.of(context)`
-/// 内部只缓存少量本地化结果,局部 `Theme(data: theme.copyWith(...))`
-/// 即可把根主题挤出缓存,之后返回的 `ThemeData` 值完全一致但对象身份不同,
-/// 会触发全应用文字缓存集体失效。
+/// 宿主按挂载位置解析主题快照，等值快照可以是不同对象。用实际参与排版的颜色作为键。
 @immutable
 class FlattenThemeKey {
   const FlattenThemeKey({
@@ -174,7 +172,7 @@ class FlattenThemeKey {
     this.headingFontWeightAxisMap,
   });
 
-  factory FlattenThemeKey.fromTheme(ThemeData theme) {
+  factory FlattenThemeKey.fromTheme(RenderThemeData theme) {
     final scheme = theme.colorScheme;
     final renderStyle = FluxdoRenderStyle.of(theme);
     return FlattenThemeKey(
@@ -219,7 +217,7 @@ class _FlattenKey {
   _FlattenKey(
     this.inlines,
     this.baseStyle,
-    ThemeData theme,
+    RenderThemeData theme,
     this.totalImagesInPost,
     this.flattener,
   ) : themeKey = FlattenThemeKey.fromTheme(theme);

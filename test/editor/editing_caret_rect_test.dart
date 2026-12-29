@@ -10,7 +10,8 @@
 /// 「不同位置 top 一致 + 落位随行」。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/selection/hit_tester.dart';
@@ -41,7 +42,7 @@ void main() {
       key: const Key('p'),
     );
     if (width != null) child = SizedBox(width: width, child: child);
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: child)));
+    await tester.pumpWidget(RenderTestApp(home: RenderTestPage(body: child)));
     return tester.renderObject<RenderParagraph>(find.byKey(const Key('p')));
   }
 

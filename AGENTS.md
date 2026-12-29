@@ -34,7 +34,7 @@ dart run test/fixtures/scripts/gen_fixtures_index.dart   # 新增或修改 fixtu
 
 ## 约定
 
-- **只依赖 Flutter，不感知宿主**：宿主的主题通过 `ThemeData.extensions` 注入，包括 `FluxdoRenderPalette`（语义色）、`FluxdoRenderShapes`（圆角）、`FluxdoRenderStyle`（标题字体、引用块）。未注入时外观必须与默认一致。新增可定制的样式时也走这条路，不要引用宿主代码。
+- **主题与控件**：渲染器只依赖 Flutter 基础层。`RenderTheme` 接收颜色、文字角色和 `RenderStyleExtension`，包括 `FluxdoRenderPalette`（语义色）、`FluxdoRenderShapes`（圆角）和 `FluxdoRenderStyle`（标题字体、引用块）。`ContentHost` 提供交互控件，未注入时使用包内默认实现。新增样式和操作保持宿主无关。
 - **圆角走 `FluxdoRenderShapes`**：拿不到 context 的绘制代码用 `FluxdoRenderShapes.current`。
 - **改渲染必须跑全量 golden**：只有 heading、paragraph 有单独的 golden 测试，其他节点都靠 `golden_framework_smoke_test.dart` 覆盖。判读方法和基线更新见主仓的 [fluxdo-render](../../.agents/skills/fluxdo-render/SKILL.md)。
 - **fixture 索引入库**：`lib/src/dev/fixtures_index.g.dart` 由脚本生成，需要提交。

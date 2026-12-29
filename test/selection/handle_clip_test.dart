@@ -1,4 +1,5 @@
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/selection/projection.dart';
@@ -15,8 +16,8 @@ void main() {
     late RenderParagraph para;
 
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: Center(
             child: SizedBox(
               key: boxKey,
@@ -68,8 +69,8 @@ void main() {
 
   testWidgets('无 clipBoundsGetter:globalRect 不裁剪(普通段落)', (tester) async {
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      RenderTestApp(
+        home: RenderTestPage(
           body: Align(
             alignment: Alignment.topLeft,
             child: SizedBox(

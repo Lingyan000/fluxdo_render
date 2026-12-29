@@ -3,7 +3,8 @@
 /// 无对齐时保持原有「内容贴左缘铺满」布局(防回归)。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import '../render_test_app.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo_render/src/config/typography_spec.dart';
 import 'package:fluxdo_render/src/node/node.dart';
@@ -18,8 +19,8 @@ void main() {
   const markerGap = 15 * 0.50;
   const surfaceWidth = 800.0;
 
-  Widget pumpList(TextAlign? align) => MaterialApp(
-        home: Scaffold(
+  Widget pumpList(TextAlign? align) => RenderTestApp(
+        home: RenderTestPage(
           body: Builder(
             builder: (ctx) => NodeFactory().buildList(
               ctx,
