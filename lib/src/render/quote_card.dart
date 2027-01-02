@@ -369,7 +369,7 @@ class _FloorBadge extends StatelessWidget {
     final scheme = theme.colorScheme;
     final interactive = onTap != null;
     final fg = interactive
-        ? scheme.primary
+        ? theme.linkColor
         : scheme.onSurfaceVariant.withValues(alpha: 0.7);
     final textStyle = (theme.textTheme.labelSmall ?? const TextStyle())
         .copyWith(

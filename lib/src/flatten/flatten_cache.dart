@@ -165,18 +165,20 @@ class _FlattenEntry {
 class FlattenThemeKey {
   const FlattenThemeKey({
     required this.primary,
+    Color? linkColor,
     required this.onSurfaceVariant,
     required this.brightness,
     this.fontWeightAxisMap,
     this.headingFontFamily,
     this.headingFontWeightAxisMap,
-  });
+  }) : linkColor = linkColor ?? primary;
 
   factory FlattenThemeKey.fromTheme(RenderThemeData theme) {
     final scheme = theme.colorScheme;
     final renderStyle = FluxdoRenderStyle.of(theme);
     return FlattenThemeKey(
       primary: scheme.primary,
+      linkColor: theme.linkColor,
       onSurfaceVariant: scheme.onSurfaceVariant,
       brightness: theme.brightness,
       fontWeightAxisMap: renderStyle.fontWeightAxisMap,
@@ -186,6 +188,7 @@ class FlattenThemeKey {
   }
 
   final Color primary;
+  final Color linkColor;
   final Color onSurfaceVariant;
   final Brightness brightness;
   final Map<int, double>? fontWeightAxisMap;
@@ -196,6 +199,7 @@ class FlattenThemeKey {
   bool operator ==(Object other) =>
       other is FlattenThemeKey &&
       other.primary == primary &&
+      other.linkColor == linkColor &&
       other.onSurfaceVariant == onSurfaceVariant &&
       other.brightness == brightness &&
       mapEquals(other.fontWeightAxisMap, fontWeightAxisMap) &&
@@ -205,6 +209,7 @@ class FlattenThemeKey {
   @override
   int get hashCode => Object.hash(
     primary,
+    linkColor,
     onSurfaceVariant,
     brightness,
     fontWeightAxisMapHash(fontWeightAxisMap),

@@ -69,6 +69,7 @@ final class RenderThemeData {
     Brightness brightness = Brightness.light,
     RenderColorRoles? colorScheme,
     RenderTextStyles? textTheme,
+    Color? linkColor,
     Color? cardColor,
     Color? hoverColor,
     Color? dividerColor,
@@ -80,6 +81,7 @@ final class RenderThemeData {
       brightness: brightness,
       colorScheme: colors,
       textTheme: textTheme ?? _standardText(colors.onSurface),
+      linkColor: linkColor,
       cardColor: cardColor,
       dividerColor: dividerColor ?? colors.outline,
       hoverColor:
@@ -101,16 +103,22 @@ final class RenderThemeData {
     required this.brightness,
     required this.colorScheme,
     required this.textTheme,
+    required Color? linkColor,
     required this.cardColor,
     required this.dividerColor,
     required this.hoverColor,
     required this.extensions,
-  });
+  }) : _linkColor = linkColor;
 
   final TargetPlatform platform;
   final Brightness brightness;
   final RenderColorRoles colorScheme;
   final RenderTextStyles textTheme;
+  final Color? _linkColor;
+
+  /// 正文链接、提及与配套图标的前景。未指定时始终跟随当前主题主色。
+  Color get linkColor => _linkColor ?? colorScheme.primary;
+
   final Color? cardColor;
   final Color dividerColor;
   final Color hoverColor;
@@ -122,6 +130,7 @@ final class RenderThemeData {
     TargetPlatform? platform,
     RenderColorRoles? colorScheme,
     RenderTextStyles? textTheme,
+    Color? linkColor,
     Color? cardColor,
     Color? dividerColor,
     Color? hoverColor,
@@ -131,6 +140,7 @@ final class RenderThemeData {
     platform: platform ?? this.platform,
     colorScheme: colorScheme ?? this.colorScheme,
     textTheme: textTheme ?? this.textTheme,
+    linkColor: linkColor ?? _linkColor,
     cardColor: cardColor ?? this.cardColor,
     dividerColor: dividerColor ?? this.dividerColor,
     hoverColor: hoverColor ?? this.hoverColor,

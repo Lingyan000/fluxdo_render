@@ -1846,7 +1846,7 @@ class _LazyVideoThumbnailCard extends StatelessWidget {
                 child: Text(
                   node.title,
                   style: theme.textTheme.bodyMedium?.copyWith(
-                    color: node.url.isNotEmpty ? scheme.primary : null,
+                    color: node.url.isNotEmpty ? theme.linkColor : null,
                   ),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,

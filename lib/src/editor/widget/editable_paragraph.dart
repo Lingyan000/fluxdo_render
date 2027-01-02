@@ -181,7 +181,7 @@ class _EditableParagraphState extends State<EditableParagraph> {
     if (key != _flattenThemeKey ||
         scheme.outline != _delimiterColor ||
         nextStyle != _themeTextStyle) {
-      _linkColor = scheme.primary;
+      _linkColor = theme.linkColor;
       _delimiterColor = scheme.outline;
       _flattenThemeKey = key;
       _themeTextStyle = nextStyle;

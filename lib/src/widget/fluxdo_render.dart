@@ -809,6 +809,7 @@ class _RenderThemeKey {
   const _RenderThemeKey({
     required this.brightness,
     required this.colorScheme,
+    required this.linkColor,
     required this.textTheme,
     required this.cardColor,
     required this.dividerColor,
@@ -820,6 +821,7 @@ class _RenderThemeKey {
   factory _RenderThemeKey.fromTheme(RenderThemeData theme) => _RenderThemeKey(
         brightness: theme.brightness,
         colorScheme: theme.colorScheme,
+        linkColor: theme.linkColor,
         textTheme: theme.textTheme,
         cardColor: theme.cardColor,
         dividerColor: theme.dividerColor,
@@ -830,6 +832,7 @@ class _RenderThemeKey {
 
   final Brightness brightness;
   final RenderColorRoles colorScheme;
+  final Color linkColor;
   final RenderTextStyles textTheme;
   final Color? cardColor;
   final Color dividerColor;
@@ -842,6 +845,7 @@ class _RenderThemeKey {
       other is _RenderThemeKey &&
       other.brightness == brightness &&
       other.colorScheme == colorScheme &&
+      other.linkColor == linkColor &&
       other.textTheme == textTheme &&
       other.cardColor == cardColor &&
       other.dividerColor == dividerColor &&
@@ -853,6 +857,7 @@ class _RenderThemeKey {
   int get hashCode => Object.hash(
         brightness,
         colorScheme,
+        linkColor,
         textTheme,
         cardColor,
         dividerColor,

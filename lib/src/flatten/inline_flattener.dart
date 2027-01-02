@@ -611,7 +611,7 @@ class InlineFlattener {
       baseline: TextBaseline.alphabetic,
       child: Builder(
         builder: (ctx) {
-          final scheme = RenderTheme.of(ctx).colorScheme;
+          final theme = RenderTheme.of(ctx);
           // 图标解析放在 build 里:宿主要拿 context 去查分类表(cooked 给
           // 的默认图标是个色块,分类自己配的图标才是想要的那个)。
           final icon = resolver?.call(ctx, iconName, href);
@@ -632,7 +632,7 @@ class InlineFlattener {
                 vertical: fontSize * 0.2,
               ),
               decoration: ShapeDecoration(
-                color: scheme.surfaceContainerHigh,
+                color: theme.colorScheme.surfaceContainerHigh,
                 shape: RoundedSuperellipseBorder(
                   borderRadius: FluxdoRenderShapes.current.borderRadius(6),
                 ),
@@ -648,7 +648,7 @@ class InlineFlattener {
                             icon,
                             size: fontSize * 0.93,
                             applyTextScaling: false,
-                            color: scheme.primary,
+                            color: theme.linkColor,
                           )
                         : RenderIcon(
                             isTag
@@ -656,7 +656,7 @@ class InlineFlattener {
                                 : FluxdoRenderGlyph.folder,
                             size: fontSize * 0.93,
                             applyTextScaling: false,
-                            color: scheme.primary,
+                            color: theme.linkColor,
                           ),
                   ),
                   const SizedBox(width: 3),
@@ -665,7 +665,7 @@ class InlineFlattener {
                     // WidgetSpan 已按正文字号缩放整枚标签。
                     textScaler: TextScaler.noScaling,
                     style: TextStyle(
-                      color: scheme.primary,
+                      color: theme.linkColor,
                       fontSize: fontSize,
                       height: 1.0,
                     ),
@@ -768,10 +768,8 @@ class InlineFlattener {
       p.recognizers.add(recognizer);
     }
 
-    // 样式对齐 legacy(DiscourseHtmlContentWidget customStylesBuilder):
-    //   `{color: theme.colorScheme.primary, text-decoration: none}`
-    // 没有下划线,只用主题主色区分。
-    final linkColor = p.typographyTheme?.colorScheme.primary;
+    // 正文链接不加下划线，文字和附件图标共用链接前景。
+    final linkColor = p.typographyTheme?.linkColor;
 
     // Flutter `TextSpan.recognizer` 不会从父 span 传播到 child:
     // hit test 只对 span 本身的 `text` 字段生效。所以 link 子树里的
@@ -813,7 +811,7 @@ class InlineFlattener {
               final icon = RenderIcon(
                 FluxdoRenderGlyph.download,
                 size: iconSize,
-                color: RenderTheme.of(iconCtx).colorScheme.primary,
+                color: RenderTheme.of(iconCtx).linkColor,
               );
               if (!interactive) return icon;
               return ContentTapTarget(
@@ -1049,14 +1047,14 @@ class InlineFlattener {
     return span;
   }
 
-  /// Mention 渲染:chip 样式(灰底圆角 + primary 字 + 0.82em),
+  /// Mention 渲染:chip 样式(灰底圆角 + 链接色文字 + 0.82em),
   /// 可选状态 emoji 跟在用户名右侧。点击跳用户卡(MentionTapHandler 注入)。
   ///
   /// 样式对齐 legacy `mention_builder.dart::buildMention`:
   ///   font-size: baseStyle.fontSize * 0.82
   ///   padding: horizontal 6, vertical 1
   ///   border-radius: 10
-  ///   color: theme.colorScheme.primary
+  ///   color: theme.linkColor
   ///   background: ColorScheme.surfaceContainerHigh(派生升级,legacy 是 hex)
   ///   status emoji: 字号 * 1.2 跟在用户名右
   ///
@@ -1075,7 +1073,6 @@ class InlineFlattener {
     final ctx = p.context;
     final mount = p.mount;
     final mentionHandler = p.mentionHandler;
-    final scheme = ctx == null ? null : RenderTheme.of(ctx).colorScheme;
     // onTap 只捕获 mount,点击时现取活 context(链接同款,不悬空)。
     final recognizer = ctx == null
         ? null
@@ -1097,7 +1094,7 @@ class InlineFlattener {
           text: '@${mention.username}',
           recognizer: recognizer,
           style: TextStyle(
-            color: scheme?.primary,
+            color: p.typographyTheme?.linkColor,
             // 与 WidgetSpan 版一致:小一号(0.82em)
             fontSize: p.emojiBaseSize * 0.82,
           ),
@@ -1116,7 +1113,8 @@ class InlineFlattener {
       child: Builder(
         builder: (ctx) {
           // 全部用挂载处活 ctx:Theme 随挂载点、onTap 不悬空,产物可跨挂载复用。
-          final scheme = RenderTheme.of(ctx).colorScheme;
+          final theme = RenderTheme.of(ctx);
+          final scheme = theme.colorScheme;
           final fontSize = emojiBaseSize * 0.82;
           final statusEmojiSize = fontSize * 1.2;
           // chip 高度锁定 = 正文行高(主项目正文统一 height:1.5),让 chip
@@ -1144,7 +1142,7 @@ class InlineFlattener {
                   Text(
                     '@${mention.username}',
                     style: TextStyle(
-                      color: scheme.primary,
+                      color: theme.linkColor,
                       fontSize: fontSize,
                       height: 1.0,
                     ),
@@ -1287,16 +1285,16 @@ class _FootnoteRefWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = RenderTheme.of(context).colorScheme;
+    final theme = RenderTheme.of(context);
     final label = Padding(
         padding: const EdgeInsets.symmetric(horizontal: 2),
         child: Transform.translate(
           offset: const Offset(0, -3),
           child: Text(
             '[${node.number}]',
-            style: FluxdoRenderStyle.of(RenderTheme.of(context)).applyFontWeight(
+            style: FluxdoRenderStyle.of(theme).applyFontWeight(
               TextStyle(
-                color: scheme.primary,
+                color: theme.linkColor,
                 fontSize: fontSize,
                 fontWeight: FluxdoTypographySpec.emphasisWeight,
                 height: 1,
@@ -1474,7 +1472,6 @@ class _LocalDateFallbackWidget extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = RenderTheme.of(context);
-    final scheme = theme.colorScheme;
     final fontSize = theme.textTheme.bodyMedium?.fontSize ?? 14;
     final text = node.fallbackText.isNotEmpty
         ? node.fallbackText
@@ -1490,12 +1487,12 @@ class _LocalDateFallbackWidget extends StatelessWidget {
                 ? FluxdoRenderGlyph.clock
                 : FluxdoRenderGlyph.network,
             size: fontSize * 0.95,
-            color: scheme.primary,
+            color: theme.linkColor,
           ),
           const SizedBox(width: 3),
           Text(
             text,
-            style: TextStyle(color: scheme.primary, fontSize: fontSize),
+            style: TextStyle(color: theme.linkColor, fontSize: fontSize),
           ),
         ],
       ),
